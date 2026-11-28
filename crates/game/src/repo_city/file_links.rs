@@ -25,6 +25,7 @@ pub(super) struct Links {
     focus: Option<Focus>,
     pending: Option<(Focus, native_github::Job<FileLinks>)>,
     generation: u64,
+    city_before: Option<bool>,
     result: Option<Result<FileLinks, String>>,
     discovered: HashMap<String, FileLinks>,
     destination: Option<review_notes::Destination>,
@@ -94,12 +95,26 @@ impl Links {
 }
 
 /// Metadata comparison stays on the game thread; parsing and Git reads run in one worker.
-pub(super) fn update(repo: Res<Repo>, explorer: Res<Explorer>, mut links: ResMut<Links>) {
+pub(super) fn update(
+    repo: Res<Repo>,
+    explorer: Res<Explorer>,
+    canvas: Option<Res<canvas::Canvas>>,
+    mut links: ResMut<Links>,
+) {
+    let (index, before) = canvas
+        .as_deref()
+        .and_then(canvas::Canvas::reading_path)
+        .and_then(|path| {
+            repo.0
+                .files
+                .binary_search_by(|file| file.path.as_str().cmp(path))
+                .ok()
+        })
+        .map_or((explorer.selected, explorer.before), |index| {
+            (index, repo.0.files[index].after.is_none())
+        });
     let snapshot_changed = repo.is_changed();
-    let side_changed = links
-        .focus
-        .as_ref()
-        .is_some_and(|focus| focus.before != explorer.before);
+    let side_changed = links.city_before.replace(explorer.before) != Some(explorer.before);
     if snapshot_changed || side_changed {
         links.discovered.clear();
         links.version = links.version.wrapping_add(1);
@@ -109,17 +124,18 @@ pub(super) fn update(repo: Res<Repo>, explorer: Res<Explorer>, mut links: ResMut
         links.generation = links.generation.wrapping_add(1);
         links.snapshot = Some(Arc::new(repo.0.clone()));
     }
-    let focus = repo.0.files.get(explorer.selected).map(|file| Focus {
+    let focus = repo.0.files.get(index).map(|file| Focus {
         root: repo.0.root.clone(),
         revision: repo.0.revision.clone(),
         baseline: repo.0.baseline.clone(),
         path: file.path.clone(),
-        before: explorer.before,
+        before,
         generation: links.generation,
     });
     if focus != links.focus {
         links.result = focus
             .as_ref()
+            .filter(|focus| focus.before == explorer.before)
             .and_then(|focus| links.discovered.get(&focus.path).cloned())
             .map(Ok);
         links.focus = focus;
@@ -131,11 +147,9 @@ pub(super) fn update(repo: Res<Repo>, explorer: Res<Explorer>, mut links: ResMut
         // A finished inspection still belongs to this city's graph after a
         // flight, but never after a snapshot or comparison-side change.
         if let Ok(file) = &result
-            && links.focus.as_ref().is_some_and(|focus| {
-                focus.generation == completed.generation
-                    && focus.root == completed.root
-                    && focus.before == completed.before
-            })
+            && completed.generation == links.generation
+            && completed.root == repo.0.root
+            && completed.before == explorer.before
         {
             links.discovered.insert(file.path.clone(), file.clone());
             links.roads_version = links.roads_version.wrapping_add(1);
@@ -153,8 +167,6 @@ pub(super) fn update(repo: Res<Repo>, explorer: Res<Explorer>, mut links: ResMut
             .snapshot
             .get_or_insert_with(|| Arc::new(repo.0.clone()))
             .clone();
-        let index = explorer.selected;
-        let before = explorer.before;
         let cache = links.cache.clone();
         links.pending = Some((
             focus,

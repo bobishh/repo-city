@@ -90,7 +90,7 @@ test("groups selected repository files in a named canvas and adds the aimed scro
   await expectOpen(page, "Changed files");
   const open = servicePanel(page).getByRole("button", { name: "Open canvas", exact: true, includeHidden: true });
   await gpuClick(page, open);
-  await canvasClick(page, "Canvases");
+  await canvasClick(page, "Changes ▾");
   await canvasClick(page, "Inspection notes (3)");
   await expect(scene).toHaveAttribute("data-diff-canvas", /src\/scroll\.rs/);
   await expect(scene).toHaveAttribute("data-diff-canvas", /src\/first\.rs/);
@@ -169,4 +169,15 @@ test("loads every visible diff and arranges the overview for the window", async 
   expect(lastRow.at(-1)[0] + lastRow.at(-1)[2]).toBeGreaterThan(2100);
   await expect.poll(() => requested.has(headTree.at(-1).sha) && requested.has(baseTree.at(-1).sha)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("overview.png") });
+
+  const { zoom } = await geometry();
+  const [firstX, firstY, firstWidth, firstHeight] = tiles[0];
+  await page.mouse.dblclick(firstX + firstWidth / 2, firstY + 12, { delay: 72 });
+  await expect.poll(async () => (await geometry()).expanded).toEqual({ path: "file_00.rs", textZoom: zoom });
+  expect((await geometry()).tiles[0][3]).toBeGreaterThan(firstHeight);
+  await expect.poll(async () => {
+    const [x, , width] = (await geometry()).tiles[0];
+    return x + width / 2;
+  }).toBeCloseTo(2130 / 2, 0);
+  await page.screenshot({ path: testInfo.outputPath("expanded-reading.png") });
 });

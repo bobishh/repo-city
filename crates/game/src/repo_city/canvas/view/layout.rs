@@ -6,6 +6,9 @@ pub(in super::super) struct Layout {
     pub(in super::super) pan: Vec2,
     pub(in super::super) top: f32,
     overview: Option<Vec<(Vec2, Vec2)>>,
+    reading: Vec<(usize, Vec2, Vec2)>,
+    links_ready: bool,
+    text_zoom: Option<f32>,
 }
 
 impl Layout {
@@ -25,6 +28,9 @@ impl Layout {
             pan: Self::clamp(Vec2::from_array(model.pan)),
             top,
             overview: None,
+            reading: Vec::new(),
+            links_ready: false,
+            text_zoom: None,
         }
     }
 
@@ -60,6 +66,9 @@ impl Layout {
             pan: Vec2::ZERO,
             top,
             overview: Some(tiles),
+            reading: Vec::new(),
+            links_ready: false,
+            text_zoom: None,
         }
     }
 
@@ -71,8 +80,96 @@ impl Layout {
         if let Some(overview) = &self.overview {
             return overview[index];
         }
+        if let Some(&(_, origin, size)) = self.reading.iter().find(|&&(pane, _, _)| pane == index) {
+            return (origin - self.pan, size);
+        }
         let rect = tiles[index].rect().expect("placed canvas pane");
         (rect.origin * self.zoom - self.pan, rect.size * self.zoom)
+    }
+
+    pub(in super::super) fn expand(
+        &mut self,
+        tiles: &[model::Tile],
+        path: &str,
+        related: &[String],
+        progress: f32,
+        text_zoom: Option<f32>,
+    ) {
+        let Some(index) = tiles.iter().position(|tile| tile.path == path) else {
+            return;
+        };
+        let (origin, extent) = self.rect(tiles, index);
+        let center = origin + self.pan + extent / 2.;
+        let reading = (self.viewport * Vec2::new(0.74, 0.80)).max(extent + Vec2::new(88., 72.));
+        self.reading.push((index, center - reading / 2., reading));
+
+        let mut directions = [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y];
+        if self.viewport.x < self.viewport.y {
+            directions.rotate_left(2);
+        }
+        for (path, direction) in related.iter().zip(directions) {
+            let Some(neighbor) = tiles.iter().position(|tile| &tile.path == path) else {
+                continue;
+            };
+            let (origin, extent) = self.rect(tiles, neighbor);
+            let offset = direction * ((reading + extent) / 2. + Vec2::splat(24.));
+            let target = center + offset - extent / 2.;
+            let eased = progress * progress * (3. - 2. * progress);
+            self.reading
+                .push((neighbor, (origin + self.pan).lerp(target, eased), extent));
+        }
+        self.links_ready = progress >= 1.;
+        self.text_zoom = text_zoom;
+    }
+
+    pub(in super::super) fn expanded(&self, index: usize) -> bool {
+        self.reading
+            .first()
+            .is_some_and(|&(pane, _, _)| pane == index)
+    }
+
+    pub(super) fn text_zoom(&self, index: usize) -> f32 {
+        if self.expanded(index) {
+            self.text_zoom.unwrap_or(self.zoom)
+        } else {
+            self.zoom
+        }
+    }
+
+    pub(super) fn compact(&self, index: usize, extent: Vec2) -> bool {
+        !self.expanded(index)
+            && (self.overview.is_some()
+                || self.zoom < 0.42
+                || extent.y < TILE_HEADER + TILE_FOOTER + 18.)
+    }
+
+    pub(super) fn links(&self) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
+        self.reading
+            .iter()
+            .skip(1)
+            .take(if self.links_ready { 4 } else { 0 })
+            .map(|&(_, origin, size)| {
+                let (_, source, extent) = self.reading[0];
+                let center = source + extent / 2.;
+                let delta = origin + size / 2. - center;
+                let axis = if delta.x.abs() > delta.y.abs() {
+                    Vec2::X
+                } else {
+                    Vec2::Y
+                };
+                let direction = axis * delta.dot(axis).signum();
+                let start = center + direction * extent / 2.;
+                let end = start + direction * 24.;
+                (
+                    start.min(end) - self.pan - Vec2::ONE,
+                    (end - start).abs() + Vec2::splat(2.),
+                )
+            })
+    }
+
+    pub(in super::super) fn center(&self, tiles: &[model::Tile], index: usize) -> Vec2 {
+        let (origin, extent) = self.rect(tiles, index);
+        Self::clamp(self.pan + origin + (extent - self.viewport) / 2.)
     }
 
     pub(in super::super) fn reveal(&self, tiles: &[model::Tile], index: usize) -> Vec2 {
@@ -94,7 +191,7 @@ impl Layout {
         }
         (0..tiles.len()).find(|&index| {
             let (local, extent) = self.local(point, tiles, index);
-            local.cmpge(Vec2::ZERO).all() && local.cmplt(extent).all()
+            local.cmpge(Vec2::ZERO).all() && local.cmplt(extent).all() && self.visible(tiles, index)
         })
     }
 
@@ -105,8 +202,20 @@ impl Layout {
     ) -> Option<usize> {
         let index = self.tile_at(point, tiles)?;
         let (local, extent) = self.local(point, tiles, index);
-        (self.zoom >= 0.42 && local.y >= TILE_HEADER && local.y < extent.y - TILE_FOOTER)
+        ((!self.compact(index, extent))
+            && local.y >= TILE_HEADER
+            && local.y < extent.y - TILE_FOOTER)
             .then_some(index)
+    }
+
+    pub(in super::super) fn tile_header_at(
+        &self,
+        point: Vec2,
+        tiles: &[model::Tile],
+    ) -> Option<usize> {
+        let index = self.tile_at(point, tiles)?;
+        let (local, extent) = self.local(point, tiles, index);
+        (self.compact(index, extent) || local.y < TILE_HEADER).then_some(index)
     }
 
     pub(in super::super) fn row_at(
@@ -115,8 +224,8 @@ impl Layout {
         tiles: &[model::Tile],
         index: usize,
     ) -> usize {
-        ((self.local(point, tiles, index).0.y - TILE_HEADER - 1.) / (17. * self.zoom)).max(0.)
-            as usize
+        ((self.local(point, tiles, index).0.y - TILE_HEADER - 1.) / (17. * self.text_zoom(index)))
+            .max(0.) as usize
     }
 
     pub(in super::super) fn divider_at(
@@ -124,18 +233,19 @@ impl Layout {
         point: Vec2,
         tiles: &[model::Tile],
     ) -> Option<(usize, model::Axis)> {
-        if self.zoom < 0.42 || point.y < self.top {
+        if self.zoom < 0.42 || point.y < self.top || !self.reading.is_empty() {
             return None;
         }
-        let tolerance = 6.;
+        let gutter = (GAP * self.zoom).max(7.);
+        let tolerance = 4.;
         for index in 0..tiles.len() {
             let (local, extent) = self.local(point, tiles, index);
-            if (local.x - extent.x).abs() <= tolerance
-                && (TILE_HEADER..extent.y - TILE_FOOTER).contains(&local.y)
+            if (-tolerance..=gutter).contains(&(local.x - extent.x))
+                && (0. ..extent.y).contains(&local.y)
             {
                 return Some((index, model::Axis::Horizontal));
             }
-            if (local.y - extent.y).abs() <= tolerance
+            if (-tolerance..=gutter).contains(&(local.y - extent.y))
                 && (tolerance..extent.x - tolerance).contains(&local.x)
             {
                 return Some((index, model::Axis::Vertical));
@@ -146,7 +256,18 @@ impl Layout {
 
     pub(in super::super) fn visible(&self, tiles: &[model::Tile], index: usize) -> bool {
         let (point, extent) = self.rect(tiles, index);
-        point.cmplt(self.viewport).all() && (point + extent).cmpgt(Vec2::ZERO).all()
+        let compare_with = if self.reading.iter().any(|&(pane, _, _)| pane == index) {
+            &self.reading[..1]
+        } else {
+            self.reading.as_slice()
+        };
+        point.cmplt(self.viewport).all()
+            && (point + extent).cmpgt(Vec2::ZERO).all()
+            && compare_with.iter().all(|&(pane, origin, size)| {
+                let other = origin - self.pan;
+                pane == index
+                    || !((point + extent).cmpgt(other).all() && (other + size).cmpgt(point).all())
+            })
     }
 }
 

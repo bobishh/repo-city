@@ -336,12 +336,15 @@ Press **Tab** and choose **Files → Open canvas**. The tablet screen expands to
 the window. Changed files show additions and deletions with up to two lines of
 nearby context. Click a collapsed range to read the surrounding source.
 Unchanged files show their source.
-Drag a file header or the space between files to pan. **WASD** and the arrow
-keys also pan. Drag the right or bottom edge to resize a pane. A shared divider
-resizes both panes. Other panes keep their positions when the window resizes.
+Drag a file header or empty space to pan. **WASD** and the arrow keys also pan.
+Drag the divider between files to trade space between adjacent panes. Drag an
+outer right or bottom edge to resize a single pane. The saved layout stays in
+place when the window resizes.
 **Cmd/Ctrl +/−** zooms around the view. **Show all** arranges file cards to fit the
-window. **Reading view** restores the previous layout and position. Select a card
-to return directly to its file.
+window. **Reading view** restores the previous layout and position. Click a card
+or file header to center the file. Double-click to expand its reading area at
+the current zoom. **Esc** restores the pane. On desktop, resolved imports draw
+files already on the canvas toward the expanded pane.
 
 In a live desktop worktree, the watcher updates diffs and adds new changed files
 while the canvas is open and preserves the positions of the files already there.
@@ -353,8 +356,8 @@ current-side range after checking the original file.
 
 Choose **Add to canvas…** from a file's actions menu to place it on a saved
 canvas or create a named one. You can include unchanged files to read their
-source alongside a change. **Esc** returns from the canvas. Your layouts are
-stored on this device.
+source alongside a change. **Esc** exits the canvas from its regular layout.
+Your layouts are stored on this device.
 
 ## Follow file connections
 

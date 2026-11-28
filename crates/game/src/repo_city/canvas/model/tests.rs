@@ -169,3 +169,47 @@ fn resizing_shares_only_the_touched_divider_and_respects_minimums() {
     assert_eq!(canvas.tiles[1].rect().unwrap().size.x, 280.);
     assert_eq!(canvas.tiles[2].rect(), Some(c));
 }
+
+#[test]
+fn divider_transfers_space_between_panes_with_different_heights() {
+    let repo = repo("head", &[("a", Change::Modified), ("b", Change::Modified)]);
+    let mut book = Book::new(Scope("uneven".into()), &repo);
+    let canvas = book.active_mut();
+    canvas.place_tiles(1280.);
+    canvas.tiles[1].size[1] = 240.;
+    let a = canvas.tiles[0].rect().unwrap();
+    let b = canvas.tiles[1].rect().unwrap();
+    assert!(canvas.resize("a", Axis::Horizontal, a.size.x + 100.));
+    let left = canvas.tiles[0].rect().unwrap();
+    let right = canvas.tiles[1].rect().unwrap();
+    assert_eq!(left.size.x, a.size.x + 100.);
+    assert_eq!(right.origin.x, b.origin.x + 100.);
+    assert_eq!(right.end(), b.end());
+}
+
+#[test]
+fn expanded_reading_uses_more_pixels_at_the_same_zoom() {
+    use super::super::view::Layout;
+    use bevy::math::Vec2;
+
+    let repo = repo("head", &[("a", Change::Modified), ("b", Change::Modified)]);
+    let mut book = Book::new(Scope("reading".into()), &repo);
+    let canvas = book.active_mut();
+    canvas.place_tiles(1280.);
+    canvas.zoom = 0.37;
+
+    let size = Vec2::new(1280., 800.);
+    let mut layout = Layout::new(size, canvas);
+    let (point, extent) = layout.rect(&canvas.tiles, 0);
+    let center = layout.center(&canvas.tiles, 0);
+    layout.expand(&canvas.tiles, "a", &["b".into()], 1., None);
+    let (expanded_point, expanded_extent) = layout.rect(&canvas.tiles, 0);
+    let (neighbor_point, _) = layout.rect(&canvas.tiles, 1);
+
+    assert_eq!(layout.zoom, canvas.zoom);
+    assert!(expanded_extent.cmpgt(extent).all());
+    assert!(layout.center(&canvas.tiles, 0).abs_diff_eq(center, 0.01));
+    assert!((neighbor_point.x - expanded_point.x - expanded_extent.x - 24.).abs() < 0.01);
+    let restored = Layout::new(size, canvas);
+    assert_eq!(restored.rect(&canvas.tiles, 0), (point, extent));
+}

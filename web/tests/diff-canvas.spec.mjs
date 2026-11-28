@@ -44,6 +44,7 @@ for (const world of ["code-city", "repo-polis"]) {
     await expect(scene).not.toHaveAttribute("data-diff-canvas", /stable\.rs/);
     await expect(page.locator("#city-header")).toBeHidden();
     await expect(scene).toHaveAttribute("data-diff-canvas-controls", /Show all/);
+    await expect(scene).not.toHaveAttribute("data-diff-canvas-controls", /Follow|Voice off/);
     const layout = async () => JSON.parse(await scene.getAttribute("data-diff-canvas-layout"));
     const drag = async (x, y, dx, dy) => {
       await page.mouse.move(x, y);
@@ -76,8 +77,8 @@ for (const world of ["code-city", "repo-polis"]) {
       await clickControl("Reading view");
       await expect.poll(async () => (await layout()).overview).toBe(false);
       const [left, top] = (await layout()).tiles[0];
-      const [, neighborY, neighborWidth] = (await layout()).tiles[1];
-      await drag(left + width - 2, top + 92, 160, 0);
+      const [neighborX, neighborY, neighborWidth] = (await layout()).tiles[1];
+      await drag((left + width + neighborX) / 2, top + 92, 160, 0);
       await expect.poll(async () => (await layout()).tiles[0][2]).toBeGreaterThan(width + 75);
       await expect.poll(async () => (await layout()).tiles[1][2]).toBeLessThan(neighborWidth - 75);
       expect((await layout()).tiles[1][1]).toBeCloseTo(neighborY);
@@ -106,6 +107,20 @@ for (const world of ["code-city", "repo-polis"]) {
       await expect(scene).not.toHaveAttribute("data-diff-canvas-editor");
       await page.keyboard.press("ControlOrMeta+Minus", { delay: 120 });
       await expect.poll(async () => (await layout()).zoom).toBeLessThan(original.zoom);
+      for (let step = 0; step < 4; step++) {
+        await page.keyboard.press("ControlOrMeta+Minus", { delay: 100 });
+      }
+      await expect.poll(async () => (await layout()).zoom).toBeLessThan(0.42);
+      const beforeFocus = await layout();
+      const [focusX, focusY, focusWidth, focusHeight] = beforeFocus.tiles[0];
+      await page.mouse.dblclick(focusX + focusWidth / 2, focusY + 16, { delay: 75 });
+      await expect.poll(async () => (await layout()).tiles[0][3]).toBeGreaterThan(focusHeight + 50);
+      await expect.poll(async () => (await layout()).pan).not.toEqual(beforeFocus.pan);
+      expect((await layout()).zoom).toBe(beforeFocus.zoom);
+      expect((await layout()).expanded).toEqual({ path: "old.rs", textZoom: beforeFocus.zoom });
+      await page.keyboard.press("Escape", { delay: 90 });
+      await expect(scene).toHaveAttribute("data-diff-canvas", /old\.rs/);
+      await expect.poll(async () => (await layout()).tiles[0][3]).toBe(focusHeight);
     } else {
       const [x, y] = (await layout()).tiles[0];
       await page.mouse.click(x + 28, y + 62, { delay: 100 });

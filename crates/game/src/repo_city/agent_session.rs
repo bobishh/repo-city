@@ -354,27 +354,18 @@ impl Session {
     pub(super) fn is_speaking(&self) -> bool {
         self.speaking.load(Ordering::Relaxed)
     }
-    pub(super) fn toggle_canvas_voice(&mut self) {
-        if self.provider().capabilities.voice {
-            self.action = Some(Action::Voice);
-        }
-    }
-
-    pub(super) fn toggle_canvas_follow(&mut self) {
-        self.action = Some(Action::Follow);
-    }
-
     pub(super) fn canvas_voice_label(&self) -> Option<&'static str> {
-        self.provider()
-            .capabilities
-            .voice
-            .then_some(if self.voice_connected {
-                "F5 Voice on"
-            } else if self.voice_waiting || self.voice_active() {
-                "F5 Voice connecting"
+        if self.voice_connected {
+            Some(if self.is_speaking() {
+                "Voice · speaking"
             } else {
-                "F5 Voice off"
+                "Voice · on"
             })
+        } else if self.voice_waiting || self.voice_active() {
+            Some("Voice · connecting")
+        } else {
+            None
+        }
     }
 
     pub(super) fn voice_active(&self) -> bool {

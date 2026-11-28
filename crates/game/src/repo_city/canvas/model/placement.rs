@@ -34,7 +34,7 @@ impl Axis {
         }
     }
 
-    fn across(self) -> usize {
+    pub fn across(self) -> usize {
         1 - self.along()
     }
 }
@@ -101,42 +101,80 @@ impl Canvas {
         };
         let along = axis.along();
         let across = axis.across();
-        let seam = rect.end()[along] + GAP;
+        let seam = rect.end()[along];
         let same = |a: f32, b: f32| (a - b).abs() <= 0.01;
-        let mut divider = None;
-        let mut maximum = MAX_PANE;
-        for (other_index, other) in self.tiles.iter().enumerate() {
-            let Some(other) = other.rect() else { continue };
-            if other_index == index || other.origin[along] < seam - 0.01 {
-                continue;
+        let overlaps = |first: Rect, second: Rect| {
+            first.origin[across] < second.end()[across]
+                && second.origin[across] < first.end()[across]
+        };
+        let rects: Vec<_> = self
+            .tiles
+            .iter()
+            .enumerate()
+            .filter_map(|(i, tile)| Some((i, tile.rect()?)))
+            .collect();
+
+        // A continuous divider can meet several panes on either side at a T-junction.
+        let mut leading = vec![(index, rect)];
+        let mut trailing = Vec::new();
+        loop {
+            let count = leading.len() + trailing.len();
+            for &(index, other) in &rects {
+                if same(other.origin[along], seam + GAP)
+                    && !trailing.iter().any(|&(member, _)| member == index)
+                    && leading.iter().any(|&(_, pane)| overlaps(pane, other))
+                {
+                    trailing.push((index, other));
+                }
+                if same(other.end()[along], seam)
+                    && !leading.iter().any(|&(member, _)| member == index)
+                    && trailing.iter().any(|&(_, pane)| overlaps(pane, other))
+                {
+                    leading.push((index, other));
+                }
             }
-            if same(other.origin[along], seam)
-                && same(other.origin[across], rect.origin[across])
-                && same(other.end()[across], rect.end()[across])
-            {
-                divider = Some((other_index, other));
+            if leading.len() + trailing.len() == count {
                 break;
             }
-            if rect.origin[across] < other.end()[across]
-                && other.origin[across] < rect.end()[across]
+        }
+        let minimum = MIN_PANE[along];
+        let mut low = f32::NEG_INFINITY;
+        let mut high = f32::INFINITY;
+        for &(_, pane) in &leading {
+            low = low.max(minimum - pane.size[along]);
+            high = high.min(MAX_PANE - pane.size[along]);
+        }
+        for &(_, pane) in &trailing {
+            low = low.max(pane.size[along] - MAX_PANE);
+            high = high.min(pane.size[along] - minimum);
+        }
+        for &(index, other) in &rects {
+            if other.origin[along] >= seam - 0.01
+                && !trailing.iter().any(|&(member, _)| member == index)
+                && leading.iter().any(|&(_, pane)| overlaps(pane, other))
             {
-                maximum = maximum.min(other.origin[along] - GAP - rect.origin[along]);
+                high = high.min(other.origin[along] - seam - GAP);
+            }
+            if other.end()[along] <= seam + GAP + 0.01
+                && !leading.iter().any(|&(member, _)| member == index)
+                && trailing.iter().any(|&(_, pane)| overlaps(pane, other))
+            {
+                low = low.max(other.end()[along] - seam);
             }
         }
-        let current = rect.size[along];
-        let min = MIN_PANE[along];
-        let size = if let Some((other_index, other)) = divider {
-            let total = current + other.size[along];
-            let size = requested.clamp(min.max(total - MAX_PANE), MAX_PANE.min(total - min));
-            let mut origin = other.origin;
-            origin[along] += size - current;
-            self.tiles[other_index].origin = Some(origin.to_array());
-            self.tiles[other_index].size[along] = total - size;
-            size
-        } else {
-            requested.clamp(min, maximum.max(min))
-        };
-        self.tiles[index].size[along] = size;
-        size != current
+        let delta = (requested - rect.size[along]).clamp(low.min(0.), high.max(0.));
+        if delta == 0. {
+            return false;
+        }
+        for (index, _) in leading {
+            self.tiles[index].size[along] += delta;
+        }
+        for (index, original) in trailing {
+            let mut origin = original.origin;
+            origin[along] += delta;
+            self.tiles[index].origin = Some(origin.to_array());
+            self.tiles[index].size[along] -= delta;
+        }
+        true
     }
 }

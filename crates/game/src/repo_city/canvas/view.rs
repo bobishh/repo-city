@@ -15,11 +15,13 @@ fn toolbar_height(width: f32) -> f32 {
 }
 use model::GAP;
 const CACHED_TILES: usize = 32;
-const INK: Color = Color::srgb(0.89, 0.91, 0.94);
-const MUTED: Color = Color::srgb(0.64, 0.70, 0.78);
-const CHROME: Color = Color::srgb(0.10, 0.13, 0.18);
-const SURFACE: Color = Color::srgb(0.067, 0.083, 0.12);
-const CANVAS: Color = Color::srgb(0.033, 0.045, 0.065);
+const INK: Color = Color::srgb_u8(224, 235, 233);
+const MUTED: Color = Color::srgb_u8(157, 185, 188);
+const CHROME: Color = Color::srgb_u8(22, 42, 48);
+const SURFACE: Color = Color::srgb_u8(13, 25, 30);
+const CANVAS: Color = Color::srgb_u8(7, 16, 20);
+const ACCENT: Color = Color::srgb_u8(117, 225, 205);
+const ACTIVE: Color = Color::srgb_u8(23, 79, 87);
 
 mod layout;
 pub(super) use layout::Layout;
@@ -31,6 +33,9 @@ pub(super) struct RenderedTiles {
     header: Option<Header>,
     dialog: bool,
     empty: Option<Entity>,
+    links: Vec<(Entity, Vec2)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    link_version: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -45,13 +50,10 @@ struct Surface {
 struct Header {
     width: f32,
     name: String,
-    zoom: f32,
     overview: bool,
-    files: usize,
     has_selection: bool,
     status: String,
-    #[cfg(not(target_arch = "wasm32"))]
-    agent: Option<AgentLabels>,
+    voice: Option<&'static str>,
 }
 
 struct Pane {
@@ -68,6 +70,7 @@ struct PaneKey {
     viewport: model::Viewport,
     positioned: bool,
     focus: bool,
+    expanded: bool,
     selection: Option<review_notes::Anchor>,
     change: Option<Change>,
 }
@@ -83,6 +86,7 @@ pub(super) fn render(
     mut rendered: Local<RenderedTiles>,
     #[cfg(not(target_arch = "wasm32"))] mut worker: Local<content::Worker>,
     #[cfg(not(target_arch = "wasm32"))] session: Option<Res<agent_session::Session>>,
+    #[cfg(not(target_arch = "wasm32"))] links: Option<Res<file_links::Links>>,
 ) {
     if !canvas.is_open() || canvas.elapsed < RAISE || canvas.book.is_none() {
         if let Some(root) = canvas.root
@@ -125,6 +129,47 @@ pub(super) fn render(
     canvas.document_feedback = None;
     let mut redraw = canvas.dirty;
     #[cfg(not(target_arch = "wasm32"))]
+    if redraw
+        || links
+            .as_deref()
+            .is_some_and(|links| links.version() != rendered.link_version)
+    {
+        rendered.link_version = links.as_deref().map_or(0, file_links::Links::version);
+        let related = links
+            .as_deref()
+            .and_then(file_links::Links::file)
+            .filter(|file| canvas.reading_path() == Some(file.path.as_str()))
+            .map(|file| {
+                let mut paths = Vec::new();
+                for target in file
+                    .links
+                    .iter()
+                    .filter_map(|link| link.destination.as_ref())
+                {
+                    if target.path != file.path
+                        && !paths.contains(&target.path)
+                        && canvas
+                            .model()
+                            .tiles
+                            .iter()
+                            .any(|tile| tile.path == target.path)
+                    {
+                        paths.push(target.path.clone());
+                        if paths.len() == 4 {
+                            break;
+                        }
+                    }
+                }
+                paths
+            })
+            .unwrap_or_default();
+        if canvas.related != related {
+            canvas.related = related;
+            canvas.related_progress = 0.;
+            redraw = true;
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some((scope, batch)) = worker.take() {
         redraw = true;
         if canvas
@@ -146,15 +191,12 @@ pub(super) fn render(
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let agent = session.as_deref().map(AgentLabels::new);
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        redraw |= rendered
-            .header
-            .as_ref()
-            .and_then(|header| header.agent.as_ref())
-            != agent.as_ref();
-    }
+    let voice = session
+        .as_deref()
+        .and_then(agent_session::Session::canvas_voice_label);
+    #[cfg(target_arch = "wasm32")]
+    let voice = None;
+    redraw |= rendered.header.as_ref().and_then(|header| header.voice) != voice;
     let (root, body) = match (canvas.root, canvas.body) {
         (Some(root), Some(body)) => (root, body),
         _ => {
@@ -234,7 +276,7 @@ pub(super) fn render(
         node.height = px(size.y);
     }
     canvas.dirty = false;
-    let layout = Layout::for_view(size, canvas.model(), canvas.overview);
+    let layout = canvas.layout(size);
     let visible = canvas
         .model()
         .tiles
@@ -262,10 +304,12 @@ pub(super) fn render(
             })
             .cloned()
             .collect::<Vec<_>>()
-    } else if layout.zoom >= 0.42 {
-        visible.clone()
     } else {
-        Vec::new()
+        visible
+            .iter()
+            .filter(|(index, _)| layout.zoom >= 0.42 || layout.expanded(*index))
+            .cloned()
+            .collect()
     };
     #[cfg(not(target_arch = "wasm32"))]
     worker.schedule(&canvas, &repo.0, &previews);
@@ -350,26 +394,17 @@ pub(super) fn render(
         let header = Header {
             width: size.x,
             name: canvas.model().name.clone(),
-            zoom: layout.zoom,
             overview: canvas.overview,
-            files: canvas.model().tiles.len(),
             has_selection: canvas.selection.is_some(),
             status: canvas.status.clone(),
-            #[cfg(not(target_arch = "wasm32"))]
-            agent,
+            voice,
         };
         if rendered.header.as_ref() != Some(&header) {
             commands
                 .entity(surface.header)
                 .despawn_children()
                 .with_children(|parent| {
-                    toolbar(
-                        parent,
-                        &canvas,
-                        &layout,
-                        #[cfg(not(target_arch = "wasm32"))]
-                        header.agent.as_ref(),
-                    );
+                    toolbar(parent, &canvas, &layout, header.voice);
                 });
             rendered.header = Some(header);
         }
@@ -407,6 +442,13 @@ pub(super) fn render(
     {
         commands.entity(empty).despawn();
     }
+    sync_links(
+        &mut commands,
+        &mut transforms,
+        surface.board,
+        &mut rendered.links,
+        &layout,
+    );
     sync_panes(
         &mut commands,
         &mut transforms,
@@ -453,12 +495,13 @@ fn sync_panes(
             let change = file.map(|file| &file.change);
             let drawn = PaneKey {
                 extent,
-                zoom: layout.zoom,
+                zoom: layout.text_zoom(*index),
                 overview: canvas.overview,
                 content: content.map_or(0, |content| content.revision),
                 viewport: tile.viewport,
                 positioned: tile.positioned,
                 focus: canvas.focus.as_ref() == Some(path),
+                expanded: layout.expanded(*index),
                 selection: canvas
                     .selection
                     .as_ref()
@@ -482,6 +525,55 @@ fn sync_panes(
             panes.insert(path.clone(), Pane { entity, drawn });
         }
     });
+}
+
+fn sync_links(
+    commands: &mut Commands,
+    transforms: &mut Query<&mut UiTransform>,
+    board: Entity,
+    entities: &mut Vec<(Entity, Vec2)>,
+    layout: &Layout,
+) {
+    let mut count = 0;
+    for (index, (point, extent)) in layout.links().enumerate() {
+        count += 1;
+        let translation = Val2::new(px(point.x), px(point.y));
+        if let Some((entity, size)) = entities.get_mut(index) {
+            if let Ok(mut transform) = transforms.get_mut(*entity)
+                && transform.translation != translation
+            {
+                transform.translation = translation;
+            }
+            if *size != extent {
+                commands.entity(*entity).insert(Node {
+                    position_type: PositionType::Absolute,
+                    width: px(extent.x),
+                    height: px(extent.y),
+                    ..default()
+                });
+                *size = extent;
+            }
+        } else {
+            let entity = commands
+                .spawn((
+                    ChildOf(board),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: px(extent.x),
+                        height: px(extent.y),
+                        ..default()
+                    },
+                    UiTransform::from_xy(px(point.x), px(point.y)),
+                    BackgroundColor(ACCENT.with_alpha(0.48)),
+                    Pickable::IGNORE,
+                ))
+                .id();
+            entities.push((entity, extent));
+        }
+    }
+    for (entity, _) in entities.drain(count..) {
+        commands.entity(entity).despawn();
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -512,6 +604,12 @@ fn publish_view(canvas: &Canvas, layout: &Layout) {
                 "zoom": layout.zoom,
                 "overview": canvas.overview,
                 "viewport": layout.viewport.to_array(),
+                "expanded": paths.iter().enumerate().find_map(|(index, path)| {
+                    layout.expanded(index).then(|| serde_json::json!({
+                        "path": path,
+                        "textZoom": layout.text_zoom(index),
+                    }))
+                }),
                 "tiles": (0..paths.len()).map(|index| {
                     let (point, extent) = layout.rect(&canvas.model().tiles, index);
                     [point.x, point.y + layout.top, extent.x, extent.y]
@@ -576,33 +674,11 @@ fn clicked(mut event: On<PointerClick>, actions: Query<&Action>, mut canvas: Res
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(PartialEq, Eq)]
-pub(super) struct AgentLabels {
-    voice: Option<&'static str>,
-    follow: &'static str,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl AgentLabels {
-    fn new(session: &agent_session::Session) -> Self {
-        Self {
-            voice: session.canvas_voice_label(),
-            follow: match (session.follow_key(), session.follows_agent()) {
-                (KeyCode::F8, true) => "F8 Follow on",
-                (KeyCode::F8, false) => "F8 Follow off",
-                (_, true) => "F7 Follow on",
-                (_, false) => "F7 Follow off",
-            },
-        }
-    }
-}
-
 fn toolbar(
     parent: &mut ChildSpawnerCommands,
     canvas: &Canvas,
     layout: &Layout,
-    #[cfg(not(target_arch = "wasm32"))] agent: Option<&AgentLabels>,
+    voice: Option<&str>,
 ) {
     let wide = layout.viewport.x >= 1060.;
     let direction = if wide {
@@ -620,67 +696,84 @@ fn toolbar(
                 overflow: Overflow::clip(),
                 ..container(direction, 5.)
             },
-            BackgroundColor(SURFACE),
+            BackgroundColor(CHROME),
         ))
         .with_children(|parent| {
             parent
                 .spawn(container(FlexDirection::Row, 6.))
-                .with_children(|parent| {
-                    button(parent, "Close", Action::Close);
-                    button(parent, "Canvases", Action::Canvases);
-                    button(parent, "Add files", Action::Choose);
-                    parent
-                        .spawn((
-                            Node {
-                                width: px(if wide {
-                                    100.
-                                } else {
-                                    (layout.viewport.x - 238.).max(40.)
-                                }),
-                                overflow: Overflow::clip(),
-                                ..default()
-                            },
-                            Pickable::IGNORE,
-                        ))
-                        .with_child(label(canvas.model().name.clone(), 15., INK));
+                .with_children(|row| {
+                    tab(row, "‹ Files", Action::Close, false, 78.);
+                    tab(
+                        row,
+                        &format!("{} ▾", canvas.model().name),
+                        Action::Canvases,
+                        true,
+                        (layout.viewport.x - 205.).clamp(64., 210.),
+                    );
+                    tab(row, "+ Add files", Action::Choose, false, 110.);
                 });
             parent
                 .spawn(container(FlexDirection::Row, 5.))
-                .with_children(|parent| {
-                    button(
-                        parent,
+                .with_children(|row| {
+                    tab(
+                        row,
                         if canvas.overview {
                             "Reading view"
                         } else {
                             "Show all"
                         },
                         Action::Overview,
+                        canvas.overview,
+                        124.,
                     );
-                    parent.spawn(label(format!("{:.0}%", layout.zoom * 100.), 12., MUTED));
                     if canvas.selection.is_some() && !canvas.overview {
-                        button(parent, "Comment", Action::Comment);
-                        button(parent, "Edit lines", Action::EditLines);
+                        tab(row, "Comment", Action::Comment, false, 92.);
+                        tab(row, "Edit lines", Action::EditLines, false, 104.);
                     }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if let Some(agent) = agent {
-                        if let Some(voice) = agent.voice {
-                            button(parent, voice, Action::AgentVoice);
-                        }
-                        button(parent, agent.follow, Action::AgentFollow);
-                    }
-                    if wide || !canvas.status.is_empty() {
-                        parent.spawn(label(
-                            if canvas.status.is_empty() {
-                                format!("{} files", canvas.model().tiles.len())
-                            } else {
-                                canvas.status.clone()
-                            },
-                            12.,
-                            MUTED,
-                        ));
+                    if !canvas.status.is_empty() {
+                        row.spawn(label(canvas.status.clone(), 12., MUTED));
                     }
                 });
+            if let Some(voice) = voice {
+                parent
+                    .spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            right: px(GAP),
+                            top: px(if wide { 13. } else { 51. }),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_child(label(voice, 12., ACCENT));
+            }
         });
+}
+
+fn tab(
+    parent: &mut ChildSpawnerCommands,
+    text: &str,
+    action: Action,
+    active: bool,
+    max_width: f32,
+) {
+    parent
+        .spawn((
+            bevy::ui_widgets::Button,
+            Node {
+                min_height: px(28.),
+                max_width: px(max_width),
+                padding: UiRect::axes(px(8.), px(4.)),
+                border: UiRect::bottom(px(1.)),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            BackgroundColor(if active { ACTIVE } else { Color::NONE }),
+            BorderColor::all(if active { ACCENT } else { Color::NONE }),
+            action,
+        ))
+        .observe(clicked)
+        .with_child(label(text, 13., if active { INK } else { MUTED }));
 }
 
 fn panel(
@@ -693,16 +786,17 @@ fn panel(
     change: Option<&Change>,
 ) -> Entity {
     let (point, extent) = layout.rect(&canvas.model().tiles, index);
-    let zoom = layout.zoom;
+    let zoom = layout.text_zoom(index);
     let selected = canvas.focus.as_deref() == Some(tile.path.as_str());
-    if canvas.overview || zoom < 0.42 || extent.y < TILE_HEADER + TILE_FOOTER + 18. {
-        let (folder, name) = tile.path.rsplit_once('/').unwrap_or(("", &tile.path));
+    let expanded = layout.expanded(index);
+    let (folder, name) = tile.path.rsplit_once('/').unwrap_or(("", &tile.path));
+    if layout.compact(index, extent) {
         let directory = folder.rsplit('/').next().unwrap_or(folder);
         let (accent, kind) = match change {
             Some(Change::Added) => (Color::srgb(0.34, 0.75, 0.56), "Added"),
             Some(Change::Removed) => (Color::srgb(0.88, 0.49, 0.57), "Removed"),
             Some(Change::Unchanged) => (MUTED, "Source"),
-            Some(_) => (Color::srgb(0.48, 0.68, 0.92), "Changed"),
+            Some(_) => (MUTED, "Changed"),
             None => (MUTED, "Unavailable"),
         };
         return parent
@@ -716,20 +810,18 @@ fn panel(
                     overflow: Overflow::clip(),
                     padding: UiRect::all(px((8. * zoom).min(10.))),
                     border: UiRect::left(px((3. * zoom).max(1.))),
-                    ..container(FlexDirection::Column, 3.)
+                    ..container(FlexDirection::Column, 0.)
                 },
                 UiTransform::from_xy(px(point.x), px(point.y)),
-                BackgroundColor(if selected {
-                    Color::srgb(0.19, 0.32, 0.49)
-                } else {
-                    CHROME
-                }),
-                BorderColor::all(accent),
-                Action::Tile(tile.path.clone()),
+                BackgroundColor(SURFACE),
+                BorderColor::all(if selected { ACCENT } else { CHROME }),
             ))
-            .observe(clicked)
             .with_children(|card| {
-                card.spawn(label(name, (16. * zoom).clamp(9., 18.), INK));
+                card.spawn(label(
+                    name,
+                    (14. * zoom).clamp(9., 18.),
+                    if selected { ACCENT } else { INK },
+                ));
                 if extent.y >= 40. {
                     let detail = if directory.is_empty() {
                         kind.to_owned()
@@ -771,23 +863,17 @@ fn panel(
                 ..container(FlexDirection::Column, 0.)
             },
             UiTransform::from_xy(px(point.x), px(point.y)),
-            BorderColor::all(if selected {
-                Color::srgb(0.45, 0.70, 0.99)
-            } else {
-                CHROME
-            }),
+            BorderColor::all(if selected || expanded { ACCENT } else { CHROME }),
             BackgroundColor(SURFACE),
-            Action::Tile(tile.path.clone()),
         ))
-        .observe(clicked)
         .with_children(|parent| {
             let mode = match &content.rows {
                 Rows::Diff(diff) if diff.final_newline_changed => {
-                    format!("Diff · {} hunks · final newline changed", diff.hunks.len())
+                    "Changes · final newline changed".into()
                 }
-                Rows::Diff(diff) => format!("Diff · {} hunks", diff.hunks.len()),
+                Rows::Diff(_) => "Changes".into(),
                 Rows::Source(_) => "Source".into(),
-                _ => "Source unavailable".into(),
+                _ => "Source".into(),
             };
             parent
                 .spawn((
@@ -799,19 +885,16 @@ fn panel(
                         overflow: Overflow::clip(),
                         ..container(FlexDirection::Column, 2.)
                     },
-                    BackgroundColor(CHROME),
+                    BackgroundColor(if selected || expanded { ACTIVE } else { CHROME }),
                 ))
                 .with_children(|parent| {
-                    parent.spawn(label(tile.path.clone(), (14. * zoom).max(11.), INK));
-                    parent.spawn(label(
-                        format!(
-                            "{mode} · {}/{}",
-                            if content.len() == 0 { 0 } else { top + 1 },
-                            content.len()
-                        ),
-                        11.,
-                        MUTED,
-                    ));
+                    parent.spawn(label(name, (14. * zoom).clamp(9., 18.), INK));
+                    let detail = if folder.is_empty() {
+                        mode
+                    } else {
+                        format!("{mode} · {folder}")
+                    };
+                    parent.spawn(label(detail, 11., MUTED));
                 });
             parent
                 .spawn(Node {
@@ -868,31 +951,6 @@ fn panel(
                         button(parent, "hunk ›", Action::Hunk(tile.path.clone(), true));
                     }
                 });
-            for position in [
-                Node {
-                    right: px(0.),
-                    top: percent(50.),
-                    width: px(3.),
-                    height: px(24.),
-                    ..default()
-                },
-                Node {
-                    left: percent(50.),
-                    bottom: px(0.),
-                    width: px(24.),
-                    height: px(3.),
-                    ..default()
-                },
-            ] {
-                parent.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        ..position
-                    },
-                    BackgroundColor(MUTED.with_alpha(0.55)),
-                    Pickable::IGNORE,
-                ));
-            }
         })
         .id()
 }
@@ -915,7 +973,7 @@ fn context_button(
                 overflow: Overflow::clip(),
                 ..default()
             },
-            BackgroundColor(CHROME),
+            BackgroundColor(SURFACE),
             Action::ExpandContext(path.into(), range),
         ))
         .observe(clicked)
@@ -935,7 +993,7 @@ fn row(
         _ => (SURFACE, INK),
     };
     let background = if selected {
-        Color::srgb(0.19, 0.32, 0.49)
+        Color::srgb_u8(35, 71, 69)
     } else {
         background
     };
