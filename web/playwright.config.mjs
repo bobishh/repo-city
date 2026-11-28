@@ -24,7 +24,8 @@ export default defineConfig({
     baseURL: `http://127.0.0.1:${port}`,
     browserName,
     headless: !visible,
-    launchOptions: browserName === "chromium" ? { args: graphicsArgs } : { firefoxUserPrefs: { "dom.webgpu.enabled": true } },
+    launchOptions: browserName === "chromium" ? { args: graphicsArgs }
+      : browserName === "firefox" ? { firefoxUserPrefs: { "dom.webgpu.enabled": true } } : {},
     screenshot: "only-on-failure",
     viewport: { width: 1280, height: 800 },
   },

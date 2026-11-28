@@ -8,9 +8,9 @@ import { createReview } from "./review.mjs";
 import { readProgress, rememberExploration, writeProgress } from "./progress.mjs";
 import { createReviewParty } from "./review-party-client.mjs";
 import { mountReviewParty } from "./review-party-ui.mjs";
+import { selectRenderer } from "./browser-graphics.mjs";
 
-const engineBuild = document.documentElement.dataset.engineBuild;
-const engineDirectory = engineBuild ? `./game/${engineBuild}/` : "./game/";
+const engineBuilds = document.documentElement.dataset;
 const form = document.querySelector("#repository-form");
 const worldSelect = form.elements.world;
 const defaultWorld = worldSelect.options[0].value;
@@ -303,6 +303,7 @@ function queryFor(repo, ref, base) {
   if (!pull && base?.trim()) query.set("base", base.trim());
   if (worldSelect.value !== defaultWorld) query.set("world", worldSelect.value);
   if (worldPickerEnabled) query.set("world-picker", "1");
+  if (new URLSearchParams(location.search).get("renderer") === "webgl2") query.set("renderer", "webgl2");
   return query;
 }
 
@@ -330,21 +331,38 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
   worldSelect.disabled = true;
   form.setAttribute("aria-busy", "true");
   status.textContent = running ? "Loading repository…" : "Loading repository and browser engine…";
+  let retryWebGL = false;
+  let startupTimer;
+  const showWebGLRetry = message => {
+    const alternate = new URLSearchParams(query);
+    alternate.set("renderer", "webgl2");
+    const retry = document.createElement("a");
+    retry.href = `?${alternate}`;
+    retry.textContent = "Retry with WebGL 2";
+    status.replaceChildren(message, " ", retry);
+  };
   try {
     const firstOpen = !running;
     if (firstOpen) {
-      const [repository, engine] = await Promise.all([
+      const [repository, renderer] = await Promise.all([
         loadGitHub(repo, pull ? null : ref, pull ? null : base, githubRequest, { exactBase, pinnedComparison }),
-        import(new URL("repo_city.js", new URL(engineDirectory, import.meta.url)).href),
+        selectRenderer({ available: ["webgpu", "webgl2"], requested: query.get("renderer") }),
       ]);
-      const graphics = await navigator.gpu?.requestAdapter();
-      if (!graphics) throw new Error("WebGPU is unavailable. Open Repo City Web in a browser with WebGPU and graphics acceleration.");
-      await stageRepository(repository, ref, base);
+      const compatibility = renderer.id === "webgl2";
+      const directory = compatibility ? "game-gl" : "game";
+      const build = compatibility ? engineBuilds.engineGlBuild : engineBuilds.engineBuild;
+      retryWebGL = !compatibility;
+      if (retryWebGL) startupTimer = setTimeout(() => showWebGLRetry("The browser engine is still loading."), 30_000);
+      const [, engine] = await Promise.all([
+        stageRepository(repository, ref, base),
+        import(new URL(`${directory}/${build ? `${build}/` : ""}repo_city.js`, import.meta.url).href),
+      ]);
       world = nextWorld;
       canvas.dataset.world = world;
+      canvas.dataset.renderer = renderer.id;
       globalThis.repoCity = {
         worldSet: () => world,
-        mobileScene: () => matchMedia("(pointer: coarse)").matches,
+        mobileScene: () => compatibility || matchMedia("(pointer: coarse)").matches,
         libraryReading(path, first, last, status, face) {
           const position = first ? `, lines ${first}–${last}` : "";
           const notice = status ? `, ${status}` : "";
@@ -529,6 +547,7 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
       canvas.hidden = false;
       if (world !== defaultWorld) canvas.setAttribute("aria-label", worldName);
       await engine.default();
+      retryWebGL = false;
       running = true;
       document.documentElement.dataset.playing = "";
       startScreen.hidden = true;
@@ -560,9 +579,12 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
     audio.refresh();
     focusCanvas();
   } catch (error) {
-    status.textContent = error instanceof Error ? error.message : String(error);
+    const message = error instanceof Error ? error.message : String(error);
+    if (retryWebGL) showWebGLRetry(message);
+    else status.textContent = message;
     if (!running) canvas.hidden = true;
   } finally {
+    clearTimeout(startupTimer);
     submit.disabled = false;
     worldSelect.disabled = false;
     form.removeAttribute("aria-busy");

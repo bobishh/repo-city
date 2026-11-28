@@ -2,14 +2,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-cargo build --locked -p repo-city --bin repo-city --profile web-release --target wasm32-unknown-unknown
 output=web/dist
-mkdir -p "$output/game" "$output/assets"
+mkdir -p "$output/assets"
 mkdir -p "$output/licenses"
 cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY.md licenses/stb-textedit-MIT.txt licenses/resvg-MIT.txt licenses/pulldown-cmark-MIT.txt licenses/merman-MIT.txt licenses/bevy-markup-MIT.txt licenses/bevy-markup-APACHE.txt licenses/MPL-2.0.txt "$output/licenses/"
 cp assets/fonts/*-LICENSE web/assets/OFL-Caveat.txt "$output/licenses/"
 cp web/index.html web/style.css web/app.mjs web/github.mjs web/syntax.mjs web/github-picker.mjs web/pointer.mjs web/touch.mjs web/progress.mjs web/review.mjs web/pr-review.mjs web/tablet.mjs web/tablet-view.mjs web/audio.mjs web/audio-worklet.mjs "$output/"
 cp web/review-party-client.mjs web/review-party-ui.mjs "$output/"
+cp web/browser-graphics.mjs "$output/"
 rm -f "$output/analytics.mjs" "$output/analytics-config.mjs"
 rm -f "$output/github-markdown.css" "$output/github-markdown-LICENSE.txt"
 # Keep the worker and each language out of the initial game download.
@@ -33,45 +33,57 @@ cp assets/repo-polis-cover.webp "$output/assets/repo-polis-start.webp"
 cp assets/abyss-cover.webp "$output/assets/"
 cp web/assets/robot-head.svg web/assets/apple-touch-icon.png "$output/assets/"
 cp assets/fonts/GFSDidot-Regular.ttf "$output/assets/"
-wasm-bindgen --target web --remove-name-section --remove-producers-section \
-  --out-dir "$output/game" --out-name repo_city \
-  "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/web-release/repo-city.wasm"
-node web/build-webgpu.mjs "$output/game/repo_city.js"
+# WebGL shader bindings require a separate build without the WebGPU feature.
+for renderer in webgpu webgl2; do
+  directory=game
+  if [[ "$renderer" == webgl2 ]]; then directory=game-gl; fi
+  cargo build --locked -p repo-city --bin repo-city --profile web-release --target wasm32-unknown-unknown --features "$renderer"
+  wasm-bindgen --target web --remove-name-section --remove-producers-section \
+    --out-dir "$output/$directory" --out-name repo_city \
+    "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/web-release/repo-city.wasm"
+  if [[ "$renderer" == webgpu ]]; then node web/build-webgpu.mjs "$output/$directory/repo_city.js"; fi
+done
 
-python3 - "$output/game/repo_city_bg.wasm" <<'PYCODE'
+python3 - "$output" <<'PYCODE'
 from pathlib import Path
 import gzip
 import hashlib
 import shutil
 import sys
 
-path = Path(sys.argv[1])
-game = path.parent
-packed = path.with_suffix(".wasm.gz")
-packed.unlink(missing_ok=True)
-glue = game / "repo_city.js"
-shader = game / "webgpu-shader.mjs"
-digest = hashlib.sha256(glue.read_bytes())
+def package(game, webgpu):
+    path = game / "repo_city_bg.wasm"
+    packed = path.with_suffix(".wasm.gz")
+    packed.unlink(missing_ok=True)
+    glue = game / "repo_city.js"
+    shader = game / "webgpu-shader.mjs"
+    digest = hashlib.sha256(glue.read_bytes())
 
-with path.open("rb") as source, packed.open("wb") as output:
-    with gzip.GzipFile(filename="", fileobj=output, mode="wb", compresslevel=9, mtime=0) as gzip_output:
-        while chunk := source.read(1024 * 1024):
-            digest.update(chunk)
-            gzip_output.write(chunk)
+    with path.open("rb") as source, packed.open("wb") as output:
+        with gzip.GzipFile(filename="", fileobj=output, mode="wb", compresslevel=9, mtime=0) as gzip_output:
+            while chunk := source.read(1024 * 1024):
+                digest.update(chunk)
+                gzip_output.write(chunk)
 
-digest.update(shader.read_bytes())
-build = digest.hexdigest()[:24]
-versioned = game / build
-versioned.mkdir(exist_ok=True)
-for module in (glue, shader):
-    shutil.copyfile(module, versioned / module.name)
-packed.replace(versioned / packed.name)
-packed.symlink_to(Path(build) / packed.name)
-path.unlink()
+    if webgpu:
+        digest.update(shader.read_bytes())
+    build = digest.hexdigest()[:24]
+    versioned = game / build
+    versioned.mkdir(exist_ok=True)
+    shutil.copyfile(glue, versioned / glue.name)
+    if webgpu:
+        shutil.copyfile(shader, versioned / shader.name)
+    packed.replace(versioned / packed.name)
+    packed.symlink_to(Path(build) / packed.name)
+    path.unlink()
+    return build
 
-index = game.parent / "index.html"
+root = Path(sys.argv[1])
+build = package(root / "game", True)
+gl = package(root / "game-gl", False)
+index = root / "index.html"
 html = index.read_text()
-html = html.replace('<html lang="en">', f'<html lang="en" data-engine-build="{build}">', 1)
-html = html.replace('src="./app.mjs"', f'src="./app.mjs?v={build}"', 1)
+html = html.replace('<html lang="en">', f'<html lang="en" data-engine-build="{build}" data-engine-gl-build="{gl}">', 1)
+html = html.replace('src="./app.mjs"', f'src="./app.mjs?v={build}-{gl}"', 1)
 index.write_text(html)
 PYCODE

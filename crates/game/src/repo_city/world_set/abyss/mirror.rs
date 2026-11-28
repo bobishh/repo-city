@@ -32,8 +32,8 @@ fn setup(
     let image = images.add(Image::new_target_texture(
         512,
         352,
-        TextureFormat::Rgba8Unorm,
-        Some(TextureFormat::Rgba8UnormSrgb),
+        TextureFormat::Rgba8UnormSrgb,
+        None,
     ));
     let craft = pilot::spawn(&mut commands, &mut meshes, &mut materials);
     commands.entity(craft).insert(MirrorCraft);

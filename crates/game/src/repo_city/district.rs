@@ -198,8 +198,8 @@ pub(super) fn setup(
     let robot = images.add(Image::new_target_texture(
         256,
         384,
-        TextureFormat::Rgba8Unorm,
-        Some(TextureFormat::Rgba8UnormSrgb),
+        TextureFormat::Rgba8UnormSrgb,
+        None,
     ));
     commands.spawn((
         MirrorCamera,
@@ -226,8 +226,8 @@ pub(super) fn setup(
         let face = images.add(Image::new_target_texture(
             96,
             96,
-            TextureFormat::Rgba8Unorm,
-            Some(TextureFormat::Rgba8UnormSrgb),
+            TextureFormat::Rgba8UnormSrgb,
+            None,
         ));
         commands.spawn((
             MirrorCamera,

@@ -69,6 +69,8 @@ test("mobile divers can drop a buoy", async ({ browser }) => {
       </script>` }));
     await page.goto("/touch-fixture#abyss");
     const buoy = page.getByRole("button", { name: "Drop or retrieve a survey buoy" });
+    await expect(buoy).toBeHidden();
+    await page.getByRole("button", { name: "Dive tools" }).tap();
     await buoy.tap();
     expect(await page.evaluate(() => JSON.parse(window.input.take()).pulses)).toEqual(["KeyO"]);
     await page.goto("/touch-fixture?world=code-city");

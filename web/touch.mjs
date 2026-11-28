@@ -19,6 +19,7 @@ export function createTouchControls({ canvas, document = globalThis.document, br
     Use: '<path d="M12 2S4 11 4 15a8 8 0 0 0 16 0c0-4-8-13-8-13ZM8 15c0 2 1 4 4 4"/>',
     Move: '<path d="M12 3v18M3 12h18M8 7l4-4 4 4M8 17l4 4 4-4M7 8l-4 4 4 4m10-8 4 4-4 4"/>',
     Look: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+    Tools: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   };
   const svg = label => `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[label]}</svg>`;
   const button = (label, name, parent = panel) => {
@@ -35,39 +36,121 @@ export function createTouchControls({ canvas, document = globalThis.document, br
   }
   const tools = document.createElement("div"); tools.className = "touch-actions"; panel.append(tools);
   const utility = document.createElement("div"); utility.className = "touch-utility"; panel.append(utility);
+  const drawerScrim = document.createElement("div");
+  drawerScrim.className = "reef-drawer-scrim";
+  drawerScrim.hidden = true;
+  panel.append(drawerScrim);
+  const drawer = document.createElement("div");
+  drawer.id = "reef-dive-tools";
+  drawer.className = "reef-dive-tools";
+  drawer.setAttribute("role", "group");
+  drawer.setAttribute("aria-label", "Dive tools");
+  drawer.hidden = true;
+  panel.append(drawer);
+  const toolsToggle = button("Tools", "Dive tools");
+  toolsToggle.className = "reef-tools-toggle";
+  toolsToggle.setAttribute("aria-controls", drawer.id);
+  toolsToggle.setAttribute("aria-expanded", "false");
+  toolsToggle.hidden = true;
   let move = [0, 0], look = [0, 0], gaze = [0, 0], looking, last, lookOrigin, swipe = 0, turned = false;
   let readingBoard, board;
   let sampled = browser.performance.now();
   const held = new Set(), pulses = [];
   const pulse = (label, name, key) => {
     const element = button(label, name, ["Tab", "KeyM", "KeyJ", "KeyO"].includes(key) ? utility : tools);
+    const activate = () => {
+      setDrawer(false);
+      if (diving() && ["KeyE", "KeyM"].includes(key)) setBoost(false);
+      if (key === "Tab" && onPad) onPad();
+      else pulses.push(walking() && key === "KeyJ" ? "KeyN" : key);
+    };
     element.addEventListener("pointerdown", event => {
-      event.preventDefault(); event.stopPropagation(); if (key === "Tab" && onPad) onPad(); else pulses.push(walking() && key === "KeyJ" ? "KeyN" : key);
+      if (diving()) return;
+      event.preventDefault(); event.stopPropagation(); activate();
+    });
+    element.addEventListener("click", () => {
+      if (diving()) activate();
     });
     return element;
   };
-  for (const [label, name, key] of [["Pad", "Open VibePad", "Tab"], ["Map", "Change map view", "KeyM"],
-    ["Go", "Fly to aimed wall", "KeyE"], ["Read", "Preview aimed file", "KeyP"],
-    ["Paint", "Choose paint", "KeyU"], ["Notes", "Review notes", "KeyJ"]]) pulse(label, name, key);
+  const pad = pulse("Pad", "Open VibePad", "Tab");
+  const map = pulse("Map", "Change map view", "KeyM");
+  const approach = pulse("Go", "Fly to aimed wall", "KeyE");
+  const preview = pulse("Read", "Preview aimed file", "KeyP");
+  const paints = pulse("Paint", "Choose paint", "KeyU");
+  const notes = pulse("Notes", "Review notes", "KeyJ");
   const buoy = pulse("Buoy", "Drop or retrieve a survey buoy", "KeyO");
   buoy.hidden = true;
+  approach.classList.add("touch-approach");
+  map.classList.add("touch-map");
   const flight = document.createElement("div"); flight.className = "touch-altitude"; panel.append(flight);
   for (const [label, name, key] of [["Up", "Fly up", "Space"], ["Down", "Fly down", "ControlLeft"],
     ["Fast", "Fly faster", "ShiftLeft"], ["Use", "Use water or paint", "Fire"]]) {
     const element = button(label, name, flight); element.dataset.action = key;
+    const reefBoost = () => key === "ShiftLeft" && diving();
     element.addEventListener("pointerdown", event => {
+      if (reefBoost()) return;
       event.preventDefault(); event.stopPropagation();
       if (walking() && key === "Fire") { pulses.push("KeyK"); return; }
       if (walking() && key === "Space" && !canvas.hasAttribute("data-library-flight")) { pulses.push("Space"); return; }
       if (walking() && key === "ControlLeft") { pulses.push("KeyO"); return; }
       element.setPointerCapture(event.pointerId); held.add(key);
     });
-    const release = () => held.delete(key);
+    element.addEventListener("click", () => {
+      if (reefBoost()) setBoost(!held.has(key));
+    });
+    const release = () => { if (!reefBoost()) held.delete(key); };
     for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) element.addEventListener(type, release);
   }
+  const boost = flight.querySelector('[data-action="ShiftLeft"]');
+  const applyPaint = flight.querySelector('[data-action="Fire"]');
+  function setBoost(active) {
+    if (active) held.add("ShiftLeft");
+    else held.delete("ShiftLeft");
+    if (diving()) boost.setAttribute("aria-pressed", String(active));
+  }
+  function setDrawer(open) {
+    if (drawer.hidden === !open) return;
+    if (!open && drawer.contains(document.activeElement)) toolsToggle.focus();
+    drawer.hidden = !open;
+    drawerScrim.hidden = !open;
+    toolsToggle.setAttribute("aria-expanded", String(open));
+  }
+  toolsToggle.addEventListener("click", () => {
+    const open = drawer.hidden;
+    if (open) reset();
+    setDrawer(open);
+  });
+  drawerScrim.addEventListener("click", () => setDrawer(false));
+  panel.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || drawer.hidden) return;
+    event.stopPropagation();
+    setDrawer(false);
+  });
+  function setDiveLayout(dive) {
+    if (panel.hasAttribute("data-reef") === dive) return;
+    panel.toggleAttribute("data-reef", dive);
+    toolsToggle.hidden = !dive;
+    approach.lastElementChild.textContent = dive ? "Approach" : "Go";
+    preview.lastElementChild.textContent = dive ? "Preview" : "Read";
+    boost.lastElementChild.textContent = dive ? "Boost" : "Fast";
+    applyPaint.innerHTML = svg(dive ? "Paint" : "Use") + `<span class="control-label">${dive ? "Apply" : "Use"}</span>`;
+    setBoost(false);
+    if (dive) {
+      drawer.append(pad, notes, preview, buoy, paints);
+      tools.append(map, applyPaint);
+    } else {
+      boost.removeAttribute("aria-pressed");
+      setDrawer(false);
+      utility.append(pad, map, notes, buoy);
+      tools.append(approach, preview, paints);
+      flight.append(applyPaint);
+    }
+  }
   function bindStick(element, apply, invertY = false) {
-    let pointer, origin;
+    let pointer, origin, range, travel;
     const clear = () => {
+      if (pointer !== undefined && element === stick && diving()) setBoost(false);
       pointer = undefined; apply([0, 0]);
       element.style.setProperty("--x", "0px"); element.style.setProperty("--y", "0px");
       element.removeAttribute("data-active");
@@ -75,13 +158,16 @@ export function createTouchControls({ canvas, document = globalThis.document, br
     element.addEventListener("pointerdown", event => {
       if (pointer !== undefined) return;
       event.preventDefault(); pointer = event.pointerId; origin = [event.clientX, event.clientY];
+      const width = diving() ? element.clientWidth : 0;
+      range = width ? width * 0.46 : 42;
+      travel = width ? width * 0.26 : 30;
       element.setPointerCapture(pointer); element.setAttribute("data-active", "");
     });
     element.addEventListener("pointermove", event => {
       if (event.pointerId !== pointer) return;
-      const x = event.clientX - origin[0], y = event.clientY - origin[1], scale = Math.max(42, Math.hypot(x, y));
+      const x = event.clientX - origin[0], y = event.clientY - origin[1], scale = Math.max(range, Math.hypot(x, y));
       apply([x / scale, (invertY ? -y : y) / scale]);
-      element.style.setProperty("--x", `${x / scale * 30}px`); element.style.setProperty("--y", `${y / scale * 30}px`);
+      element.style.setProperty("--x", `${x / scale * travel}px`); element.style.setProperty("--y", `${y / scale * travel}px`);
     });
     for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) element.addEventListener(type, event => {
       if (event.pointerId === pointer) clear();
@@ -94,6 +180,8 @@ export function createTouchControls({ canvas, document = globalThis.document, br
     clearMove(); clearLook(); look = [0, 0]; looking = undefined;
     readingBoard = undefined; board = undefined;
     held.clear(); pulses.length = 0; sampled = browser.performance.now();
+    if (diving()) setBoost(false);
+    setDrawer(false);
   }
   canvas.addEventListener("pointerdown", event => {
     if (event.pointerType === "mouse" || looking !== undefined || panel.hidden) return;
@@ -125,16 +213,17 @@ export function createTouchControls({ canvas, document = globalThis.document, br
     if (!hidden) {
       const foot = walking();
       const dive = diving();
+      setDiveLayout(dive);
+      if (dive && canvas.hasAttribute("data-touch-reading")) setBoost(false);
       if (buoy.hidden === dive) buoy.hidden = !dive;
       panel.setAttribute("aria-label", dive ? "Bathyscaphe controls" : foot ? "Touch walking controls" : "Touch flight controls");
-      const use = flight.querySelector('[data-action="Fire"]');
-      use.setAttribute("aria-label", dive ? "Apply selected paint" : foot ? "Use heat" : "Use water or paint");
-      utility.querySelector("button").setAttribute("aria-label", foot ? "Open Stone Pad" : "Open VibePad");
-      tools.querySelector("button").setAttribute("aria-label", dive ? "Approach aimed file" : foot ? "Open aimed scroll" : "Fly to aimed wall");
+      applyPaint.setAttribute("aria-label", dive ? "Apply selected paint" : foot ? "Use heat" : "Use water or paint");
+      pad.setAttribute("aria-label", foot ? "Open Stone Pad" : "Open VibePad");
+      approach.setAttribute("aria-label", dive ? "Approach aimed file" : foot ? "Open aimed scroll" : "Fly to aimed wall");
       const airborne = canvas.hasAttribute("data-library-flight");
       flight.querySelector('[data-action="Space"]').setAttribute("aria-label", dive ? "Ascend" : foot && !airborne ? "Take off" : "Fly up");
       flight.querySelector('[data-action="ControlLeft"]').setAttribute("aria-label", dive ? "Descend" : foot ? "Land" : "Fly down");
-      flight.querySelector('[data-action="ShiftLeft"]').setAttribute("aria-label", dive ? "Boost thrusters" : "Fly faster");
+      boost.setAttribute("aria-label", dive ? "Boost thrusters" : "Fly faster");
       for (const element of flight.children) {
         const hide = foot && !airborne && ["ControlLeft", "ShiftLeft"].includes(element.dataset.action);
         if (element.hidden !== hide) element.hidden = hide;

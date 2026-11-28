@@ -13,8 +13,11 @@ COPY server/lib/ lib/
 RUN mix compile --warnings-as-errors && mix release
 COPY web/dist/ static/
 RUN engine=$(sed -n 's/.*data-engine-build="\([0-9a-f]*\)".*/\1/p' static/index.html) && \
+    compat=$(sed -n 's/.*data-engine-gl-build="\([0-9a-f]*\)".*/\1/p' static/index.html) && \
     test "${#engine}" -eq 24 && test -s "static/game/$engine/repo_city.js" && \
+    test "${#compat}" -eq 24 && test -s "static/game-gl/$compat/repo_city.js" && \
     gzip -dfk "static/game/$engine/repo_city_bg.wasm.gz" && \
+    gzip -dfk "static/game-gl/$compat/repo_city_bg.wasm.gz" && \
     ln -sf "$engine/repo_city_bg.wasm" static/game/repo_city_bg.wasm
 
 FROM base

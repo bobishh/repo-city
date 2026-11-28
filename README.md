@@ -11,8 +11,9 @@ and blame walls.
 
 ## Try it in your browser
 
-Use a browser with WebGPU. You can explore this public example without
-signing in.
+Use a browser with WebGPU or WebGL 2. Safari starts with WebGL 2. Add
+`renderer=webgl2` to the URL to select it explicitly. You can explore this
+public example without signing in.
 
 1. Open [Repo City Web](https://repo-city.meta-uber-engineer.dev/) and paste
    `rails/solid_queue`. Select the repository, then choose **Open city**.
@@ -136,7 +137,8 @@ Click the scene to take the controls. Use **WASD**
 for thrust, **Space / Ctrl** to ascend or descend, and **Shift** to boost.
 Release thrust to coast. Aim at a station and press **E** to approach it.
 Press **O** to drop a private survey buoy, or press **O** beside a buoy
-to retrieve it. Touch controls offer the same action with **Buoy**.
+to retrieve it. On touch devices, open **Tools** and select **Buoy**.
+Tap **Boost** before using the movement stick. Releasing the stick ends the boost.
 Buoys stay in this dive across visits and work without signing in.
 
 While travelling, headlamps light nearby surfaces and distant stations remain

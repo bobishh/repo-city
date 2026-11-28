@@ -394,6 +394,104 @@ form button:focus-visible, form summary:focus-visible, form a:focus-visible { ou
 canvas[data-touch-controls] { touch-action: none; }
 :root:has(canvas[data-touch-reading]) #touch-controls button:is([data-action="Space"], [data-action="ControlLeft"]) { display: none; }
 
+#touch-controls[data-reef] {
+  --edge: 12px;
+  --control-gap: 6px;
+  --stick-size: clamp(68px, 21vw, 82px);
+  --reef-row: calc(var(--edge) + var(--stick-size) + var(--control-gap));
+  --reef-thumb-center: calc(var(--edge) + (var(--stick-size) - var(--control-size)) / 2);
+}
+#touch-controls[data-reef] button {
+  color: #d8f4ef;
+  background: #142b34b8;
+  border-color: #638b938c;
+}
+#touch-controls[data-reef] button:focus-visible { outline: 2px solid #b5f1e4; outline-offset: 2px; }
+#touch-controls[data-reef] button:is(:active, [data-active], [aria-expanded="true"], [aria-pressed="true"]) {
+  color: #f2fefa;
+  background: #245662e8;
+  border-color: #abeee1;
+}
+#touch-controls[data-reef] .touch-stick {
+  background: #122a332b;
+  border-color: #7fa8ac80;
+  box-shadow: inset 0 0 0 5px #b8f3dc08;
+}
+#touch-controls[data-reef] .stick-thumb { inset: 27%; box-shadow: inset 0 0 0 1px #e6fff294; }
+#touch-controls[data-reef] .control-label { font: 550 11px/1 system-ui, sans-serif; }
+#touch-controls[data-reef] .touch-altitude {
+  left: var(--edge);
+  bottom: var(--reef-row);
+  grid-template: var(--control-size) / repeat(2, var(--control-size));
+  gap: 2px;
+}
+#touch-controls[data-reef] button[data-action="ShiftLeft"] {
+  position: absolute;
+  left: calc(var(--reef-row) - var(--edge));
+  bottom: calc(var(--reef-thumb-center) - var(--reef-row));
+}
+#touch-controls[data-reef] .touch-actions {
+  right: var(--edge);
+  bottom: var(--reef-row);
+  grid-template: var(--control-size) / var(--control-size) 86px;
+  grid-template-areas: "map primary";
+}
+#touch-controls[data-reef] .touch-map { grid-area: map; }
+#touch-controls[data-reef] .touch-actions :is(.touch-approach, [data-action="Fire"]) {
+  grid-area: primary;
+  width: 100%;
+  grid-auto-flow: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: #183c4bd9;
+  border-color: #99d7d7ab;
+}
+#touch-controls[data-reef] .touch-actions [data-action="Fire"],
+:root:has(canvas[data-touch-reading]) #touch-controls[data-reef] :is(.touch-approach, [data-action="ShiftLeft"]) { display: none; }
+:root:has(canvas[data-touch-reading]) #touch-controls[data-reef] .touch-actions [data-action="Fire"] { display: grid; }
+#touch-controls[data-reef] .reef-tools-toggle {
+  position: absolute;
+  right: var(--reef-row);
+  bottom: var(--reef-thumb-center);
+  z-index: 2;
+}
+.reef-drawer-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: auto;
+  touch-action: none;
+}
+.reef-dive-tools {
+  position: absolute;
+  z-index: 2;
+  right: var(--edge);
+  bottom: calc(var(--reef-row) + var(--control-size) + 8px);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(44px, auto);
+  width: min(206px, calc(100% - 2 * var(--edge)));
+  max-height: calc(100% - var(--reef-row) - var(--control-size) - 20px);
+  overflow: auto;
+  gap: 1px;
+  border: 1px solid #628fa0;
+  background: #161f35f7;
+  pointer-events: auto;
+}
+#touch-controls[data-reef] .reef-dive-tools button {
+  width: 100%;
+  grid-template-columns: 18px 1fr;
+  align-items: center;
+  justify-items: start;
+  gap: 7px;
+  padding: 0 10px;
+  border: 0;
+  background: #45758329;
+  touch-action: manipulation;
+}
+#touch-controls[data-reef] .reef-dive-tools button:last-child { grid-column: 1 / -1; }
+
 /* Browser services retain form state; the handheld screen is drawn by Bevy. */
 #review-dialog[data-renderer="bevy"]:not([data-view="video"]) { display: none; }
 #review-dialog[data-view="video"] .markdown-preview {
