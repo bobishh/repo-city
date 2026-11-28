@@ -37,6 +37,12 @@ includes an integrated terminal and exposes local review notes through MCP.
   Bevy renders the tablet screen and widgets on desktop and in the browser.
 
 Use one release commit for the browser deployment and desktop packages.
+From macOS, run `rust-release` with the shared local command on `PATH`.
+It builds the commit already pushed to `origin/main`, runs the production web
+workflow, and checks the revision served by production before installing the
+signed app in `dist` and `/Applications`. The temporary Cargo cache is removed
+when the command exits.
+
 Desktop adapters stay native-only; browser builds do not contain the local terminal.
 The former `bobishh/vibe-city` repository is superseded by this workspace.
 

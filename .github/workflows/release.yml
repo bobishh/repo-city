@@ -3,6 +3,10 @@ name: Publish web build
 on:
   workflow_dispatch:
     inputs:
+      expected_revision:
+        description: Commit expected by the local release command
+        type: string
+        required: false
       use_published_image:
         description: Reuse the verified GHCR image for this commit
         type: boolean
@@ -21,7 +25,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-revision:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify the dispatched revision
+        env:
+          EXPECTED_REVISION: ${{ inputs.expected_revision }}
+        run: |
+          test -z "$EXPECTED_REVISION" || test "$EXPECTED_REVISION" = "$GITHUB_SHA"
+
   package:
+    needs: verify-revision
     if: ${{ github.ref == 'refs/heads/main' && !inputs.use_published_image }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -73,8 +87,8 @@ jobs:
           docker push "$image"
 
   deploy:
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.package.result == 'success' || inputs.use_published_image) }}
-    needs: package
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.verify-revision.result == 'success' && (needs.package.result == 'success' || inputs.use_published_image) }}
+    needs: [verify-revision, package]
     name: Deploy to Hetzner through Kamal
     runs-on: ubuntu-24.04
     timeout-minutes: 12
