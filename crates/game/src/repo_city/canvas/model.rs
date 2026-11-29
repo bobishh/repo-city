@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 mod placement;
 mod storage;
 
-pub(super) use placement::{Axis, GAP};
+pub(super) use placement::{Axis, GAP, Rect};
 #[cfg(test)]
 mod tests;
 
@@ -83,16 +83,19 @@ pub(super) struct Canvas {
     pub zoom: f32,
     #[serde(default)]
     pub layout_width: Option<f32>,
+    #[serde(default)]
+    adaptive_placement: bool,
 }
 
 impl Canvas {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         Self {
             name: name.into(),
             tiles: Vec::new(),
             pan: [0., 0.],
             zoom: 1.,
             layout_width: None,
+            adaptive_placement: true,
         }
     }
 }

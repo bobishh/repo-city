@@ -310,7 +310,7 @@ test("reviews pending changes, restores progress, and cycles completed changes",
   await page.keyboard.press("Shift+KeyN", { delay: 130 });
   await expect(route).toContainText("lib/a.rs");
   await expect(files).toContainText("3/4", { timeout: 10_000 });
-  await page.keyboard.press("KeyG", { delay: 130 });
+  await page.keyboard.press("ArrowRight", { delay: 130 });
   await expect.poll(diffVisits, { timeout: 10_000 }).toBe(1);
   await page.keyboard.press("KeyN", { delay: 130 });
   await expect(route).not.toContainText("Diff review");
@@ -658,7 +658,7 @@ test("opens a merged pull request from the URL using its fork head and merge bas
     .toBe('{"notes":["b0123456  2026-11-15 14:30  Ada"]}');
   await canvas.screenshot({ path: testInfo.outputPath("blame-authorship.png") });
   await canvas.focus();
-  await page.keyboard.press("g", { delay: 180 });
+  await page.keyboard.press("ArrowLeft", { delay: 180 });
   await expect(blame).toBeHidden({ timeout: 25_000 });
   const cdp = await page.context().newCDPSession(page);
   const { x, y, width, height } = await canvas.boundingBox();

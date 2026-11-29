@@ -186,7 +186,15 @@ pub(super) fn update(
                         preview.0 = Some((index, before, range, false));
                     }
                 }
-                Action::Approach | Action::Diff | Action::Blame => {
+                Action::Diff => {
+                    let (_, file) = selected.expect("available file");
+                    let (before, line) = match gesture.aim {
+                        Some(aim::Target::Line { before, number, .. }) => (before, Some(number)),
+                        _ => (file.after.is_none(), None),
+                    };
+                    canvas::open_diff(&mut commands, file, line, before);
+                }
+                Action::Approach | Action::Blame => {
                     let (index, file) = selected.expect("available file");
                     let (before, line) = match gesture.aim {
                         Some(aim::Target::Line { before, number, .. }) => (before, number),
@@ -198,7 +206,6 @@ pub(super) fn update(
                         line,
                         end: None,
                         face: match action {
-                            Action::Diff => listing::Face::Diff,
                             Action::Blame => listing::Face::Blame,
                             _ => listing::Face::Source,
                         },
