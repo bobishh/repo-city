@@ -2370,8 +2370,12 @@ fn clear_paper(image: &mut Image) {
         && let Some(background) = pixels.first_chunk::<4>().copied()
     {
         for pixel in pixels.chunks_exact_mut(4) {
-            let pigment = pixel[..3].iter().zip(background).map(|(&value, base)| value.abs_diff(base))
-                .max().unwrap_or_default();
+            let pigment = pixel[..3]
+                .iter()
+                .zip(background)
+                .map(|(&value, base)| value.abs_diff(base))
+                .max()
+                .unwrap_or_default();
             pixel[3] = u8::try_from(u16::from(pigment) * 4).unwrap_or(u8::MAX);
         }
     }
