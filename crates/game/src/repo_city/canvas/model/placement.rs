@@ -1,5 +1,5 @@
 //! Durable pane rectangles. Window dimensions seed a new layout once.
-use bevy::math::Vec2;
+use bevy::math::{Vec2, Vec4, Vec4Swizzles};
 
 use super::{Canvas, Tile};
 
@@ -17,6 +17,17 @@ pub(in super::super) struct Rect {
 impl Rect {
     pub fn end(self) -> Vec2 {
         self.origin + self.size
+    }
+
+    pub fn vector(self) -> Vec4 {
+        self.origin.extend(self.size.x).extend(self.size.y)
+    }
+
+    pub fn from_vector(value: Vec4) -> Self {
+        Self {
+            origin: value.xy(),
+            size: value.zw(),
+        }
     }
 }
 
@@ -49,14 +60,38 @@ impl Tile {
 }
 
 impl Canvas {
-    pub fn place_tiles(&mut self, window_width: f32) -> bool {
+    pub fn place_tiles(&mut self, viewport: Vec2) -> bool {
+        if !self.adaptive_placement {
+            self.adaptive_placement = true;
+            if let Some(width) = self.layout_width {
+                let columns = ((width - GAP) / (440. + GAP)).floor().max(1.);
+                let original = Vec2::new(
+                    ((width - (columns + 1.) * GAP) / columns).max(MIN_PANE.x),
+                    DEFAULT_HEIGHT,
+                );
+                // Only replace untouched automatically sized shelves. A resized
+                // board is an explicit user layout and stays where it is.
+                if self.tiles.iter().all(|tile| {
+                    tile.origin.is_none() || Vec2::from_array(tile.size).abs_diff_eq(original, 0.01)
+                }) {
+                    for tile in &mut self.tiles {
+                        tile.origin = None;
+                        tile.size = [0.; 2];
+                    }
+                    self.layout_width = None;
+                }
+            }
+        }
         if self.tiles.iter().all(|tile| tile.origin.is_some()) {
             return false;
         }
         let width = *self
             .layout_width
-            .get_or_insert(window_width.max(MIN_PANE.x + 2. * GAP));
-        let columns = ((width - GAP) / (440. + GAP)).floor().max(1.);
+            .get_or_insert(viewport.x.max(MIN_PANE.x + 2. * GAP));
+        let readable_width = (viewport.y * 0.54).clamp(360., 530.);
+        let columns = ((width - GAP) / (readable_width + GAP))
+            .floor()
+            .clamp(1., self.tiles.len().max(1) as f32);
         let default_width = ((width - (columns + 1.) * GAP) / columns).max(MIN_PANE.x);
         let rects = || self.tiles.iter().filter_map(Tile::rect);
         let mut row = rects().map(|rect| rect.origin.y).fold(GAP, f32::max);

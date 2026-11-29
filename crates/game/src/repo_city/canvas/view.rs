@@ -7,7 +7,7 @@ use bevy::{
 
 use super::{content::Rows, *};
 
-pub(super) const TILE_HEADER: f32 = 52.;
+pub(super) const TILE_HEADER: f32 = 38.;
 pub(super) const TILE_FOOTER: f32 = 29.;
 
 fn toolbar_height(width: f32) -> f32 {
@@ -24,7 +24,7 @@ const ACCENT: Color = Color::srgb_u8(117, 225, 205);
 const ACTIVE: Color = Color::srgb_u8(23, 79, 87);
 
 mod layout;
-pub(super) use layout::Layout;
+pub(super) use layout::{Layout, focus_field, overview_field};
 
 #[derive(Default)]
 pub(super) struct RenderedTiles {
@@ -33,6 +33,7 @@ pub(super) struct RenderedTiles {
     header: Option<Header>,
     dialog: bool,
     empty: Option<Entity>,
+    #[cfg(not(target_arch = "wasm32"))]
     links: Vec<(Entity, Vec2)>,
     #[cfg(not(target_arch = "wasm32"))]
     link_version: u64,
@@ -63,14 +64,13 @@ struct Pane {
 
 #[derive(PartialEq)]
 struct PaneKey {
-    extent: Vec2,
+    rows: usize,
+    footer: bool,
     zoom: f32,
-    overview: bool,
     content: u64,
     viewport: model::Viewport,
     positioned: bool,
     focus: bool,
-    expanded: bool,
     selection: Option<review_notes::Anchor>,
     change: Option<Change>,
 }
@@ -78,6 +78,7 @@ struct PaneKey {
 pub(super) fn render(
     mut commands: Commands,
     mut canvas: ResMut<Canvas>,
+    time: Res<Time>,
     windows: Query<&Window, With<PrimaryWindow>>,
     pose: Query<&Transform, With<android::ViewTablet>>,
     mut nodes: Query<&mut Node>,
@@ -165,7 +166,6 @@ pub(super) fn render(
             .unwrap_or_default();
         if canvas.related != related {
             canvas.related = related;
-            canvas.related_progress = 0.;
             redraw = true;
         }
     }
@@ -265,7 +265,8 @@ pub(super) fn render(
             }
         });
     }
-    let pan_dirty = std::mem::take(&mut canvas.pan_dirty);
+    let moved = canvas.advance_presentation(size, time.delta_secs(), redraw);
+    let pan_dirty = std::mem::take(&mut canvas.pan_dirty) || moved;
     if !redraw && !pan_dirty {
         return;
     }
@@ -291,35 +292,30 @@ pub(super) fn render(
             .map(|(_, path)| path.as_str())
             .collect::<HashSet<_>>();
         let focus = canvas.focus.clone();
-        canvas.contents.retain(|path, _| {
-            visible_paths.contains(path.as_str()) || focus.as_ref() == Some(path)
+        canvas.contents.retain(|path, content| {
+            visible_paths.contains(path.as_str())
+                || focus.as_ref() == Some(path)
+                || content.metadata_only()
         });
     }
-    let previews = if canvas.overview {
-        visible
-            .iter()
-            .filter(|(index, _)| {
-                let (_, extent) = layout.rect(&canvas.model().tiles, *index);
-                extent.x >= 200. && extent.y >= 110.
-            })
-            .cloned()
-            .collect::<Vec<_>>()
-    } else {
-        visible
-            .iter()
-            .filter(|(index, _)| layout.zoom >= 0.42 || layout.expanded(*index))
-            .cloned()
-            .collect()
-    };
+    let previews: Vec<_> = visible
+        .iter()
+        .filter(|(index, path)| {
+            let (_, extent) = layout.rect(&canvas.model().tiles, *index);
+            !layout.compact(extent) || canvas.focus.as_ref() == Some(path)
+        })
+        .cloned()
+        .collect();
     #[cfg(not(target_arch = "wasm32"))]
     worker.schedule(&canvas, &repo.0, &previews);
     #[cfg(target_arch = "wasm32")]
     for (_, path) in &previews {
-        canvas
-            .contents
-            .entry(path.clone())
-            .or_default()
-            .refresh(&repo.0, path);
+        let content = canvas.contents.entry(path.clone()).or_default();
+        let was_metadata = content.metadata_only();
+        content.refresh(&repo.0, path);
+        if was_metadata != content.metadata_only() {
+            canvas.dirty = true;
+        }
     }
     if let Some(anchor) = canvas.pending_reveal.as_ref()
         && let Some(content) = canvas.contents.get(&anchor.path)
@@ -442,15 +438,18 @@ pub(super) fn render(
     {
         commands.entity(empty).despawn();
     }
+    #[cfg(not(target_arch = "wasm32"))]
     sync_links(
         &mut commands,
         &mut transforms,
         surface.board,
         &mut rendered.links,
         &layout,
+        &canvas,
     );
     sync_panes(
         &mut commands,
+        &mut nodes,
         &mut transforms,
         &mut rendered.tiles,
         surface.board,
@@ -467,6 +466,7 @@ pub(super) fn render(
 
 fn sync_panes(
     commands: &mut Commands,
+    nodes: &mut Query<&mut Node>,
     transforms: &mut Query<&mut UiTransform>,
     panes: &mut HashMap<String, Pane>,
     board: Entity,
@@ -494,14 +494,13 @@ fn sync_panes(
             let (point, extent) = layout.rect(&canvas.model().tiles, *index);
             let change = file.map(|file| &file.change);
             let drawn = PaneKey {
-                extent,
-                zoom: layout.text_zoom(*index),
-                overview: canvas.overview,
+                rows: layout.rows(extent),
+                footer: layout.footer(extent) > 0.,
+                zoom: layout.text_scale,
                 content: content.map_or(0, |content| content.revision),
                 viewport: tile.viewport,
                 positioned: tile.positioned,
                 focus: canvas.focus.as_ref() == Some(path),
-                expanded: layout.expanded(*index),
                 selection: canvas
                     .selection
                     .as_ref()
@@ -511,6 +510,12 @@ fn sync_panes(
             };
             if let Some(existing) = panes.get(path) {
                 if existing.drawn == drawn {
+                    if let Ok(mut node) = nodes.get_mut(existing.entity)
+                        && (node.width != px(extent.x) || node.height != px(extent.y))
+                    {
+                        node.width = px(extent.x);
+                        node.height = px(extent.y);
+                    }
                     if let Ok(mut transform) = transforms.get_mut(existing.entity) {
                         let translation = Val2::new(px(point.x), px(point.y));
                         if transform.translation != translation {
@@ -527,22 +532,43 @@ fn sync_panes(
     });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn sync_links(
     commands: &mut Commands,
     transforms: &mut Query<&mut UiTransform>,
     board: Entity,
     entities: &mut Vec<(Entity, Vec2)>,
     layout: &Layout,
+    canvas: &Canvas,
 ) {
+    use bevy::math::Rot2;
+    let tiles = &canvas.model().tiles;
+    let index_of = |path: &str| tiles.iter().position(|tile| tile.path == path);
+    let links = canvas
+        .reading
+        .expanded
+        .as_deref()
+        .and_then(index_of)
+        .into_iter()
+        .flat_map(|from| {
+            canvas
+                .related
+                .iter()
+                .filter_map(move |target| layout.link(tiles, from, index_of(target)?))
+        });
     let mut count = 0;
-    for (index, (point, extent)) in layout.links().enumerate() {
+    for (index, (center, width, angle)) in links.enumerate() {
+        let extent = Vec2::new(width, 2.);
+        let point = center - extent / 2.;
+        let rotation = Rot2::radians(angle);
         count += 1;
         let translation = Val2::new(px(point.x), px(point.y));
         if let Some((entity, size)) = entities.get_mut(index) {
             if let Ok(mut transform) = transforms.get_mut(*entity)
-                && transform.translation != translation
+                && (transform.translation != translation || transform.rotation != rotation)
             {
                 transform.translation = translation;
+                transform.rotation = rotation;
             }
             if *size != extent {
                 commands.entity(*entity).insert(Node {
@@ -563,7 +589,11 @@ fn sync_links(
                         height: px(extent.y),
                         ..default()
                     },
-                    UiTransform::from_xy(px(point.x), px(point.y)),
+                    UiTransform {
+                        rotation,
+                        ..UiTransform::from_xy(px(point.x), px(point.y))
+                    },
+                    ZIndex(-1),
                     BackgroundColor(ACCENT.with_alpha(0.48)),
                     Pickable::IGNORE,
                 ))
@@ -603,11 +633,15 @@ fn publish_view(canvas: &Canvas, layout: &Layout) {
                 "pan": layout.pan.to_array(),
                 "zoom": layout.zoom,
                 "overview": canvas.overview,
+                "moving": canvas.reading.moving(),
+                "textZoom": layout.text_scale,
+                "focus": canvas.focus,
+                "metadataOnly": paths.iter().filter(|path| canvas.metadata_only(path)).collect::<Vec<_>>(),
                 "viewport": layout.viewport.to_array(),
-                "expanded": paths.iter().enumerate().find_map(|(index, path)| {
-                    layout.expanded(index).then(|| serde_json::json!({
+                "expanded": paths.iter().find_map(|path| {
+                    (canvas.reading.expanded.as_deref() == Some(*path) && !canvas.metadata_only(path)).then(|| serde_json::json!({
                         "path": path,
-                        "textZoom": layout.text_zoom(index),
+                        "textZoom": layout.text_scale,
                     }))
                 }),
                 "tiles": (0..paths.len()).map(|index| {
@@ -726,7 +760,7 @@ fn toolbar(
                         canvas.overview,
                         124.,
                     );
-                    if canvas.selection.is_some() && !canvas.overview {
+                    if canvas.selection.is_some() {
                         tab(row, "Comment", Action::Comment, false, 92.);
                         tab(row, "Edit lines", Action::EditLines, false, 104.);
                     }
@@ -786,67 +820,9 @@ fn panel(
     change: Option<&Change>,
 ) -> Entity {
     let (point, extent) = layout.rect(&canvas.model().tiles, index);
-    let zoom = layout.text_zoom(index);
+    let zoom = layout.text_scale;
     let selected = canvas.focus.as_deref() == Some(tile.path.as_str());
-    let expanded = layout.expanded(index);
     let (folder, name) = tile.path.rsplit_once('/').unwrap_or(("", &tile.path));
-    if layout.compact(index, extent) {
-        let directory = folder.rsplit('/').next().unwrap_or(folder);
-        let (accent, kind) = match change {
-            Some(Change::Added) => (Color::srgb(0.34, 0.75, 0.56), "Added"),
-            Some(Change::Removed) => (Color::srgb(0.88, 0.49, 0.57), "Removed"),
-            Some(Change::Unchanged) => (MUTED, "Source"),
-            Some(_) => (MUTED, "Changed"),
-            None => (MUTED, "Unavailable"),
-        };
-        return parent
-            .spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: px(0.),
-                    top: px(0.),
-                    width: px(extent.x),
-                    height: px(extent.y),
-                    overflow: Overflow::clip(),
-                    padding: UiRect::all(px((8. * zoom).min(10.))),
-                    border: UiRect::left(px((3. * zoom).max(1.))),
-                    ..container(FlexDirection::Column, 0.)
-                },
-                UiTransform::from_xy(px(point.x), px(point.y)),
-                BackgroundColor(SURFACE),
-                BorderColor::all(if selected { ACCENT } else { CHROME }),
-            ))
-            .with_children(|card| {
-                card.spawn(label(
-                    name,
-                    (14. * zoom).clamp(9., 18.),
-                    if selected { ACCENT } else { INK },
-                ));
-                if extent.y >= 40. {
-                    let detail = if directory.is_empty() {
-                        kind.to_owned()
-                    } else {
-                        format!("{kind} · {directory}")
-                    };
-                    card.spawn(label(detail, (11. * zoom).clamp(6., 13.), accent));
-                }
-                if extent.x >= 200. && extent.y >= 110. {
-                    if let Some(content) = content {
-                        let count = ((extent.y - 44.) / (17. * zoom)).floor().max(1.) as usize;
-                        let start = content.first_visible(tile);
-                        for line in content.lines(start, count.min(40)) {
-                            row(card, line, 0, zoom, false);
-                        }
-                        if let Rows::Error(error) = &content.rows {
-                            card.spawn(label(error, (12. * zoom).clamp(7., 13.), MUTED));
-                        }
-                    } else {
-                        card.spawn(label("Loading source…", (12. * zoom).clamp(7., 13.), MUTED));
-                    }
-                }
-            })
-            .id();
-    }
     let empty = Content::default();
     let content = content.unwrap_or(&empty);
     let top = content.first_visible(tile);
@@ -863,8 +839,9 @@ fn panel(
                 ..container(FlexDirection::Column, 0.)
             },
             UiTransform::from_xy(px(point.x), px(point.y)),
-            BorderColor::all(if selected || expanded { ACCENT } else { CHROME }),
+            BorderColor::all(if selected { ACCENT } else { CHROME }),
             BackgroundColor(SURFACE),
+            ZIndex(i32::from(selected)),
         ))
         .with_children(|parent| {
             let mode = match &content.rows {
@@ -872,7 +849,7 @@ fn panel(
                     "Changes · final newline changed".into()
                 }
                 Rows::Diff(_) => "Changes".into(),
-                Rows::Source(_) => "Source".into(),
+                Rows::Error(message) if content.metadata_only() => message.clone(),
                 _ => "Source".into(),
             };
             parent
@@ -881,11 +858,11 @@ fn panel(
                         width: percent(100.),
                         height: px(TILE_HEADER),
                         flex_shrink: 0.,
-                        padding: UiRect::axes(px(8.), px(6.)),
+                        padding: UiRect::axes(px(8.), px(3.)),
                         overflow: Overflow::clip(),
-                        ..container(FlexDirection::Column, 2.)
+                        ..container(FlexDirection::Column, 0.)
                     },
-                    BackgroundColor(if selected || expanded { ACTIVE } else { CHROME }),
+                    BackgroundColor(if selected { ACTIVE } else { CHROME }),
                 ))
                 .with_children(|parent| {
                     parent.spawn(label(name, (14. * zoom).clamp(9., 18.), INK));
@@ -905,10 +882,10 @@ fn panel(
                     ..container(FlexDirection::Column, 0.)
                 })
                 .with_children(|parent| {
-                    let count = ((extent.y - TILE_HEADER - TILE_FOOTER - 2.) / (17. * zoom))
-                        .ceil()
-                        .max(1.) as usize;
-                    let lines = content.visible_rows(top, count);
+                    if content.metadata_only() {
+                        return;
+                    }
+                    let lines = content.visible_rows(top, layout.rows(extent));
                     if lines.is_empty() {
                         let status = match &content.rows {
                             Rows::Diff(_) => "No text changes",
@@ -938,19 +915,21 @@ fn panel(
                         row(parent, line, tile.viewport.column, zoom, selected);
                     }
                 });
-            parent
-                .spawn(Node {
-                    height: px(TILE_FOOTER),
-                    flex_shrink: 0.,
-                    overflow: Overflow::clip(),
-                    ..container(FlexDirection::Row, 2.)
-                })
-                .with_children(|parent| {
-                    if matches!(&content.rows, Rows::Diff(diff) if diff.hunks.len() > 1) {
-                        button(parent, "‹ hunk", Action::Hunk(tile.path.clone(), false));
-                        button(parent, "hunk ›", Action::Hunk(tile.path.clone(), true));
-                    }
-                });
+            if layout.footer(extent) > 0. {
+                parent
+                    .spawn(Node {
+                        height: px(TILE_FOOTER),
+                        flex_shrink: 0.,
+                        overflow: Overflow::clip(),
+                        ..container(FlexDirection::Row, 2.)
+                    })
+                    .with_children(|parent| {
+                        if matches!(&content.rows, Rows::Diff(diff) if diff.hunks.len() > 1) {
+                            button(parent, "‹ hunk", Action::Hunk(tile.path.clone(), false));
+                            button(parent, "hunk ›", Action::Hunk(tile.path.clone(), true));
+                        }
+                    });
+            }
         })
         .id()
 }
@@ -1277,17 +1256,15 @@ mod tests {
 
     #[test]
     fn canvas_can_pan_past_origin_and_empty_space_in_every_direction() {
-        let model = model::Canvas {
-            name: "Changes".into(),
-            tiles: Vec::new(),
-            pan: [-300., -200.],
-            zoom: 1.,
-            layout_width: None,
-        };
-        let layout = Layout::new(Vec2::new(1280., 800.), &model);
+        let mut model = model::Canvas::new("Changes");
+        model.pan = [-300., -200.];
+        let layout = Layout::new(Vec2::new(1280., 800.), &model, &focus::Reading::default());
         assert_eq!(layout.pan, Vec2::new(-300., -200.));
         assert_eq!(Layout::clamp(Vec2::new(600., 800.)), Vec2::new(600., 800.));
         assert_eq!(Layout::clamp(Vec2::ZERO), Vec2::ZERO);
-        assert_eq!(layout.tile_at(Vec2::new(10., 80.), &model.tiles), None);
+        assert_eq!(
+            layout.tile_at(Vec2::new(10., 80.), &model.tiles, None),
+            None
+        );
     }
 }

@@ -86,6 +86,16 @@ test("groups selected repository files in a named canvas and adds the aimed scro
   await press("Enter");
   await canvasClick(page, "Inspection notes (2)");
   await expect(scene).not.toHaveAttribute("data-diff-canvas");
+  await scene.click({ button: "right", position: { x: 490, y: 350 } });
+  await expect(scene).toHaveAttribute("data-action-menu", /Open scroll/);
+  await press("KeyG");
+  await expect(scene).toHaveAttribute("data-diff-canvas", /src\/scroll\.rs/);
+  await expect.poll(async () => {
+    const state = JSON.parse(await scene.getAttribute("data-diff-canvas-layout"));
+    return state.focus;
+  }).toBe("src/scroll.rs");
+  await press("Escape");
+  await expect(scene).not.toHaveAttribute("data-diff-canvas");
   await press("Tab");
   await expectOpen(page, "Changed files");
   const open = servicePanel(page).getByRole("button", { name: "Open canvas", exact: true, includeHidden: true });
@@ -159,22 +169,48 @@ test("loads every visible diff and arranges the overview for the window", async 
   await page.setViewportSize({ width: 2130, height: 620 });
   await canvasClick(page, "Show all");
   const geometry = async () => JSON.parse(await scene.getAttribute("data-diff-canvas-layout"));
-  await expect.poll(async () => (await geometry()).overview).toBe(true);
+  await expect.poll(async () => {
+    const state = await geometry();
+    return state.overview && !state.moving;
+  }).toBe(true);
   const { tiles } = await geometry();
   expect(tiles).toHaveLength(14);
   expect(tiles.every(([x, y, w, h]) => x >= 0 && y >= 0 && x + w <= 2130.01 && y + h <= 620.01)).toBe(true);
-  const area = tiles.reduce((total, [, , width, height]) => total + width * height, 0);
-  expect(area / (2130 * (620 - 44))).toBeGreaterThan(0.88);
-  const lastRow = tiles.filter(tile => tile[1] === tiles.at(-1)[1]);
-  expect(lastRow.at(-1)[0] + lastRow.at(-1)[2]).toBeGreaterThan(2100);
+  const widthUsed = Math.max(...tiles.map(([x, , w]) => x + w)) - Math.min(...tiles.map(([x]) => x));
+  expect(widthUsed).toBeGreaterThan(2130 * 0.9);
+  expect(tiles.filter(([, , width, height]) => width >= 250 && height >= 148)).toHaveLength(14);
   await expect.poll(() => requested.has(headTree.at(-1).sha) && requested.has(baseTree.at(-1).sha)).toBe(true);
   await page.screenshot({ path: testInfo.outputPath("overview.png") });
 
-  const { zoom } = await geometry();
+  const { zoom, textZoom } = await geometry();
   const [firstX, firstY, firstWidth, firstHeight] = tiles[0];
+  await scene.evaluate(element => {
+    window.canvasFrames = [];
+    const capture = () => {
+      const state = JSON.parse(element.dataset.diffCanvasLayout);
+      window.canvasFrames.push(state);
+    };
+    capture();
+    new MutationObserver(capture).observe(element, {
+      attributeFilter: ["data-diff-canvas-layout"],
+    });
+  });
   await page.mouse.dblclick(firstX + firstWidth / 2, firstY + 12, { delay: 72 });
-  await expect.poll(async () => (await geometry()).expanded).toEqual({ path: "file_00.rs", textZoom: zoom });
-  expect((await geometry()).tiles[0][3]).toBeGreaterThan(firstHeight);
+  await expect.poll(async () => (await geometry()).expanded).toEqual({ path: "file_00.rs", textZoom });
+  await expect.poll(async () => (await geometry()).moving).toBe(false);
+  const after = await geometry();
+  expect(after.zoom).toBeCloseTo(zoom, 3);
+  expect(after.tiles[0][3]).toBeGreaterThan(firstHeight);
+  expect(after.tiles.slice(1).filter(([x, y, w, h]) =>
+    x >= 0 && y >= 44 && x + w <= 2130 && y + h <= 620 && w >= 155 && h >= 92
+  ).length).toBeGreaterThanOrEqual(2);
+  const frames = await page.evaluate(() => window.canvasFrames);
+  const intermediate = frames.filter(({ tiles }) => (
+    tiles[0][3] > firstHeight + 1 && tiles[0][3] < after.tiles[0][3] - 1
+  ));
+  expect(new Set(intermediate.map(({ tiles }) => Math.round(tiles[0][3]))).size).toBeGreaterThanOrEqual(3);
+  expect(new Set(intermediate.map(({ pan }) => Math.round(pan[0]))).size).toBeGreaterThanOrEqual(3);
+  expect(frames.every(frame => frame.textZoom === textZoom)).toBe(true);
   await expect.poll(async () => {
     const [x, , width] = (await geometry()).tiles[0];
     return x + width / 2;

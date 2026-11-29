@@ -210,10 +210,9 @@ impl Action {
             Self::Paints => review.request = Some(review_notes::Panel::Paints),
             Self::Notes => review.request = Some(review_notes::Panel::Notes),
             Self::Approach => menu.destination = menu.aim,
-            Self::Diff => menu.destination = menu.aim.map(|aim| aim.on_side(listing::Face::Diff)),
             Self::Blame => menu.destination = menu.aim.map(|aim| aim.on_side(listing::Face::Blame)),
             Self::ChangesOnly => focus.toggle(),
-            Self::Folder | Self::Preview | Self::AddToCanvas => return,
+            Self::Folder | Self::Preview | Self::AddToCanvas | Self::Diff => return,
         }
         menu.close();
     }
@@ -478,7 +477,14 @@ pub(super) fn update(
             }
         });
         if let Some(action) = choice {
-            if action == Action::AddToCanvas {
+            if action == Action::Diff {
+                if let Some(aim) = menu.aim
+                    && let Some(file) = repo.0.files.get(aim.index)
+                {
+                    canvas::open_diff(&mut commands, file, None, file.after.is_none());
+                }
+                menu.close();
+            } else if action == Action::AddToCanvas {
                 if let Some(path) = menu.canvas_path.take() {
                     canvas::open(&mut commands, canvas::Open::Files(vec![path]));
                 }

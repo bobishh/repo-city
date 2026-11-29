@@ -48,7 +48,7 @@ for (const merged of [false, true]) test(`${merged ? "merged" : "closed"} PR acc
   await page.waitForTimeout(1800);
   // Review the already readable diff; this scenario concerns PR publication,
   // independently of source washing and which reading block the camera frames.
-  await page.keyboard.press("KeyG", { delay: 180 });
+  await page.keyboard.press("ArrowRight", { delay: 180 });
   await page.waitForTimeout(600);
   await page.keyboard.press("Digit1", { delay: 180 });
   await page.mouse.down();

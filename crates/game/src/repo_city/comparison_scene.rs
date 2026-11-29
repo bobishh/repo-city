@@ -36,34 +36,38 @@ pub(super) fn reading_rows(
 }
 
 pub fn controls(
+    mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     repo: Res<Repo>,
     mut explorer: ResMut<Explorer>,
     mut camera: Query<&mut Transform, PlayerCamera>,
     mut navigation: ResMut<city_navigation::Navigation>,
     picker: Res<file_picker::FilePicker>,
+    canvas_state: Option<Res<canvas::Canvas>>,
 ) {
-    if picker.is_open() {
+    if picker.is_open() || canvas::active(canvas_state) {
         return;
     }
     if navigation.is_flying() || (navigation.guides_camera() && !navigation.reviewing()) {
         return;
     }
-    if keys.just_pressed(KeyCode::KeyG) && explorer.comparison_mode > 0 {
-        explorer.comparison_mode = if explorer.comparison_mode == 2 { 1 } else { 2 };
-        explorer.anchored = true;
-        explorer.rebuild = true;
-        explorer.page = explorer
-            .comparison
-            .as_ref()
-            .and_then(|c| c.hunks.get(explorer.hunk))
-            .map_or(0, |h| h.row / 23);
-        if let Ok(mut camera) = camera.single_mut() {
-            focus(&mut camera, &repo.0, &explorer);
+    if keys.just_pressed(KeyCode::KeyG) && (explorer.comparison_mode > 0 || explorer.anchored) {
+        if let Some(file) = repo.0.files.get(explorer.selected) {
+            let before = explorer.before;
+            let line = explorer
+                .comparison
+                .as_ref()
+                .and_then(|diff| diff.hunks.get(explorer.hunk))
+                .map(|hunk| {
+                    if before {
+                        hunk.before.start + 1
+                    } else {
+                        hunk.after.start + 1
+                    }
+                });
+            canvas::open_diff(&mut commands, file, line, before);
         }
-        explorer.notice =
-            "G: ghost / two buildings. [ ] jumps between real Git hunks; pages stay aligned."
-                .into();
+        return;
     }
     if keys.just_pressed(KeyCode::BracketRight) || keys.just_pressed(KeyCode::BracketLeft) {
         if let Some(diff) = &explorer.comparison {
