@@ -1,10 +1,11 @@
 import { test, expect } from "@playwright/test";
-import { expectOpen, gpuClick, servicePanel } from "./gpu-tablet.mjs";
+import { expectClosed, expectOpen, gpuClick, servicePanel } from "./gpu-tablet.mjs";
 
 for (const world of ["code-city", "repo-polis"]) {
   test(`opens the same comparison on the fullscreen canvas in ${world} and returns to Files`, async ({ page }, testInfo) => {
     const revision = "b".repeat(40);
     const base = "a".repeat(40);
+    const binary = "e".repeat(40);
     const treeEntry = (path, sha) => ({ path, sha, mode: "100644", type: "blob", size: 20 });
     await page.addInitScript(() => {
       document.addEventListener("DOMContentLoaded", () => document.documentElement.setAttribute("data-canvas-inspection", ""), { once: true });
@@ -24,10 +25,12 @@ for (const world of ["code-city", "repo-polis"]) {
         return route.fulfill({ json: { tree: [
           treeEntry("src/light.rs", head ? revision : base),
           treeEntry("src/stable.rs", "d".repeat(40)),
+          ...head ? [treeEntry("zz-assets/uid_cache.bin", binary)] : [],
           ...head ? [] : [treeEntry("old.rs", "c".repeat(40))],
         ] } });
       }
-      const source = path.endsWith(revision) ? "const SHADOW: bool = false;\n" : "const SHADOW: bool = true;\n";
+      const source = path.endsWith(binary) ? "\0\x01binary content" :
+        path.endsWith(revision) ? "const SHADOW: bool = false;\n" : "const SHADOW: bool = true;\n";
       return route.fulfill({ json: { encoding: "base64", size: source.length, content: Buffer.from(source).toString("base64") } });
     });
     const comparison = pull ? "pr=https%3A%2F%2Fgithub.com%2Fowner%2Fcanvas%2Fpull%2F8" : "repo=owner%2Fcanvas";
@@ -46,6 +49,9 @@ for (const world of ["code-city", "repo-polis"]) {
     await expect(scene).toHaveAttribute("data-diff-canvas-controls", /Show all/);
     await expect(scene).not.toHaveAttribute("data-diff-canvas-controls", /Follow|Voice off/);
     const layout = async () => JSON.parse(await scene.getAttribute("data-diff-canvas-layout"));
+    await expect.poll(async () => (await layout()).metadataOnly).toContain("zz-assets/uid_cache.bin");
+    await expect.poll(async () => (await layout()).moving).toBe(false);
+    expect((await layout()).tiles[2][3]).toBeLessThan(100);
     const drag = async (x, y, dx, dy) => {
       await page.mouse.move(x, y);
       const frame = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -75,7 +81,10 @@ for (const world of ["code-city", "repo-polis"]) {
       await clickControl("Show all");
       await expect.poll(async () => (await layout()).overview).toBe(true);
       await clickControl("Reading view");
-      await expect.poll(async () => (await layout()).overview).toBe(false);
+      await expect.poll(async () => {
+        const state = await layout();
+        return !state.overview && !state.moving;
+      }).toBe(true);
       const [left, top] = (await layout()).tiles[0];
       const [neighborX, neighborY, neighborWidth] = (await layout()).tiles[1];
       await drag((left + width + neighborX) / 2, top + 92, 160, 0);
@@ -89,7 +98,7 @@ for (const world of ["code-city", "repo-polis"]) {
       await page.setViewportSize({ width: 1280, height: 800 });
       await expect.poll(async () => (await layout()).viewport).toEqual([1280, 756]);
       const [tileX, tileY] = (await layout()).tiles[0];
-      await page.mouse.click(Math.max(32, tileX + 24), tileY + 60, { delay: 100 });
+      await page.mouse.click(Math.max(32, tileX + 24), tileY + 46, { delay: 100 });
       await clickControl("Comment");
       await expect(scene).toHaveAttribute("data-diff-canvas-status", /pull request/i);
       await clickControl("Edit lines");
@@ -111,19 +120,20 @@ for (const world of ["code-city", "repo-polis"]) {
         await page.keyboard.press("ControlOrMeta+Minus", { delay: 100 });
       }
       await expect.poll(async () => (await layout()).zoom).toBeLessThan(0.42);
+      await expect.poll(async () => (await layout()).moving).toBe(false);
       const beforeFocus = await layout();
       const [focusX, focusY, focusWidth, focusHeight] = beforeFocus.tiles[0];
       await page.mouse.dblclick(focusX + focusWidth / 2, focusY + 16, { delay: 75 });
       await expect.poll(async () => (await layout()).tiles[0][3]).toBeGreaterThan(focusHeight + 50);
       await expect.poll(async () => (await layout()).pan).not.toEqual(beforeFocus.pan);
       expect((await layout()).zoom).toBe(beforeFocus.zoom);
-      expect((await layout()).expanded).toEqual({ path: "old.rs", textZoom: beforeFocus.zoom });
+      expect((await layout()).expanded).toEqual({ path: "old.rs", textZoom: beforeFocus.textZoom });
       await page.keyboard.press("Escape", { delay: 90 });
       await expect(scene).toHaveAttribute("data-diff-canvas", /old\.rs/);
       await expect.poll(async () => (await layout()).tiles[0][3]).toBe(focusHeight);
     } else {
       const [x, y] = (await layout()).tiles[0];
-      await page.mouse.click(x + 28, y + 62, { delay: 100 });
+      await page.mouse.click(x + 28, y + 46, { delay: 100 });
       await clickControl("Comment");
       await expect(scene).toHaveAttribute("data-diff-canvas-editor");
       await page.keyboard.type("Keep this deleted line in mind.", { delay: 40 });
@@ -140,5 +150,24 @@ for (const world of ["code-city", "repo-polis"]) {
     await page.keyboard.press("Escape", { delay: 120 });
     await expect(scene).not.toHaveAttribute("data-diff-canvas");
     await expectOpen(page, "Changed files");
+    if (!pull) {
+      await page.keyboard.press("Tab", { delay: 120 });
+      await expectClosed(page);
+      await page.keyboard.press("g", { delay: 120 });
+      await expect(scene).toHaveAttribute("data-diff-canvas", /src\/light\.rs/);
+      await expect.poll(async () => Boolean((await layout()).focus)).toBe(true);
+      await expect.poll(async () => (await layout()).moving).toBe(false);
+      await clickControl("Show all");
+      await expect.poll(async () => {
+        const state = await layout();
+        return state.overview && !state.moving;
+      }).toBe(true);
+      const [x, y, width, height] = (await layout()).tiles[2];
+      await page.mouse.dblclick(x + width / 2, y + 16, { delay: 72 });
+      await expect.poll(async () => (await layout()).focus).toBe("zz-assets/uid_cache.bin");
+      await expect.poll(async () => (await layout()).moving).toBe(false);
+      expect((await layout()).expanded).toBeNull();
+      expect((await layout()).tiles[2][3]).toBeCloseTo(height, 1);
+    }
   });
 }

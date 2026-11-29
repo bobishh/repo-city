@@ -332,19 +332,21 @@ unchanged file contents and diffs.
 
 ## Compare files on a canvas
 
-Press **Tab** and choose **Files → Open canvas**. The tablet screen expands to fill
-the window. Changed files show additions and deletions with up to two lines of
+Press **Tab** and choose **Files → Open canvas**, or use **G** or the **Diff**
+action on a file to open the same canvas at that file. The tablet screen expands
+to fill the window. Changed files show additions and deletions with up to two lines of
 nearby context. Click a collapsed range to read the surrounding source.
 Unchanged files show their source.
 Drag a file header or empty space to pan. **WASD** and the arrow keys also pan.
 Drag the divider between files to trade space between adjacent panes. Drag an
 outer right or bottom edge to resize a single pane. The saved layout stays in
 place when the window resizes.
-**Cmd/Ctrl +/−** zooms around the view. **Show all** arranges file cards to fit the
-window. **Reading view** restores the previous layout and position. Click a card
-or file header to center the file. Double-click to expand its reading area at
-the current zoom. **Esc** restores the pane. On desktop, resolved imports draw
-files already on the canvas toward the expanded pane.
+**Cmd/Ctrl +/−** zooms around the view. **Show all** arranges readable file previews
+across the window. **Reading view** restores the saved board. Click a file
+header to glide toward it. Double-click to expand its reading area at the current
+text size. Adjacent panes move aside, and **Esc** restores the previous tile sizes.
+Binary assets use compact metadata cards. On desktop, resolved imports draw files
+already on the canvas toward the expanded pane.
 
 In a live desktop worktree, the watcher updates diffs and adds new changed files
 while the canvas is open and preserves the positions of the files already there.

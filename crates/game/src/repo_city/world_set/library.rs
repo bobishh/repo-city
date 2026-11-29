@@ -345,7 +345,7 @@ fn refresh_filter(
 }
 
 fn controls(
-    mut library: ResMut<Library>,
+    (mut library, mut commands): (ResMut<Library>, Commands),
     mut progress: ResMut<progress::Progress>,
     repo: Res<Repo>,
     mut explorer: ResMut<Explorer>,
@@ -628,33 +628,24 @@ fn controls(
                 reader.first = next;
                 reader.target = rows.row(next).map(|row| row.line.number);
             }
-        } else if keys.any_just_pressed([KeyCode::KeyG, KeyCode::KeyB]) {
-            let requested = if keys.just_pressed(KeyCode::KeyG) {
-                listing::Face::Diff
-            } else {
-                listing::Face::Blame
-            };
+        } else if keys.just_pressed(KeyCode::KeyG) {
+            let anchor = rows.row(reader.first);
+            let before = anchor.as_ref().map_or(explorer.before, |row| row.before);
+            let line = anchor.map(|row| row.line.number);
+            canvas::open_diff(&mut commands, file, line, before);
+        } else if keys.just_pressed(KeyCode::KeyB) {
             let previous = rows.row(reader.first).map_or(1, |row| row.line.number);
             reader.guidance = None;
             reader.matches.clear();
-            reader.face = if reader.face == requested {
+            reader.face = if reader.face == listing::Face::Blame {
                 listing::Face::Source
             } else {
-                requested
+                listing::Face::Blame
             };
-            let content = paper::Rows::new(&explorer, reader.face);
-            reader.first = if reader.face == listing::Face::Diff {
-                explorer
-                    .comparison
-                    .as_ref()
-                    .and_then(|comparison| comparison.hunks.first())
-                    .map_or(0, |hunk| hunk.row)
-            } else {
-                content.locate(previous)
-            };
+            reader.first = paper::Rows::new(&explorer, reader.face).locate(previous);
             reader.column = 0;
             reader.target = None;
-            progress.visit(explorer.selected, file, reader.face == listing::Face::Diff);
+            progress.visit(explorer.selected, file, false);
         } else if keys.just_pressed(KeyCode::KeyQ) && file.before.is_some() && file.after.is_some()
         {
             let line = rows.row(reader.first).map_or(1, |row| row.line.number);

@@ -2,6 +2,8 @@ import { test, expect } from "@playwright/test";
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
+    document.addEventListener("DOMContentLoaded", () =>
+      document.documentElement.setAttribute("data-canvas-inspection", ""), { once: true });
     let locked = null;
     Object.defineProperty(document, "pointerLockElement", { get: () => locked });
     HTMLCanvasElement.prototype.requestPointerLock = function () {
@@ -13,7 +15,7 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("G and B reach readable walls on a tall viewport between neighboring buildings", async ({ page }, info) => {
+test("wall turns stay clear and the Diff action opens the canvas", async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 1200 });
   const head = "b".repeat(40), base = "a".repeat(40);
   const path = "src/7.rs";
@@ -49,7 +51,9 @@ test("G and B reach readable walls on a tall viewport between neighboring buildi
     return null;
   }, { path, direction });
 
-  for (const [key, direction, face] of [["KeyG", 1, "diff"], ["KeyB", -1, "blame"]]) {
+  await page.keyboard.press("KeyE", { delay: 150 });
+  await page.waitForTimeout(1500);
+  for (const [key, direction, face] of [["ArrowRight", 1, "diff"], ["KeyB", -1, "blame"]]) {
     await page.keyboard.press(key, { delay: 150 });
     // The center file has a neighbor at 27 world units with a half-width of 7.
     await expect.poll(async () => (await sideOffset(direction)) ?? Infinity).toBeLessThan(20);
@@ -62,7 +66,7 @@ test("G and B reach readable walls on a tall viewport between neighboring buildi
   await page.keyboard.press("ArrowDown", { delay: 150 });
   await expect(canvas).toHaveAttribute("data-action-menu", /^Diff/);
   await page.keyboard.press("Enter", { delay: 150 });
-  await expect.poll(async () => (await sideOffset(1)) ?? Infinity).toBeLessThan(20);
+  await expect(canvas).toHaveAttribute("data-diff-canvas", /src\/7\.rs/);
 });
 
 test("a plain click near the roof of a Ruby file returns to its code", async ({ page }, info) => {

@@ -134,10 +134,16 @@ fn layout_is_saved_and_worktree_refresh_never_moves_surviving_panels() {
         ],
     );
     let mut book = Book::new(scope.clone(), &before);
-    assert!(book.active_mut().place_tiles(1280.));
+    assert!(
+        book.active_mut()
+            .place_tiles(bevy::math::Vec2::new(1280., 800.))
+    );
     let rect = book.active().tiles[1].rect().unwrap();
     assert!(book.refresh(&after));
-    assert!(book.active_mut().place_tiles(750.));
+    assert!(
+        book.active_mut()
+            .place_tiles(bevy::math::Vec2::new(750., 800.))
+    );
     assert_eq!(book.active().tiles[0].rect(), Some(rect));
     let reopened = Book::decode(&scope, &book.encode().unwrap()).unwrap();
     assert_eq!(reopened.active().tiles[0].rect(), Some(rect));
@@ -156,7 +162,7 @@ fn resizing_shares_only_the_touched_divider_and_respects_minimums() {
     );
     let mut book = Book::new(Scope("resize".into()), &repo);
     let canvas = book.active_mut();
-    assert!(canvas.place_tiles(1280.));
+    assert!(canvas.place_tiles(bevy::math::Vec2::new(1280., 800.)));
     let [a, b, c] = [0, 1, 2].map(|i| canvas.tiles[i].rect().unwrap());
     assert!(canvas.resize("a", Axis::Horizontal, a.size.x + 160.));
     let [left, right, below] = [0, 1, 2].map(|i| canvas.tiles[i].rect().unwrap());
@@ -175,7 +181,7 @@ fn divider_transfers_space_between_panes_with_different_heights() {
     let repo = repo("head", &[("a", Change::Modified), ("b", Change::Modified)]);
     let mut book = Book::new(Scope("uneven".into()), &repo);
     let canvas = book.active_mut();
-    canvas.place_tiles(1280.);
+    canvas.place_tiles(bevy::math::Vec2::new(1280., 800.));
     canvas.tiles[1].size[1] = 240.;
     let a = canvas.tiles[0].rect().unwrap();
     let b = canvas.tiles[1].rect().unwrap();
@@ -188,28 +194,31 @@ fn divider_transfers_space_between_panes_with_different_heights() {
 }
 
 #[test]
-fn expanded_reading_uses_more_pixels_at_the_same_zoom() {
-    use super::super::view::Layout;
+fn camera_fit_preserves_every_tiles_world_rectangle() {
+    use super::super::{focus::Reading, view::Layout};
     use bevy::math::Vec2;
-
     let repo = repo("head", &[("a", Change::Modified), ("b", Change::Modified)]);
     let mut book = Book::new(Scope("reading".into()), &repo);
     let canvas = book.active_mut();
-    canvas.place_tiles(1280.);
-    canvas.zoom = 0.37;
-
-    let size = Vec2::new(1280., 800.);
-    let mut layout = Layout::new(size, canvas);
-    let (point, extent) = layout.rect(&canvas.tiles, 0);
-    let center = layout.center(&canvas.tiles, 0);
-    layout.expand(&canvas.tiles, "a", &["b".into()], 1., None);
-    let (expanded_point, expanded_extent) = layout.rect(&canvas.tiles, 0);
-    let (neighbor_point, _) = layout.rect(&canvas.tiles, 1);
-
-    assert_eq!(layout.zoom, canvas.zoom);
-    assert!(expanded_extent.cmpgt(extent).all());
-    assert!(layout.center(&canvas.tiles, 0).abs_diff_eq(center, 0.01));
-    assert!((neighbor_point.x - expanded_point.x - expanded_extent.x - 24.).abs() < 0.01);
-    let restored = Layout::new(size, canvas);
-    assert_eq!(restored.rect(&canvas.tiles, 0), (point, extent));
+    canvas.place_tiles(Vec2::new(1280., 800.));
+    let rectangles: Vec<_> = canvas
+        .tiles
+        .iter()
+        .map(|tile| tile.rect().unwrap())
+        .collect();
+    let mut reading = Reading::default();
+    let size = Vec2::new(900., 530.);
+    let original = Layout::new(size, canvas, &reading);
+    reading.move_to(original.pose(), original.fit(&rectangles));
+    while reading.moving() {
+        reading.advance(1. / 60.);
+    }
+    let fitted = Layout::new(size, canvas, &reading);
+    assert!(fitted.zoom < original.zoom);
+    assert_eq!(fitted.text_scale, original.text_scale);
+    for (index, rect) in rectangles.iter().enumerate() {
+        let (point, size) = fitted.rect(&canvas.tiles, index);
+        assert!((point + fitted.pan).abs_diff_eq(rect.origin * fitted.zoom, 0.01));
+        assert!(size.abs_diff_eq(rect.size * fitted.zoom, 0.01));
+    }
 }

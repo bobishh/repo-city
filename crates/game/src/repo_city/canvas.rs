@@ -32,6 +32,7 @@ const FULL: f32 = RAISE + EXPAND;
 
 pub(super) enum Open {
     Changed,
+    Diff(String, Option<usize>, bool),
     Files(Vec<String>),
     Choose,
 }
@@ -62,7 +63,7 @@ enum Action {
     SourcePage(isize),
     Toggle(String),
     Add,
-    Tile(String),
+    Tile(String, Vec2),
     Hunk(String, bool),
     ExpandContext(String, std::ops::Range<usize>),
     Scroll(String, isize),
@@ -89,8 +90,6 @@ pub(super) struct Canvas {
     divider_cursor: bool,
     #[cfg(not(target_arch = "wasm32"))]
     related: Vec<String>,
-    #[cfg(not(target_arch = "wasm32"))]
-    related_progress: f32,
     selection: Option<Selection>,
     document_rendered: bool,
     document_input: Option<Entity>,
@@ -124,6 +123,15 @@ pub(super) fn open(commands: &mut Commands, request: Open) {
             canvas.request = Some(request);
         }
     });
+}
+
+pub(super) fn open_diff(
+    commands: &mut Commands,
+    file: &repo_world::File,
+    line: Option<usize>,
+    before: bool,
+) {
+    open(commands, Open::Diff(file.path.clone(), line, before));
 }
 
 pub(super) fn active(canvas: Option<Res<Canvas>>) -> bool {
@@ -162,7 +170,7 @@ impl Canvas {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn reading_path(&self) -> Option<&str> {
-        if self.target && !self.overview {
+        if self.target {
             self.reading.expanded.as_deref()
         } else {
             None
@@ -170,23 +178,159 @@ impl Canvas {
     }
 
     fn layout(&self, size: Vec2) -> view::Layout {
-        let mut layout = view::Layout::for_view(size, self.model(), self.overview);
-        if let Some(path) = self.reading.expanded.as_deref()
-            && !self.overview
+        view::Layout::new(size, self.model(), &self.reading)
+    }
+
+    fn metadata_only(&self, path: &str) -> bool {
+        self.contents.get(path).is_some_and(Content::metadata_only)
+    }
+
+    fn advance_presentation(&mut self, size: Vec2, dt: f32, changed: bool) -> bool {
+        if changed {
+            if self
+                .reading
+                .expanded
+                .as_ref()
+                .is_some_and(|path| self.metadata_only(path))
+            {
+                self.reading.expanded = None;
+            }
+            self.update_presentation_targets(size);
+        }
+        let moved = self.reading.advance(dt);
+        if moved && !self.reading.moving() {
+            let Self { book, reading, .. } = self;
+            reading.discard_base(&book.as_ref().unwrap().active().tiles);
+            if !self.overview {
+                let pose = self.reading.pose(focus::Pose::stored(self.model()));
+                if pose != focus::Pose::stored(self.model()) {
+                    self.store_pose(pose);
+                    self.save_layout();
+                }
+            }
+        }
+        moved
+    }
+
+    fn update_presentation_targets(&mut self, size: Vec2) {
+        let layout = self.layout(size);
+        let tiles = &self.model().tiles;
+        let metadata: Vec<_> = tiles
+            .iter()
+            .map(|tile| self.metadata_only(&tile.path))
+            .collect();
+        let mut field: Vec<_> = tiles
+            .iter()
+            .zip(&metadata)
+            .map(|(tile, &metadata_only)| {
+                let mut rect = tile.rect().unwrap();
+                if metadata_only {
+                    rect.size = rect.size.min(Vec2::new(260., 85.));
+                }
+                rect
+            })
+            .collect();
+        let fit = if self.overview {
+            let zoom = self
+                .reading
+                .home
+                .map_or(layout.zoom, |home| home.zoom)
+                .min(1.);
+            view::overview_field(&mut field, &metadata, layout.viewport, zoom)
+        } else {
+            None
+        };
+        let tracked = self
+            .reading
+            .tracking
+            .as_ref()
+            .and_then(|path| tiles.iter().position(|tile| &tile.path == path));
+        let shaping = tracked.or_else(|| {
+            self.reading
+                .expanded
+                .as_ref()
+                .and_then(|path| tiles.iter().position(|tile| &tile.path == path))
+        });
+        if let Some(index) = shaping
+            && !metadata[index]
         {
+            let zoom = self.reading.focus_zoom;
+            let base = field[index].size;
+            let expanded = self.reading.expanded.as_deref() == Some(tiles[index].path.as_str());
+            let minimum = Vec2::new(356., 180.).min(layout.viewport * 0.9) / zoom;
+            let reading_size = if expanded {
+                (layout.viewport * Vec2::new(0.64, 0.70) / zoom)
+                    .max(base + Vec2::new(64., 54.) / zoom)
+                    .min((layout.viewport * 0.94 / zoom).max(base))
+            } else {
+                base
+            };
             #[cfg(not(target_arch = "wasm32"))]
-            let (related, progress) = (self.related.as_slice(), self.related_progress);
+            let related = if expanded {
+                self.related
+                    .iter()
+                    .filter_map(|path| tiles.iter().position(|tile| &tile.path == path))
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
             #[cfg(target_arch = "wasm32")]
-            let (related, progress) = (&[] as &[String], 1.);
-            layout.expand(
-                &self.model().tiles,
-                path,
-                related,
-                progress,
-                self.reading.text_zoom,
+            let related = [];
+            view::focus_field(
+                &mut field,
+                index,
+                reading_size.max(minimum),
+                &related,
+                expanded.then_some((layout.viewport / zoom, zoom)),
             );
         }
-        layout
+        let next = tracked
+            .map(|index| {
+                let zoom = self.reading.focus_zoom;
+                let rect = field[index];
+                focus::Pose {
+                    zoom,
+                    pan: view::Layout::clamp(
+                        (rect.origin + rect.size / 2.) * zoom - layout.viewport / 2.,
+                    ),
+                }
+            })
+            .or_else(|| self.reading.fitting.then_some(fit).flatten());
+        let Self { book, reading, .. } = self;
+        reading.retarget(&book.as_ref().unwrap().active().tiles, &field);
+        if let Some(next) = next {
+            reading.move_to(layout.pose(), next);
+        }
+    }
+
+    fn store_pose(&mut self, pose: focus::Pose) {
+        let model = self.model_mut();
+        model.pan = pose.pan.to_array();
+        model.zoom = pose.zoom;
+    }
+
+    fn prepare_reading(&mut self, size: Vec2) {
+        let layout = self.layout(size);
+        let tiles = &self.model().tiles;
+        let readable = layout.zoom >= 0.85
+            && tiles.iter().enumerate().any(|(index, tile)| {
+                let (point, extent) = layout.rect(tiles, index);
+                let visible = (point + extent).min(layout.viewport) - point.max(Vec2::ZERO);
+                !self.metadata_only(&tile.path)
+                    && point.y >= 0.
+                    && visible
+                        .cmpge(Vec2::new(230., 130.).min(layout.viewport * 0.8))
+                        .all()
+            });
+        if readable {
+            return;
+        }
+        if let Some(tile) = tiles.iter().find(|tile| !self.metadata_only(&tile.path)) {
+            let rect = tile.rect().unwrap();
+            let zoom = layout.zoom.clamp(0.85, 1.);
+            let pan = (rect.origin + rect.size / 2.) * zoom - layout.viewport / 2.;
+            self.store_pose(focus::Pose { pan, zoom });
+        }
     }
 
     fn clear_divider_cursor(&mut self, commands: &mut Commands, window: Entity) {
@@ -285,6 +429,7 @@ fn update(
     mut previous_window: Local<Vec2>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut pilots: Query<&mut Pilot, PlayerCamera>,
+    mut progress: Option<ResMut<progress::Progress>>,
     #[cfg(target_arch = "wasm32")] mut source_version: Local<u32>,
 ) {
     if !canvas.is_open() {
@@ -297,6 +442,18 @@ fn update(
         canvas.dirty = true;
     }
     if canvas.request.is_some() || repo.is_changed() {
+        if repo.is_changed() {
+            canvas.contents.retain(|path, content| {
+                !content.metadata_only()
+                    || content.matches(
+                        repo.0
+                            .files
+                            .binary_search_by(|file| file.path.cmp(path))
+                            .ok()
+                            .map(|index| &repo.0.files[index]),
+                    )
+            });
+        }
         let scope = Scope::for_repository(&repo.0);
         if canvas
             .book
@@ -345,7 +502,9 @@ fn update(
             }
         }
     }
+    let mut opening = false;
     if let Some(request) = canvas.request.take() {
+        opening = !canvas.target;
         if !canvas.target {
             canvas.shown_in_tablet = review.tablet_open;
             canvas.last_reveal = None;
@@ -369,19 +528,31 @@ fn update(
         canvas.pending_reveal = None;
         canvas.return_to_scene = !canvas.shown_in_tablet && matches!(request, Open::Files(_));
         match request {
-            Open::Changed => {
+            Open::Changed | Open::Diff(..) => {
                 if canvas.book.as_mut().unwrap().select(0) {
                     canvas.edit();
                 }
                 canvas.focus = None;
+                if let Open::Diff(path, line, before) = request {
+                    if let Some(progress) = progress.as_deref_mut()
+                        && let Ok(index) =
+                            repo.0.files.binary_search_by(|file| file.path.cmp(&path))
+                    {
+                        progress.visit(index, &repo.0.files[index], true);
+                    }
+                    canvas.reveal = Some(SourceAnchor { path, line, before });
+                }
             }
             Open::Files(paths) => canvas.dialog = Dialog::Canvases(Some(paths)),
             Open::Choose => canvas.dialog = path_dialog(),
         }
         canvas.dirty = true;
     }
-    if canvas.model_mut().place_tiles(size.x) {
+    if canvas.model_mut().place_tiles(size) {
         canvas.edit();
+    }
+    if opening {
+        canvas.prepare_reading(size);
     }
     if let Some(anchor) = canvas.reveal.take() {
         let path = &anchor.path;
@@ -417,42 +588,34 @@ fn update(
             let tile = &mut canvas.model_mut().tiles[index];
             tile.viewport.row = row;
             tile.positioned = !pending;
-            canvas.model_mut().place_tiles(size.x);
-            let layout = view::Layout::new(size, canvas.model());
-            let pan = layout.reveal(&canvas.model().tiles, index);
-            canvas.model_mut().pan = pan.to_array();
+            canvas.model_mut().place_tiles(size);
+            let layout = canvas.layout(size);
+            let zoom = layout.zoom.max(0.85);
+            if opening {
+                let rect = canvas.model().tiles[index].rect().unwrap();
+                let pan = (rect.origin + rect.size / 2.) * zoom - layout.viewport / 2.;
+                canvas.store_pose(focus::Pose { pan, zoom });
+            }
             canvas.overview = false;
-            canvas.reading = default();
+            canvas.reading.expanded = None;
+            canvas.reading.stop_tracking();
+            canvas.reading.tracking = Some(anchor.path.clone());
+            canvas.reading.focus_zoom = zoom;
             canvas.focus = Some(anchor.path);
             canvas.edit();
         }
     }
     let dt = time.delta_secs();
     if canvas.target {
-        #[cfg(not(target_arch = "wasm32"))]
-        if !canvas.related.is_empty() && canvas.related_progress < 1. {
-            canvas.related_progress = (canvas.related_progress + dt / 0.28).min(1.);
-            canvas.pan_dirty = true;
-        }
         if canvas
             .reading
             .expanded
             .as_ref()
             .is_some_and(|path| !canvas.model().tiles.iter().any(|tile| &tile.path == path))
         {
-            canvas.reading = default();
+            canvas.reading.expanded = None;
+            canvas.reading.stop_tracking();
             canvas.dirty = true;
-        }
-        if let Some((pan, arrived)) = canvas.reading.advance(dt) {
-            if canvas.overview {
-                canvas.overview = false;
-                canvas.dirty = true;
-            }
-            canvas.model_mut().pan = pan.to_array();
-            canvas.pan_dirty = true;
-            if arrived {
-                canvas.save_layout();
-            }
         }
     }
     if canvas.save_pending {
@@ -523,10 +686,13 @@ struct TouchDrag {
     header: Option<String>,
 }
 
-fn header_at(canvas: &Canvas, layout: &view::Layout, point: Vec2) -> Option<String> {
+fn header_at(canvas: &Canvas, layout: &view::Layout, point: Vec2, now: f64) -> Option<String> {
+    if let Some(path) = canvas.reading.repeated_at(point, now) {
+        return Some(path.to_owned());
+    }
     let tiles = &canvas.model().tiles;
     layout
-        .tile_header_at(point, tiles)
+        .tile_header_at(point, tiles, canvas.focus.as_deref())
         .map(|i| tiles[i].path.clone())
 }
 
@@ -536,7 +702,7 @@ fn selection_at(
     repo: &Repository,
     point: Vec2,
 ) -> Option<Selection> {
-    let index = layout.tile_body_at(point, &canvas.model().tiles)?;
+    let index = layout.tile_body_at(point, &canvas.model().tiles, canvas.focus.as_deref())?;
     let tile = &canvas.model().tiles[index];
     let content = canvas.contents.get(&tile.path)?;
     let row = layout.row_at(point, &canvas.model().tiles, index);
@@ -598,6 +764,7 @@ fn input(
     }
     let size = Vec2::new(window.width(), window.height());
     let mut actions = std::mem::take(&mut canvas.actions);
+    let now = time.elapsed_secs_f64();
     if buttons.just_pressed(MouseButton::Left) {
         canvas.tile_dragged = false;
     }
@@ -653,7 +820,7 @@ fn input(
     if matches!(canvas.dialog, Dialog::None) && canvas.elapsed >= FULL {
         let layout = canvas.layout(size);
         let cursor = window.cursor_position().unwrap_or(size / 2.);
-        let index = layout.tile_at(cursor, &canvas.model().tiles);
+        let index = layout.tile_at(cursor, &canvas.model().tiles, canvas.focus.as_deref());
         let divider = (!canvas.overview)
             .then(|| layout.divider_at(cursor, &canvas.model().tiles))
             .flatten();
@@ -674,7 +841,7 @@ fn input(
             canvas.clear_divider_cursor(&mut commands, window_entity);
         }
         let hovered = layout
-            .tile_body_at(cursor, &canvas.model().tiles)
+            .tile_body_at(cursor, &canvas.model().tiles, canvas.focus.as_deref())
             .map(|index| canvas.model().tiles[index].path.clone());
         let control = keys.any_pressed([
             KeyCode::ControlLeft,
@@ -692,7 +859,7 @@ fn input(
                     axis,
                     tile.size[axis.along()],
                 ))
-            } else if let Some(path) = header_at(&canvas, &layout, cursor) {
+            } else if let Some(path) = header_at(&canvas, &layout, cursor, now) {
                 Some(Gesture::Pan(Some(path)))
             } else if hovered.is_some() {
                 selection_at(&canvas, &layout, &repo.0, cursor).map(|selection| {
@@ -701,7 +868,7 @@ fn input(
                 })
             } else if index.is_some_and(|index| {
                 let (position, extent) = layout.rect(tiles, index);
-                cursor.y - layout.top >= position.y + extent.y - view::TILE_FOOTER
+                cursor.y - layout.top >= position.y + extent.y - layout.footer(extent)
             }) {
                 None
             } else {
@@ -711,7 +878,7 @@ fn input(
         }
         if let Some((gesture, previous)) = drag.as_mut()
             && cursor != *previous
-            && (buttons.pressed(MouseButton::Left) || buttons.just_released(MouseButton::Left))
+            && buttons.pressed(MouseButton::Left)
             && (!matches!(gesture, Gesture::Pan(_))
                 || canvas.tile_dragged
                 || cursor.distance_squared(*previous) >= 16.)
@@ -721,9 +888,7 @@ fn input(
             match gesture {
                 Gesture::Pan(_) => {
                     canvas.tile_dragged = true;
-                    if !canvas.overview {
-                        actions.push(Action::Pan(-delta));
-                    }
+                    actions.push(Action::Pan(-delta));
                 }
                 Gesture::Resize(path, axis, extent) => {
                     canvas.tile_dragged = true;
@@ -749,13 +914,13 @@ fn input(
             if buttons.just_released(MouseButton::Left)
                 && !canvas.tile_dragged
                 && let Some((Gesture::Pan(Some(path)), _)) = drag.take()
-                && header_at(&canvas, &layout, cursor).as_ref() == Some(&path)
+                && header_at(&canvas, &layout, cursor, now).as_ref() == Some(&path)
             {
-                actions.push(Action::Tile(path));
+                actions.push(Action::Tile(path, cursor));
             }
             *drag = None;
         }
-        if !control && !canvas.overview {
+        if !control {
             let held = |codes| f32::from(keys.any_pressed(codes));
             let movement = Vec2::new(
                 held([KeyCode::KeyD, KeyCode::ArrowRight])
@@ -766,7 +931,7 @@ fn input(
                 actions.push(Action::Pan(movement.normalize() * time.delta_secs() * 850.));
             }
         }
-        if wheel.delta != Vec2::ZERO && (control || !canvas.overview) {
+        if wheel.delta != Vec2::ZERO {
             if control {
                 actions.push(Action::Zoom(
                     wheel.delta.y.signum(),
@@ -812,9 +977,13 @@ fn input(
                         previous: event.position,
                         rows: 0.,
                         body: layout
-                            .tile_body_at(event.position, &canvas.model().tiles)
+                            .tile_body_at(
+                                event.position,
+                                &canvas.model().tiles,
+                                canvas.focus.as_deref(),
+                            )
                             .map(|index| canvas.model().tiles[index].path.clone()),
-                        header: header_at(&canvas, &layout, event.position),
+                        header: header_at(&canvas, &layout, event.position, now),
                     });
                 }
                 TouchPhase::Moved
@@ -825,18 +994,16 @@ fn input(
                     if canvas.tile_dragged || delta.length_squared() >= 16. {
                         touch.previous = event.position;
                         canvas.tile_dragged = true;
-                        if !canvas.overview {
-                            actions.push(Action::Pan(Vec2::new(
-                                delta.x,
-                                if touch.body.is_none() { delta.y } else { 0. },
-                            )));
-                            if let Some(path) = &touch.body {
-                                touch.rows += delta.y / 17.;
-                                let rows = touch.rows.trunc();
-                                touch.rows -= rows;
-                                if rows != 0. {
-                                    actions.push(Action::Scroll(path.clone(), rows as isize));
-                                }
+                        actions.push(Action::Pan(Vec2::new(
+                            delta.x,
+                            if touch.body.is_none() { delta.y } else { 0. },
+                        )));
+                        if let Some(path) = &touch.body {
+                            touch.rows += delta.y / (17. * layout.text_scale);
+                            let rows = touch.rows.trunc();
+                            touch.rows -= rows;
+                            if rows != 0. {
+                                actions.push(Action::Scroll(path.clone(), rows as isize));
                             }
                         }
                     }
@@ -850,17 +1017,15 @@ fn input(
                         && event.phase == TouchPhase::Ended
                         && !canvas.tile_dragged
                         && let Some(path) = touch.header
-                        && header_at(&canvas, &layout, event.position).as_ref() == Some(&path)
+                        && header_at(&canvas, &layout, event.position, now).as_ref() == Some(&path)
                     {
-                        actions.push(Action::Tile(path));
+                        actions.push(Action::Tile(path, event.position));
                     }
                 }
                 _ => {}
             }
         }
-        if !canvas.overview
-            && let Some(path) = canvas.focus.as_ref()
-        {
+        if let Some(path) = canvas.focus.as_ref() {
             for (key, rows) in [(KeyCode::PageDown, 15), (KeyCode::PageUp, -15)] {
                 if keys.just_pressed(key) {
                     actions.push(Action::Scroll(path.clone(), rows));
@@ -888,12 +1053,11 @@ fn input(
         *drag = None;
         canvas.clear_divider_cursor(&mut commands, window_entity);
     }
-    let now = time.elapsed_secs_f64();
     for action in actions {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(
             action,
-            Action::Tile(_)
+            Action::Tile(..)
                 | Action::Scroll(..)
                 | Action::Columns(..)
                 | Action::Hunk(..)
@@ -936,7 +1100,7 @@ fn apply(canvas: &mut Canvas, repo: &Repository, size: Vec2, now: f64, action: A
         Action::Close
             | Action::Use(_)
             | Action::Create
-            | Action::Tile(_)
+            | Action::Tile(..)
             | Action::Scroll(..)
             | Action::Hunk(..)
     ) {
@@ -974,9 +1138,10 @@ fn apply(canvas: &mut Canvas, repo: &Repository, size: Vec2, now: f64, action: A
             if let Dialog::Canvases(Some(paths)) = dialog {
                 book.add_paths(repo, paths.iter().map(String::as_str));
             }
-            book.active_mut().place_tiles(size.x);
+            book.active_mut().place_tiles(size);
             canvas.focus = None;
             canvas.reading = default();
+            canvas.prepare_reading(size);
             canvas.selection = None;
             canvas.edit();
             if canvas.return_to_scene {
@@ -992,10 +1157,11 @@ fn apply(canvas: &mut Canvas, repo: &Repository, size: Vec2, now: f64, action: A
             match book.create(&canvas.name) {
                 Ok(()) => {
                     book.add_paths(repo, paths.iter().map(String::as_str));
-                    book.active_mut().place_tiles(size.x);
+                    book.active_mut().place_tiles(size);
                     canvas.dialog = Dialog::None;
                     canvas.focus = None;
                     canvas.reading = default();
+                    canvas.prepare_reading(size);
                     canvas.selection = None;
                     canvas.status.clear();
                     canvas.edit();
@@ -1033,32 +1199,13 @@ fn apply(canvas: &mut Canvas, repo: &Repository, size: Vec2, now: f64, action: A
                 ));
             }
         }
-        Action::Tile(path) => {
-            let overview_zoom = canvas.overview.then(|| canvas.layout(size).zoom);
-            let double = canvas.reading.click(&path, now);
-            if double {
-                if overview_zoom.is_some() && canvas.reading.expanded.is_some() {
-                    canvas.reading.text_zoom = overview_zoom;
-                }
-                canvas.overview = false;
-            }
-            if let Some(index) = canvas
-                .model()
-                .tiles
-                .iter()
-                .position(|tile| tile.path == path)
-            {
-                let layout = view::Layout::new(size, canvas.model());
-                let destination = layout.center(&canvas.model().tiles, index);
-                let delay = if double {
-                    0.
-                } else if canvas.overview {
-                    focus::DOUBLE_CLICK
-                } else {
-                    0.18
-                };
-                canvas.reading.travel(layout.pan, destination, delay);
-            }
+        Action::Tile(path, point) => {
+            let layout = canvas.layout(size);
+            let can_expand = !canvas.metadata_only(&path);
+            canvas.reading.click(&path, point, now, can_expand);
+            canvas.reading.focus_zoom = layout.zoom;
+            canvas.reading.text_scale = Some(layout.text_scale);
+            canvas.reading.fitting = false;
             if canvas.focus.as_ref() != Some(&path) {
                 canvas.selection = None;
             }
@@ -1132,37 +1279,67 @@ fn apply(canvas: &mut Canvas, repo: &Repository, size: Vec2, now: f64, action: A
             }
         }
         Action::Resize(path, axis, extent) => {
-            canvas.reading.interrupt();
+            let pose = canvas.layout(size).pose();
+            canvas.reading.stop_camera();
+            canvas.store_pose(pose);
             if canvas.model_mut().resize(&path, axis, extent) {
                 canvas.edit();
             }
         }
         Action::Zoom(delta, center) => {
-            canvas.reading.interrupt();
-            canvas.reading.text_zoom = None;
-            let view = view::Layout::new(size, canvas.model());
-            canvas.overview = false;
-            let model = canvas.model_mut();
-            model.zoom = (view.zoom * 1.22_f32.powf(delta)).clamp(0.025, 2.5);
-            let pan = (view.pan + center) * (model.zoom / view.zoom) - center;
-            model.pan = view::Layout::clamp(pan).to_array();
-            canvas.edit();
+            let pose = canvas.layout(size).pose();
+            let mut target = canvas.reading.target_pose(pose);
+            if canvas.reading.fitting {
+                target = pose;
+            }
+            let zoom = (target.zoom * 1.22_f32.powf(delta)).clamp(0.025, 2.5);
+            let pan = (target.pan + center) * (zoom / target.zoom) - center;
+            canvas.reading.fitting = false;
+            canvas.reading.stop_tracking();
+            canvas.reading.text_scale = Some(zoom.clamp(0.85, 1.5));
+            canvas.reading.move_to(
+                pose,
+                focus::Pose {
+                    pan: view::Layout::clamp(pan),
+                    zoom,
+                },
+            );
         }
         Action::Pan(delta) => {
-            canvas.reading.interrupt();
-            let model = canvas.model_mut();
-            model.pan = view::Layout::clamp(Vec2::from_array(model.pan) + delta).to_array();
+            let layout = canvas.layout(size);
+            let mut pose = layout.pose();
+            canvas.reading.text_scale = Some(layout.text_scale);
+            pose.pan = view::Layout::clamp(pose.pan + delta);
+            canvas.dirty |= canvas.reading.tracking.is_some() && canvas.reading.expanded.is_none();
+            canvas.reading.fitting = false;
+            canvas.reading.stop_camera();
+            if canvas.overview {
+                canvas.reading.snap_to(pose);
+            } else {
+                canvas.store_pose(pose);
+                canvas.save_layout();
+            }
             canvas.pan_dirty = true;
-            canvas.save_layout();
         }
         Action::Overview => {
-            canvas.reading.interrupt();
+            let layout = canvas.layout(size);
+            canvas.reading.stop_tracking();
+            if canvas.overview {
+                canvas.reading.fitting = false;
+                if let Some(home) = canvas.reading.home.take() {
+                    canvas.reading.move_to(layout.pose(), home);
+                }
+            } else {
+                canvas.reading.home = Some(layout.pose());
+                canvas.reading.expanded = None;
+                canvas.reading.fitting = true;
+            }
             canvas.overview = !canvas.overview;
         }
         Action::RestoreReading => {
             canvas.reading.expanded = None;
-            canvas.reading.text_zoom = None;
-            canvas.reading.interrupt();
+            canvas.reading.stop_tracking();
+            canvas.reading.fitting = canvas.overview;
         }
     }
 }

@@ -1344,8 +1344,12 @@ pub(super) fn controls(
     picker: Res<file_picker::FilePicker>,
     review: Res<review_notes::Review>,
     mut progress: Option<ResMut<progress::Progress>>,
+    (mut commands, canvas_state): (Commands, Option<Res<canvas::Canvas>>),
 ) {
-    if picker.is_open() || review.blocked {
+    if picker.is_open()
+        || review.blocked
+        || canvas_state.as_ref().is_some_and(|canvas| canvas.is_open())
+    {
         listing.scroll_remaining = 0.;
         return;
     }
@@ -1370,6 +1374,18 @@ pub(super) fn controls(
     .or(listing.destination)
     .or(listing.viewing)
     .unwrap_or(Face::Source);
+    if keys.just_pressed(KeyCode::KeyG) && canvas_state.is_some() {
+        let aspect = listing.frame.viewport.x / listing.frame.viewport.y.max(1.);
+        let source_line = listing
+            .visible_wall_lines(file, &camera, &explorer, aspect)
+            .and_then(|(_, lines)| lines.into_iter().find(|line| line.readable));
+        let (line, before) = source_line.map_or((None, explorer.before), |visible| {
+            (Some(visible.line.number), visible.before)
+        });
+        canvas::open_diff(&mut commands, file, line, before);
+        listing.scroll_remaining = 0.;
+        return;
+    }
     let count_for = |face| {
         if face == Face::Diff {
             diff_rows(&explorer)

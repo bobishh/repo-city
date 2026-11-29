@@ -35,7 +35,7 @@ for (const history of [true, false]) test(`long Elm code keeps canonical lines w
   await page.keyboard.press("PageDown", { delay: 180 });
   await expect(page.locator("#blame")).toHaveAttribute("href", /#L1$/);
   await page.screenshot({ path: info.outputPath("wrapped-elm-blame.png") });
-  await page.keyboard.press("KeyG", { delay: 180 });
+  await page.keyboard.press("ArrowLeft", { delay: 180 });
   await page.waitForTimeout(900);
   await page.keyboard.press("PageDown", { delay: 180 });
   await page.keyboard.press("Digit1", { delay: 180 });

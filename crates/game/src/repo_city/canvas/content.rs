@@ -34,6 +34,10 @@ pub(super) enum Rows {
 }
 
 impl Content {
+    pub(super) fn metadata_only(&self) -> bool {
+        matches!(&self.rows, Rows::Error(message) if message.ends_with("metadata only"))
+    }
+
     fn changed(&mut self) {
         use std::sync::atomic::{AtomicU64, Ordering};
         static REVISION: AtomicU64 = AtomicU64::new(1);
