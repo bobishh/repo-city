@@ -171,6 +171,38 @@ pub fn fractures(
     });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn demolish(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    palette: &Palette,
+    center: Vec3,
+    size: Vec3,
+) {
+    let width = (size.x * 0.19).clamp(0.35, 2.4);
+    let height = (size.y * 0.11).clamp(0.35, 2.8);
+    let mesh = meshes.add(Cuboid::new(width, height, width));
+    for level in 0..3 {
+        for side in 0..4 {
+            let angle = (side as f32 + 0.2 * level as f32) * std::f32::consts::FRAC_PI_2;
+            let outward = Vec3::new(angle.cos(), 0., angle.sin());
+            commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(palette.removed.clone()),
+                Transform::from_translation(
+                    center + Vec3::Y * (level as f32 * height) + outward * size.x * 0.58,
+                ),
+                RigidBody::Dynamic,
+                Collider::cuboid(width, height, width),
+                LinearVelocity(outward * (3. + level as f32) + Vec3::Y * 2.),
+                AngularVelocity(Vec3::new(outward.z, 0.8, -outward.x) * 2.),
+                Fragment,
+                Lifetime(3.),
+            ));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

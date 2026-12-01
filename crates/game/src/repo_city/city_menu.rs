@@ -127,6 +127,8 @@ pub(super) enum Action {
     Folder,
     Preview,
     AddToCanvas,
+    #[cfg(not(target_arch = "wasm32"))]
+    Demolition,
 }
 
 impl Action {
@@ -147,6 +149,8 @@ impl Action {
             Self::Folder => "Folder map     M".into(),
             Self::Preview => "Preview        P".into(),
             Self::AddToCanvas => "Add to canvas…".into(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Demolition => "Demolition mode".into(),
             Self::Approach if stone => "Open scroll    E".into(),
             Self::Approach => "Fly to face    E".into(),
             Self::Diff => "Diff           G".into(),
@@ -212,6 +216,8 @@ impl Action {
             Self::Approach => menu.destination = menu.aim,
             Self::Blame => menu.destination = menu.aim.map(|aim| aim.on_side(listing::Face::Blame)),
             Self::ChangesOnly => focus.toggle(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Demolition => return,
             Self::Folder | Self::Preview | Self::AddToCanvas | Self::Diff => return,
         }
         menu.close();
@@ -377,11 +383,14 @@ fn spawn_menu(commands: &mut Commands, font: &TextFont, ink: Color, stone: bool)
                 }),
             ))
             .with_children(|panel| {
-                for action in Action::ALL.into_iter().chain(
+                let actions = Action::ALL.into_iter().chain(
                     [Action::Folder, Action::Preview]
                         .into_iter()
                         .filter(|_| stone),
-                ) {
+                );
+                #[cfg(not(target_arch = "wasm32"))]
+                let actions = actions.chain((!stone).then_some(Action::Demolition));
+                for action in actions {
                     panel.spawn((
                         action,
                         RelativeCursorPosition::default(),
@@ -436,8 +445,14 @@ pub(super) fn update(
     mut focus: ResMut<file_facade::ChangesOnly>,
     mut view: MenuView,
     (repo, canvas_state): (Res<Repo>, Option<Res<canvas::Canvas>>),
+    #[cfg(not(target_arch = "wasm32"))] mut demolition: Option<ResMut<demolition::Demolition>>,
 ) {
     menu.begin_frame();
+    #[cfg(not(target_arch = "wasm32"))]
+    let demolition_action =
+        (demolition.is_some() && repo.0.is_worktree()).then_some(Action::Demolition);
+    #[cfg(target_arch = "wasm32")]
+    let demolition_action = None;
     let right_click = mouse.just_pressed(MouseButton::Right) || keyboard_menu(&keys);
     if review.blocked
         || search.blocks_controls()
@@ -463,13 +478,17 @@ pub(super) fn update(
         let aimed = menu.aim.is_some();
         let available = Action::ALL
             .into_iter()
-            .filter(|action| action.available(aimed, &search, review.can_paint, focus.available));
+            .filter(|action| action.available(aimed, &search, review.can_paint, focus.available))
+            .chain(demolition_action);
         menu.select(&wheel, &keys, available.clone().count());
         let click = mouse.just_pressed(MouseButton::Left);
         let confirm = click || keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]);
         let choice = shortcut.or_else(|| {
-            if click && view.hovered() == Some(Action::AddToCanvas) {
-                Some(Action::AddToCanvas)
+            let hovered = click.then(|| view.hovered()).flatten();
+            if hovered == Some(Action::AddToCanvas)
+                || hovered.is_some() && hovered == demolition_action
+            {
+                hovered
             } else if confirm {
                 available.clone().nth(menu.selected)
             } else {
@@ -477,20 +496,31 @@ pub(super) fn update(
             }
         });
         if let Some(action) = choice {
-            if action == Action::Diff {
-                if let Some(aim) = menu.aim
-                    && let Some(file) = repo.0.files.get(aim.index)
-                {
-                    canvas::open_diff(&mut commands, file, None, file.after.is_none());
+            match action {
+                Action::Diff => {
+                    if let Some(aim) = menu.aim
+                        && let Some(file) = repo.0.files.get(aim.index)
+                    {
+                        canvas::open_diff(&mut commands, file, None, file.after.is_none());
+                    }
+                    menu.close();
                 }
-                menu.close();
-            } else if action == Action::AddToCanvas {
-                if let Some(path) = menu.canvas_path.take() {
-                    canvas::open(&mut commands, canvas::Open::Files(vec![path]));
+                Action::AddToCanvas => {
+                    if let Some(path) = menu.canvas_path.take() {
+                        canvas::open(&mut commands, canvas::Open::Files(vec![path]));
+                    }
+                    menu.close();
                 }
-                menu.close();
-            } else {
-                action.choose(&mut menu, &mut picker, &mut review, &mut search, &mut focus);
+                #[cfg(not(target_arch = "wasm32"))]
+                Action::Demolition => {
+                    if let Some(mode) = demolition.as_deref_mut() {
+                        mode.toggle(&repo.0);
+                    }
+                    menu.close();
+                }
+                action => {
+                    action.choose(&mut menu, &mut picker, &mut review, &mut search, &mut focus)
+                }
             }
         }
     } else if right_click && let Some((point, _)) = nearest.screen {
@@ -511,6 +541,7 @@ pub(super) fn update(
                 focus.available,
             )
         })
+        .chain(demolition_action)
         .collect::<Vec<_>>();
     view.draw(
         &menu,

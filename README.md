@@ -80,6 +80,11 @@ the city. An update appears briefly above the city controls. Click it or press
 tablet and see earlier changes. Press **F** to show only changed buildings and
 **G** at a changed file to read its diff. From the command line,
 run `./scripts/run-native.sh /path/to/checkout --live`.
+
+In the City world, right-click and choose **Demolition mode** to remove a file
+from the live worktree. Aim at its building, fire, and confirm the file path.
+The city shows the deletion as a worktree change. Press **Esc** to leave the mode.
+
 The script runs the Rust development build. The watcher updates the city when
 the inspected checkout changes. Restart the program to load changes to Repo City's
 Rust code. The desktop tablet uses watcher or file modification times for worktrees
@@ -604,6 +609,8 @@ without checking out either commit. The browser uses GitHub history; it does not
 expose a local terminal.
 
 On desktop, **Tab → Terminal** opens a persistent shell in the current checkout.
+For a GitHub repository or pull request, it opens a local worktree created from
+the inspected commit. Reopening that terminal reuses its worktree and edits.
 It uses Alacritty's terminal emulator and a real PTY, including cursor movement,
 alternate screens, UTF-8, resizing, clipboard paste and Ctrl+C. **Esc** and
 **Ctrl+Tab** put away the tablet while the shell keeps running. **Tab** and
@@ -612,8 +619,8 @@ alternate screens, UTF-8, resizing, clipboard paste and Ctrl+C. **Esc** and
 Exiting the shell starts a new session in the same checkout. Five consecutive
 exits within two seconds of startup pause automatic restarts, including failed
 launches. Close and reopen VibePad, or choose **Restart shell**, to retry.
-Shell commands run in the inspected repository and may change it. Git history
-and comparison controls only read it. If Git is missing, install it and restart
+Shell commands can change the current checkout. Git history and comparison
+controls only read it. If Git is missing, install it and restart
 the app; the tablet shows installation guidance rather than closing the app.
 
 Without a mouse, **arrows** turn the camera in flight. Near a wall, **Up/Down**

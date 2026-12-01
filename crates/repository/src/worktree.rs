@@ -1,4 +1,4 @@
-//! The working directory as a read-only snapshot against its current HEAD.
+//! Working directory snapshots and explicit file deletion.
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
@@ -37,6 +37,41 @@ fn same_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
 }
 
 impl Repository {
+    pub fn delete_worktree_file(&self, path: &str, expected: &Blob) -> Result<(), String> {
+        let changed = || "The file changed. Aim at it again before deleting.".to_owned();
+        if !self.is_worktree() {
+            return Err("File deletion requires a live worktree.".into());
+        }
+        let entry = self
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .ok_or_else(changed)?;
+        if entry.after.as_ref() != Some(expected)
+            || !matches!(expected.mode.as_str(), "100644" | "100755")
+        {
+            return Err(changed());
+        }
+        let location = path_in_root(&self.root, path)?;
+        let parent = location.parent().ok_or("Invalid worktree parent")?;
+        if parent.canonicalize().map_err(|error| error.to_string())? != parent {
+            return Err("The file path passes through a symbolic link.".into());
+        }
+        let before = fs::symlink_metadata(&location).map_err(|error| error.to_string())?;
+        if !before.is_file()
+            || disk_blob(&self.root, path, entry.before.as_ref())?.as_ref() != Some(expected)
+        {
+            return Err(changed());
+        }
+        let after = fs::symlink_metadata(&location).map_err(|error| error.to_string())?;
+        if !same_file(&before, &after)
+            || parent.canonicalize().map_err(|error| error.to_string())? != parent
+        {
+            return Err(changed());
+        }
+        fs::remove_file(location).map_err(|error| error.to_string())
+    }
+
     pub fn open_worktree(folder: &Path) -> Result<Self, String> {
         let root = git(folder, &["rev-parse", "--show-toplevel"])?;
         let root = PathBuf::from(
@@ -246,6 +281,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn deletion_applies_only_to_the_confirmed_live_file() {
+        let fixture = AssetFixture::new("deletion");
+        let path = "image.png";
+        let file = fixture.0.join(path);
+        let frozen = Repository::open(&fixture.0, "HEAD").unwrap();
+        let worktree = Repository::open_worktree(&fixture.0).unwrap();
+        let expected = worktree.files[0].after.as_ref().unwrap();
+        assert!(frozen.delete_worktree_file(path, expected).is_err());
+        fs::write(&file, b"saved outside Repo City").unwrap();
+        assert!(worktree.delete_worktree_file(path, expected).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"saved outside Repo City");
+        let worktree = Repository::open_worktree(&fixture.0).unwrap();
+        let expected = worktree.files[0].after.as_ref().unwrap();
+        worktree.delete_worktree_file(path, expected).unwrap();
+        assert!(!file.exists());
+        let updated = Repository::open_worktree(&fixture.0).unwrap();
+        assert_eq!(updated.files[0].change, Change::Removed);
+        assert!(updated.files[0].before.is_some());
     }
 
     #[test]
