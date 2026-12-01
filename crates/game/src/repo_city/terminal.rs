@@ -1,5 +1,6 @@
 //! Persistent native shell and Alacritty screen displayed inside VibePad.
 mod agy;
+mod checkout;
 mod session;
 pub(super) use agy::{Voice as AgyVoice, print_title as print_agy_title};
 
@@ -10,6 +11,7 @@ use bevy::{
     input_focus::{FocusCause, InputFocus, tab_navigation::TabIndex},
     picking::events::PointerPress,
 };
+use checkout::Checkout;
 use session::{Session, Size};
 use std::{
     path::PathBuf,
@@ -57,7 +59,7 @@ impl Recovery {
 
 #[derive(Resource, Default)]
 pub(super) struct Terminal {
-    root: Option<PathBuf>,
+    checkout: Option<Checkout>,
     pending: Option<native_github::Job<Mutex<Session>>>,
     session: Option<Mutex<Session>>,
     agy: Option<agy::Agy>,
@@ -75,6 +77,8 @@ pub(super) struct Terminal {
 
 #[derive(Component)]
 pub(super) struct View;
+#[derive(Component)]
+pub(super) struct Title;
 #[derive(Component)]
 pub(super) struct Status;
 #[derive(Component, Clone, Copy)]
@@ -137,7 +141,8 @@ impl Terminal {
         }
     }
 
-    fn maintain(&mut self, root: &std::path::Path, now: Instant, pad_open: bool) {
+    fn maintain(&mut self, checkout: &Checkout, now: Instant, pad_open: bool) {
+        let root = checkout.root();
         self.show_agy_for(root);
         if let Some(agy) = &mut self.agy {
             if agy.root != root {
@@ -179,12 +184,12 @@ impl Terminal {
             self.recovery.ended(now);
             self.exit_status();
         }
-        if self.root.as_deref() == Some(root)
+        if self.checkout.as_ref() == Some(checkout)
             && self.session.is_none()
             && self.pending.is_none()
             && self.recovery.retry_at.is_some_and(|retry| now >= retry)
         {
-            self.launch(root.to_owned());
+            self.launch(checkout.clone());
         }
     }
 
@@ -198,20 +203,26 @@ impl Terminal {
         };
     }
 
-    fn start(&mut self, root: PathBuf) {
+    fn start(&mut self, checkout: Checkout) {
         self.recovery = Recovery::default();
-        self.launch(root);
+        self.launch(checkout);
     }
-    fn launch(&mut self, root: PathBuf) {
+    fn launch(&mut self, checkout: Checkout) {
         self.session = None;
+        self.image = None;
         self.recovery.started = None;
         self.recovery.retry_at = None;
-        self.root = Some(root.clone());
+        self.checkout = Some(checkout.clone());
         self.error.clear();
-        self.status = "Starting shell…".into();
+        self.status = if matches!(checkout, Checkout::GitHub { .. }) {
+            "Preparing GitHub checkout…".into()
+        } else {
+            "Starting shell…".into()
+        };
         self.dirty = true;
         self.pending = Some(native_github::Job::spawn(move || {
-            Session::open(&root, None).map(Mutex::new)
+            let directory = checkout.directory()?;
+            Session::open(&directory, None).map(Mutex::new)
         }));
     }
     fn session_mut(&mut self) -> Option<&mut Session> {
@@ -227,9 +238,6 @@ impl Terminal {
         root: &std::path::Path,
     ) -> Entity {
         self.show_agy_for(root);
-        if !self.showing_agy && self.root.as_deref() != Some(root) {
-            self.start(root.to_owned());
-        }
 
         parent
             .spawn(Node {
@@ -246,10 +254,13 @@ impl Terminal {
                     .and_then(|name| name.to_str())
                     .unwrap_or("Repository");
                 tools.spawn((
+                    Title,
                     Text::new(if self.showing_agy {
                         format!("Antigravity · {name}")
                     } else {
-                        name.to_owned()
+                        self.checkout
+                            .as_ref()
+                            .map_or_else(|| "Shell".into(), Checkout::title)
                     }),
                     TextFont::from_font_size(13.),
                     TextColor(Color::srgb_u8(139, 180, 185)),
@@ -350,12 +361,16 @@ pub(super) fn update(
     mut terminal: ResMut<Terminal>,
     tablet: Res<review_tablet::Tablet>,
     repo: Res<Repo>,
+    picker: Res<repository_picker::RepositoryPicker>,
     keys: Res<ButtonInput<KeyCode>>,
     mut events: MessageReader<KeyboardInput>,
     wheel: Res<AccumulatedMouseScroll>,
     mut focus: ResMut<InputFocus>,
     mut views: Query<(Entity, &ComputedNode, &mut ImageNode), With<View>>,
-    mut labels: Query<&mut Text, With<Status>>,
+    (mut labels, mut titles): (
+        Query<&mut Text, (With<Status>, Without<Title>)>,
+        Query<&mut Text, (With<Title>, Without<Status>)>,
+    ),
     mut images: ResMut<Assets<Image>>,
     mut clipboard: ResMut<Clipboard>,
     mut ime: MessageReader<bevy::window::Ime>,
@@ -365,10 +380,15 @@ pub(super) fn update(
     let shown = view.is_some() && matches!(tablet.page_name(), Some("terminal" | "agent"));
     terminal.active = shown && focus.get() == view;
     let pad_was_open = terminal.pad_open;
-    terminal.maintain(&repo.0.root, Instant::now(), tablet.is_open());
+    let checkout = Checkout::for_repository(&repo.0, picker.github.as_ref());
+    terminal.show_agy_for(checkout.root());
+    if shown && !terminal.showing_agy && terminal.checkout.as_ref() != Some(&checkout) {
+        terminal.start(checkout.clone());
+    }
+    terminal.maintain(&checkout, Instant::now(), tablet.is_open());
     if let Some(action) = terminal.action.take() {
         match action {
-            Action::Restart if !terminal.showing_agy => terminal.start(repo.0.root.clone()),
+            Action::Restart if !terminal.showing_agy => terminal.start(checkout.clone()),
             Action::Restart => {}
             Action::Paste => terminal.paste = Some(clipboard.fetch_text()),
             Action::Copy => {
@@ -469,6 +489,14 @@ pub(super) fn update(
         }
     }
     if shown {
+        if !terminal.showing_agy {
+            let title = checkout.title();
+            for mut text in &mut titles {
+                if text.0 != title {
+                    text.0.clone_from(&title);
+                }
+            }
+        }
         if let Some((_, bounds, _)) = views.iter().next() {
             let size = bounds.size() * bounds.inverse_scale_factor();
             let desired = Size {
@@ -496,11 +524,10 @@ pub(super) fn update(
                 terminal.dirty = false;
             }
         }
-        if let Some(image) = &terminal.image {
-            for (_, _, mut node) in &mut views {
-                if node.image != *image {
-                    node.image = image.clone();
-                }
+        let image = terminal.image.clone().unwrap_or_default();
+        for (_, _, mut node) in &mut views {
+            if node.image != image {
+                node.image = image.clone();
             }
         }
         for mut label in &mut labels {
@@ -589,7 +616,7 @@ mod tests {
     fn terminal_chrome_keeps_routine_status_and_full_paths_out_of_the_screen() {
         let root = PathBuf::from("/Users/example/private/project");
         let mut terminal = Terminal {
-            root: Some(root.clone()),
+            checkout: Some(Checkout::Local(root.clone())),
             status: "Shell ready".into(),
             ..default()
         };
@@ -625,12 +652,12 @@ mod tests {
         }
         let now = Instant::now();
         let mut terminal = Terminal {
-            root: Some(root.clone()),
+            checkout: Some(Checkout::Local(root.clone())),
             session: Some(Mutex::new(session)),
             ..default()
         };
         terminal.recovery.started = Some(now - Duration::from_secs(3));
-        terminal.maintain(&root, now, true);
+        terminal.maintain(&Checkout::Local(root), now, true);
         assert!(
             terminal.pending.is_some(),
             "Exiting must launch a new shell"
@@ -677,7 +704,7 @@ mod tests {
         let root = std::env::temp_dir();
         let now = Instant::now();
         let mut terminal = Terminal {
-            root: Some(root.clone()),
+            checkout: Some(Checkout::Local(root.clone())),
             pad_open: true,
             recovery: Recovery {
                 failures: MAX_IMMEDIATE_EXITS,
@@ -685,10 +712,11 @@ mod tests {
             },
             ..default()
         };
-        terminal.maintain(&root, now, true);
+        let checkout = Checkout::Local(root);
+        terminal.maintain(&checkout, now, true);
         assert!(terminal.pending.is_none());
-        terminal.maintain(&root, now, false);
-        terminal.maintain(&root, now, true);
+        terminal.maintain(&checkout, now, false);
+        terminal.maintain(&checkout, now, true);
         assert!(terminal.pending.is_some());
         assert_eq!(terminal.recovery.failures, 0);
     }

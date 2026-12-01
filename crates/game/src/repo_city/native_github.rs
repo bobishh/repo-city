@@ -9,7 +9,9 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{PathBuf, Repository, github_choices::Choice, repository_picker, review_notes::Note};
+use super::{
+    PathBuf, Repository, repository_choices::Choice, repository_picker, review_notes::Note,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Target {
@@ -79,6 +81,20 @@ impl Target {
         self.pull.is_some()
     }
 
+    pub fn repository(&self) -> Self {
+        Self {
+            pull: None,
+            ..self.clone()
+        }
+    }
+
+    pub fn with_pull(&self, number: u64) -> Self {
+        Self {
+            pull: Some(number),
+            ..self.clone()
+        }
+    }
+
     fn pull_endpoint(&self) -> Option<String> {
         self.pull
             .map(|number| format!("repos/{}/pulls/{number}", self.slug()))
@@ -94,6 +110,27 @@ impl Target {
             .join(&self.owner)
             .join(&self.name)
             .join(snapshot))
+    }
+
+    pub fn from_cache(path: &Path) -> Option<Self> {
+        let root = repository_picker::settings_file()?.with_file_name("github");
+        let mut parts = path.strip_prefix(root).ok()?.iter();
+        let owner = parts.next()?.to_str()?;
+        let name = parts.next()?.to_str()?;
+        let cache = parts.next()?.to_str()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        let repository = Self::parse(&format!("{owner}/{name}")).ok()?;
+        if cache == "repository.git" {
+            return Some(repository);
+        }
+        let number = cache
+            .strip_prefix("pr-")?
+            .strip_suffix(".git")?
+            .parse()
+            .ok()?;
+        Some(repository.with_pull(number))
     }
 }
 
@@ -572,13 +609,35 @@ pub(super) fn pull_requests(target: Target, token: Option<String>) -> Job<Vec<Ch
                     "closed" => "Merged",
                     _ => return None,
                 };
-                let author = pull["user"]["login"].as_str().unwrap_or("unknown");
                 Some(Choice {
                     value: format!("https://github.com/{}/pull/{number}", target.slug()),
-                    label: format!("#{number} | {state} | {title} | @{author}"),
+                    label: format!("#{number} · {title} · {state}"),
                 })
             })
             .collect())
+    })
+}
+
+pub(super) fn checkout_origin(path: PathBuf) -> Job<Option<Target>> {
+    Job::spawn(move || {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(path)
+            .args(["remote", "get-url", "origin"])
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let url = String::from_utf8_lossy(&output.stdout);
+        let slug = url
+            .trim()
+            .strip_prefix("https://github.com/")
+            .or_else(|| url.trim().strip_prefix("git@github.com:"))
+            .or_else(|| url.trim().strip_prefix("ssh://git@github.com/"));
+        Ok(slug
+            .and_then(|slug| Target::parse(slug).ok())
+            .filter(|target| !target.is_pull()))
     })
 }
 
@@ -791,6 +850,54 @@ fn sha(value: &str) -> Result<&str, String> {
     } else {
         Err("GitHub returned an invalid snapshot identifier.".into())
     }
+}
+
+pub(super) fn shell_worktree(cache: &Path, revision: &str) -> Result<PathBuf, String> {
+    let revision = sha(revision)?;
+    let directory = cache.with_extension("worktrees").join(revision);
+    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let name = cache
+        .parent()
+        .and_then(Path::file_name)
+        .ok_or("Missing repository name.")?;
+    let checkout = directory.join(name);
+    let path = checkout.to_str().ok_or("Invalid checkout path.")?;
+    if !checkout.exists() {
+        git(
+            cache,
+            &[
+                "worktree", "add", "--quiet", "--detach", "--", path, revision,
+            ],
+            None,
+        )
+        .or_else(|error| {
+            if checkout.exists() {
+                Ok(String::new())
+            } else {
+                Err(error)
+            }
+        })?;
+    }
+    let location = git(
+        &checkout,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+            "--is-inside-work-tree",
+        ],
+        None,
+    )?;
+    let (common, _) = location
+        .rsplit_once('\n')
+        .filter(|(_, inside)| *inside == "true")
+        .ok_or("The terminal checkout is missing its working tree.")?;
+    if std::fs::canonicalize(common).map_err(|error| error.to_string())?
+        != std::fs::canonicalize(cache).map_err(|error| error.to_string())?
+    {
+        return Err("The terminal checkout belongs to another repository.".into());
+    }
+    Ok(checkout)
 }
 
 pub(super) struct Snapshot {
@@ -1048,6 +1155,74 @@ mod tests {
         assert_eq!(linux.get_args().next(), Some(std::ffi::OsStr::new(url)));
     }
     use crate::review_notes::{Anchor, Preset};
+
+    #[test]
+    fn terminal_uses_the_snapshot_files_and_keeps_edits_between_launches() {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let fixture = Fixture(std::env::temp_dir().join(format!(
+            "repo-city-terminal-worktree-{}",
+            std::process::id()
+        )));
+        let source = fixture.0.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        git(&source, &["init", "--quiet"], None).unwrap();
+        std::fs::write(source.join("node.go"), "package snapshot\n").unwrap();
+        git(&source, &["add", "node.go"], None).unwrap();
+        git(
+            &source,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "--quiet",
+                "-m",
+                "snapshot",
+            ],
+            None,
+        )
+        .unwrap();
+        let revision = git(&source, &["rev-parse", "HEAD"], None).unwrap();
+        git(
+            &fixture.0,
+            &["clone", "--quiet", "--bare", "source", "pr-456.git"],
+            None,
+        )
+        .unwrap();
+        let cache = fixture.0.join("pr-456.git");
+
+        let directory = shell_worktree(&cache, &revision).unwrap();
+        assert_eq!(
+            git(&directory, &["rev-parse", "HEAD"], None).unwrap(),
+            revision
+        );
+        assert_eq!(
+            git(&directory, &["status", "--porcelain"], None).unwrap(),
+            ""
+        );
+        assert_eq!(
+            std::fs::read_to_string(directory.join("node.go")).unwrap(),
+            "package snapshot\n"
+        );
+        std::fs::write(directory.join("node.go"), "package edited\n").unwrap();
+        assert_eq!(shell_worktree(&cache, &revision).unwrap(), directory);
+        assert_eq!(
+            std::fs::read_to_string(directory.join("node.go")).unwrap(),
+            "package edited\n"
+        );
+        assert!(git(&cache, &["status", "--porcelain"], None).is_err());
+    }
 
     #[test]
     fn merged_pull_comments_mark_current_lines_and_keep_outdated_discussions() {

@@ -26,6 +26,8 @@ mod city_stream;
 mod code_texture;
 mod comparison_scene;
 #[cfg(not(target_arch = "wasm32"))]
+mod demolition;
+#[cfg(not(target_arch = "wasm32"))]
 mod desktop_splash;
 mod district;
 mod file_facade;
@@ -35,8 +37,6 @@ mod file_picker;
 mod file_preview;
 #[cfg(not(target_arch = "wasm32"))]
 mod focus_context;
-#[cfg(not(target_arch = "wasm32"))]
-mod github_choices;
 mod guide;
 mod image_preview;
 mod listing;
@@ -49,6 +49,8 @@ mod native_panel;
 mod physics;
 mod progress;
 mod reading;
+#[cfg(not(target_arch = "wasm32"))]
+mod repository_choices;
 mod repository_picker;
 mod review_notes;
 mod review_party;
@@ -768,6 +770,13 @@ fn install_city(app: &mut App, args: &[String]) {
     if !app.world().resource::<WorldSet>().is_abyss() {
         app.add_systems(Startup, district::setup);
         app.add_systems(Update, district::reflect.after(listing::draw_overview));
+        #[cfg(not(target_arch = "wasm32"))]
+        app.init_resource::<demolition::Demolition>().add_systems(
+            Update,
+            demolition::update
+                .after(city_menu::update)
+                .before(review_notes::panels),
+        );
     }
     app.add_systems(
         Update,
