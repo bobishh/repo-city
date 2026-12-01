@@ -29,6 +29,7 @@ pub struct Line {
 fn language(path: &str) -> Option<Language> {
     Some(match path.rsplit('.').next()? {
         "rs" => tree_sitter_rust::LANGUAGE.into(),
+        extension if extension.eq_ignore_ascii_case("go") => tree_sitter_go::LANGUAGE.into(),
         "js" | "jsx" | "mjs" | "cjs" => tree_sitter_javascript::LANGUAGE.into(),
         "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
         "ts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
@@ -45,10 +46,20 @@ fn whole_kind(name: &str) -> Option<Kind> {
     match name {
         name if name.contains("comment") || name == "single_line" => Some(Kind::Comment),
         "predefined_type" => Some(Kind::Type),
-        "string" | "string_literal" | "raw_string_literal" | "template_string" | "char_literal"
-        | "heredoc_body" | "string_content" | "char_constant_expr" => Some(Kind::String),
+        "string"
+        | "string_literal"
+        | "raw_string_literal"
+        | "template_string"
+        | "char_literal"
+        | "interpreted_string_literal"
+        | "rune_literal"
+        | "heredoc_body"
+        | "string_content"
+        | "char_constant_expr" => Some(Kind::String),
         "number"
         | "number_constant_expr"
+        | "int_literal"
+        | "imaginary_literal"
         | "nat_number"
         | "real_number"
         | "binary_number"
@@ -188,6 +199,31 @@ pub fn highlight(path: &str, source: &str) -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn go_source_highlights_code_tokens() {
+        let lines = highlight(
+            "cmd/main.go",
+            "package main\nimport \"fmt\"\nfunc main() { fmt.Println(\"λ\", 'λ', 42) } // hello\n",
+        );
+        for (row, token, kind) in [
+            (0, "package", Kind::Keyword),
+            (1, "\"fmt\"", Kind::String),
+            (2, "func", Kind::Keyword),
+            (2, "main", Kind::Function),
+            (2, "\"λ\"", Kind::String),
+            (2, "'λ'", Kind::String),
+            (2, "42", Kind::Number),
+            (2, "// hello", Kind::Comment),
+        ] {
+            assert!(
+                lines[row].spans.iter().any(|span| {
+                    span.kind == kind && lines[row].text.get(span.bytes.clone()) == Some(token)
+                }),
+                "{token} should be {kind:?}"
+            );
+        }
+    }
+
     #[test]
     fn typescript_builtin_types_are_not_literals() {
         let lines = highlight(

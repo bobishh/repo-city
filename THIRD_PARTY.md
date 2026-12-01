@@ -28,6 +28,9 @@ see `licenses/linguist-MIT.txt`.
 Native TLA⁺ syntax colors use [tree-sitter-tlaplus 1.5.0](https://github.com/tlaplus-community/tree-sitter-tlaplus/tree/8a8413f1d08e7ee40b347206d26eac4324db9fd9)
 under the MIT license. See `licenses/tree-sitter-tlaplus-MIT.txt`.
 
+Native Go syntax colors use [tree-sitter-go 0.25.0](https://github.com/tree-sitter/tree-sitter-go/tree/1547678a9da59885853f5f5cc8a99cc203fa2e2c)
+under the MIT license. See `licenses/tree-sitter-go-MIT.txt`.
+
 Caveat is licensed under the SIL Open Font License 1.1. Copyright 2014 The
 Caveat Project Authors. The desktop font (`assets/fonts/Caveat-Latin.ttf`) is
 the TrueType form of the web font (`web/assets/caveat-latin-wght.woff2`). See
