@@ -6,7 +6,6 @@ pub(in super::super) struct Layout {
     pub zoom: f32,
     pub pan: Vec2,
     pub top: f32,
-    pub text_scale: f32,
     rectangles: Vec<Rect>,
 }
 
@@ -17,13 +16,11 @@ impl Layout {
         reading: &focus::Reading,
     ) -> Self {
         let top = toolbar_height(size.x);
-        let pose = reading.pose(focus::Pose::stored(model));
         Self {
             viewport: Vec2::new(size.x, (size.y - top).max(1.)),
-            zoom: pose.zoom,
-            pan: Self::clamp(pose.pan),
+            zoom: model.zoom,
+            pan: Self::clamp(reading.pan(model.pan.into())),
             top,
-            text_scale: reading.text_scale.unwrap_or(model.zoom).clamp(0.85, 1.5),
             rectangles: model
                 .tiles
                 .iter()
@@ -32,30 +29,10 @@ impl Layout {
         }
     }
 
-    pub fn pose(&self) -> focus::Pose {
-        focus::Pose {
-            pan: self.pan,
-            zoom: self.zoom,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn fit(&self, rectangles: &[Rect]) -> focus::Pose {
-        let Some(first) = rectangles.first() else {
-            return self.pose();
-        };
-        let (min, max) = rectangles
-            .iter()
-            .fold((first.origin, first.end()), |(min, max), rect| {
-                (min.min(rect.origin), max.max(rect.end()))
-            });
-        let zoom = ((self.viewport - Vec2::splat(24.)).max(Vec2::ONE) / (max - min).max(Vec2::ONE))
-            .min_element()
-            .clamp(0.025, 1.);
-        focus::Pose {
-            zoom,
-            pan: (min + max) / 2. * zoom - self.viewport / 2.,
-        }
+    pub fn pan_to(&self, rect: Rect) -> Vec2 {
+        let size = rect.size * self.zoom;
+        let inset = ((self.viewport - size) / 2.).max(Vec2::splat(GAP));
+        Self::clamp(rect.origin * self.zoom - inset)
     }
 
     pub fn clamp(pan: Vec2) -> Vec2 {
@@ -76,8 +53,7 @@ impl Layout {
     }
 
     pub(super) fn rows(&self, extent: Vec2) -> usize {
-        let visible = ((extent.y - TILE_HEADER - self.footer(extent) - 2.)
-            / (17. * self.text_scale))
+        let visible = ((extent.y - TILE_HEADER - self.footer(extent) - 2.) / self.row_height())
             .ceil()
             .max(1.) as usize;
         visible.div_ceil(12) * 12
@@ -164,8 +140,18 @@ impl Layout {
     }
 
     pub fn row_at(&self, point: Vec2, tiles: &[model::Tile], index: usize) -> usize {
-        ((self.local(point, tiles, index).0.y - TILE_HEADER - 1.) / (17. * self.text_scale)).max(0.)
+        ((self.local(point, tiles, index).0.y - TILE_HEADER - 1.) / self.row_height()).max(0.)
             as usize
+    }
+
+    pub fn code_width(&self, extent: Vec2) -> usize {
+        let width = extent.x.min(self.viewport.x - 2. * GAP);
+        // Bucket layout during interactive resizing. Leave room for the border and glyph overhang.
+        (((width - 4.) / self.zoom - 2. * CODE_INSET).max(1.) as usize / 4) * 4
+    }
+
+    pub fn row_height(&self) -> f32 {
+        17. * self.zoom
     }
 
     pub fn divider_at(&self, point: Vec2, tiles: &[model::Tile]) -> Option<(usize, model::Axis)> {
@@ -206,7 +192,7 @@ pub(in super::super) fn overview_field(
     metadata: &[bool],
     viewport: Vec2,
     zoom: f32,
-) -> Option<focus::Pose> {
+) -> Option<Vec2> {
     let first = rectangles.first()?;
     let (min, max) = rectangles
         .iter()
@@ -255,193 +241,7 @@ pub(in super::super) fn overview_field(
         }
         first = end;
     }
-    Some(focus::Pose {
-        zoom,
-        pan: (min + max) / 2. * zoom - viewport / 2.,
-    })
-}
-
-/// Compute resting footprints around the reader. Unaffected tiles keep their
-/// coordinates. Every displaced tile keeps its identity and can animate there.
-pub(in super::super) fn focus_field(
-    rectangles: &mut [Rect],
-    focus: usize,
-    size: Vec2,
-    related: &[usize],
-    viewport: Option<(Vec2, f32)>,
-) {
-    let original = rectangles[focus];
-    let center = original.origin + original.size / 2.;
-    let reading = Rect {
-        origin: center - size / 2.,
-        size,
-    };
-    if reading == original && related.is_empty() && viewport.is_none() {
-        return;
-    }
-
-    let intersects = |a: Rect, b: Rect| {
-        let gap = Vec2::splat(GAP - 0.001);
-        a.origin.cmplt(b.end() + gap).all() && b.origin.cmplt(a.end() + gap).all()
-    };
-    let mut settled = vec![(focus, reading)];
-    if let Some((viewport, zoom)) = viewport {
-        settled.extend(companions(
-            rectangles, focus, reading, related, viewport, zoom,
-        ));
-    }
-    let mut moving = Vec::new();
-    for (index, &rect) in rectangles.iter().enumerate() {
-        if !settled.iter().any(|&(peer, _)| peer == index)
-            && settled
-                .iter()
-                .any(|&(_, obstacle)| intersects(rect, obstacle))
-        {
-            moving.push(index);
-        }
-    }
-    moving.sort_by(|&a, &b| {
-        let priority = |index: usize| {
-            related
-                .iter()
-                .position(|&item| index == item)
-                .unwrap_or(related.len())
-        };
-        priority(a).cmp(&priority(b)).then_with(|| {
-            rectangles[a]
-                .origin
-                .distance_squared(center)
-                .total_cmp(&rectangles[b].origin.distance_squared(center))
-        })
-    });
-    let mut occupied = rectangles
-        .iter()
-        .copied()
-        .enumerate()
-        .filter_map(|(i, rect)| {
-            (!settled.iter().any(|&(peer, _)| peer == i) && !moving.contains(&i)).then_some(rect)
-        })
-        .collect::<Vec<_>>();
-    for (index, rect) in settled {
-        rectangles[index] = rect;
-        occupied.push(rect);
-    }
-
-    for index in moving {
-        let old = rectangles[index];
-        let anchored = if related.contains(&index) {
-            center - old.size / 2.
-        } else {
-            old.origin
-        };
-        let nearest = [0, 1, 2, 3]
-            .into_iter()
-            .map(|direction| {
-                let along = direction / 2;
-                let increasing = direction % 2 == 0;
-                let advance = |origin: Vec2, obstacle: Rect| {
-                    if increasing {
-                        origin[along].max(obstacle.end()[along] + GAP)
-                    } else {
-                        origin[along].min(obstacle.origin[along] - old.size[along] - GAP)
-                    }
-                };
-                let mut candidate = Rect {
-                    origin: anchored,
-                    size: old.size,
-                };
-                candidate.origin[along] = advance(candidate.origin, reading);
-                while let Some(&obstacle) = occupied
-                    .iter()
-                    .find(|&&obstacle| intersects(candidate, obstacle))
-                {
-                    candidate.origin[along] = advance(candidate.origin, obstacle);
-                }
-                candidate
-            })
-            .min_by(|left, right| {
-                left.origin
-                    .distance_squared(old.origin)
-                    .total_cmp(&right.origin.distance_squared(old.origin))
-            })
-            .unwrap();
-        rectangles[index] = nearest;
-        occupied.push(nearest);
-    }
-}
-
-fn companions(
-    rectangles: &[Rect],
-    focus: usize,
-    reading: Rect,
-    related: &[usize],
-    viewport: Vec2,
-    zoom: f32,
-) -> Vec<(usize, Rect)> {
-    let center = reading.origin + reading.size / 2.;
-    let mut peers: Vec<_> = (0..rectangles.len())
-        .filter(|&index| index != focus)
-        .collect();
-    peers.sort_by(|&a, &b| {
-        let priority = |index: usize| {
-            related
-                .iter()
-                .position(|&peer| index == peer)
-                .unwrap_or(related.len())
-        };
-        let distance = |index: usize| {
-            let rect = rectangles[index];
-            (rect.origin + rect.size / 2.).distance_squared(center)
-        };
-        priority(a)
-            .cmp(&priority(b))
-            .then_with(|| distance(a).total_cmp(&distance(b)))
-    });
-    peers.truncate(4);
-    let gap = GAP.max(12. / zoom);
-    let remaining = (viewport - reading.size) / 2. - Vec2::splat(gap * 2.);
-    let horizontal = remaining.x * zoom >= 155.;
-    let axis = if horizontal { 0 } else { 1 };
-    let cross = 1 - axis;
-    let minimum = if horizontal { 155. } else { 92. };
-    if remaining[axis] * zoom < minimum || peers.is_empty() {
-        return Vec::new();
-    }
-
-    let doubled = peers.len() > 2;
-    let separation = if doubled { viewport[cross] * 0.23 } else { 0. };
-    let cross_limit = viewport[cross] * if doubled { 0.42 } else { 0.65 };
-    let mut slots = vec![(-1., -separation), (1., -separation)];
-    if doubled {
-        slots.extend([(-1., separation), (1., separation)]);
-    }
-    peers
-        .into_iter()
-        .map(|index| {
-            let old = rectangles[index];
-            let mut extent = old.size;
-            extent[axis] = extent[axis].min(remaining[axis]);
-            extent[cross] = extent[cross].min(cross_limit);
-            let candidate = |(side, offset): (f32, f32)| {
-                let mut position = center;
-                position[axis] += side * ((reading.size[axis] + extent[axis]) / 2. + gap);
-                position[cross] += offset;
-                Rect {
-                    origin: position - extent / 2.,
-                    size: extent,
-                }
-            };
-            let slot = (0..slots.len())
-                .min_by(|&a, &b| {
-                    candidate(slots[a])
-                        .origin
-                        .distance_squared(old.origin)
-                        .total_cmp(&candidate(slots[b]).origin.distance_squared(old.origin))
-                })
-                .unwrap();
-            (index, candidate(slots.swap_remove(slot)))
-        })
-        .collect()
+    Some((min + max) / 2. * zoom - viewport / 2.)
 }
 
 #[cfg(test)]
@@ -461,42 +261,10 @@ mod tests {
             (Vec2::splat(f32::INFINITY), Vec2::NEG_INFINITY),
             |(min, max), rect| {
                 assert!(rect.size.cmpge(Vec2::new(250., 148.)).all());
-                (
-                    min.min(rect.origin - camera.pan),
-                    max.max(rect.end() - camera.pan),
-                )
+                (min.min(rect.origin - camera), max.max(rect.end() - camera))
             },
         );
         assert!(min.cmpge(Vec2::ZERO).all() && max.cmple(viewport).all());
         assert!((max - min).x > viewport.x * 0.9);
-    }
-
-    #[test]
-    fn neighboring_files_move_outward_and_keep_their_readable_sizes() {
-        let base = [
-            Rect {
-                origin: Vec2::new(0., 0.),
-                size: Vec2::new(400., 250.),
-            },
-            Rect {
-                origin: Vec2::new(412., 0.),
-                size: Vec2::new(400., 250.),
-            },
-            Rect {
-                origin: Vec2::new(850., 0.),
-                size: Vec2::new(400., 250.),
-            },
-        ];
-        let mut field = base;
-        focus_field(&mut field, 0, Vec2::new(650., 350.), &[], None);
-        assert_eq!(field[2], base[2]);
-        assert_ne!(field[1].origin, base[1].origin);
-        assert_eq!(field[1].size, base[1].size);
-        for peer in [field[0], field[2]] {
-            assert!(
-                (field[1].end() + Vec2::splat(GAP)).cmple(peer.origin).any()
-                    || (peer.end() + Vec2::splat(GAP)).cmple(field[1].origin).any()
-            );
-        }
     }
 }

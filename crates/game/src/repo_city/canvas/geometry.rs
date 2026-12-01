@@ -1,8 +1,12 @@
 //! Browser coordinates for the canvas controls currently available to the pointer.
 use super::*;
+use bevy::{text::TextLayoutInfo, ui::CalculatedClip};
 
 #[derive(Component)]
 pub(super) struct DialogControls;
+
+#[derive(Component)]
+pub(super) struct CodeFragment;
 
 pub(super) fn inspection_enabled() -> bool {
     web_sys::window()
@@ -21,7 +25,17 @@ pub(super) fn publish(
     parents: Query<&ChildOf>,
     dialogs: Query<(), With<DialogControls>>,
     texts: Query<&Text>,
-    mut previous: Local<Option<String>>,
+    code: Query<
+        (
+            &Text,
+            &TextLayoutInfo,
+            &UiGlobalTransform,
+            &ComputedNode,
+            &CalculatedClip,
+        ),
+        With<CodeFragment>,
+    >,
+    mut previous: Local<Option<(String, String)>>,
 ) {
     let controls = if canvas.target && canvas.elapsed >= FULL && inspection_enabled() {
         windows.single().ok().map(|window| {
@@ -54,7 +68,24 @@ pub(super) fn publish(
                     Some(serde_json::json!({"label": label.0, "x": position.x, "y": position.y}))
                 })
                 .collect();
-            serde_json::to_string(&controls).expect("canvas geometry")
+            let code = code
+                .iter()
+                .filter_map(|(text, layout, transform, node, clip)| {
+                    if has_dialog || layout.glyphs.is_empty() {
+                        return None;
+                    }
+                    let transform: bevy::math::Affine2 = transform.into();
+                    let left = transform.translation - Vec2::X * node.size().x / 2.;
+                    let right = left + Vec2::X * layout.size.x;
+                    (clip.contains_point(left) && clip.contains_point(right))
+                        .then_some(text.0.as_str())
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (
+                serde_json::to_string(&controls).expect("canvas geometry"),
+                code,
+            )
         })
     } else {
         None
@@ -66,10 +97,12 @@ pub(super) fn publish(
         .and_then(|window| window.document())
         .and_then(|document| document.get_element_by_id("repo-city"))
     {
-        if let Some(value) = &controls {
+        if let Some((value, code)) = &controls {
             let _ = scene.set_attribute("data-diff-canvas-controls", value);
+            let _ = scene.set_attribute("data-diff-canvas-code", code);
         } else {
             let _ = scene.remove_attribute("data-diff-canvas-controls");
+            let _ = scene.remove_attribute("data-diff-canvas-code");
         }
     }
     *previous = controls;

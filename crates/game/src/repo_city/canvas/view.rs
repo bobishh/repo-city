@@ -9,6 +9,7 @@ use super::{content::Rows, *};
 
 pub(super) const TILE_HEADER: f32 = 38.;
 pub(super) const TILE_FOOTER: f32 = 29.;
+const CODE_INSET: f32 = 6.;
 
 fn toolbar_height(width: f32) -> f32 {
     if width >= 1060. { 44. } else { 82. }
@@ -24,7 +25,7 @@ const ACCENT: Color = Color::srgb_u8(117, 225, 205);
 const ACTIVE: Color = Color::srgb_u8(23, 79, 87);
 
 mod layout;
-pub(super) use layout::{Layout, focus_field, overview_field};
+pub(super) use layout::{Layout, overview_field};
 
 #[derive(Default)]
 pub(super) struct RenderedTiles {
@@ -65,6 +66,7 @@ struct Pane {
 #[derive(PartialEq)]
 struct PaneKey {
     rows: usize,
+    code_width: usize,
     footer: bool,
     zoom: f32,
     content: u64,
@@ -328,15 +330,17 @@ pub(super) fn render(
             .is_some_and(|tile| content.matches(tile.file(&repo.0)))
     {
         let row = content.row_at_anchor(anchor.line, anchor.before);
-        let path = canvas.pending_reveal.take().unwrap().path;
-        canvas.contents.get_mut(&path).unwrap().expose(row);
+        let anchor = canvas.pending_reveal.take().unwrap();
+        let content = canvas.contents.get_mut(&anchor.path).unwrap();
+        content.expose(row);
+        let viewport = wrap::anchor(content, row, anchor.line.map(|_| anchor.before));
         if let Some(tile) = canvas
             .model_mut()
             .tiles
             .iter_mut()
-            .find(|tile| tile.path == path)
+            .find(|tile| tile.path == anchor.path)
         {
-            tile.viewport.row = row;
+            tile.viewport = viewport;
             tile.positioned = true;
             canvas.edit();
             canvas.dirty = false;
@@ -494,9 +498,14 @@ fn sync_panes(
             let (point, extent) = layout.rect(&canvas.model().tiles, *index);
             let change = file.map(|file| &file.change);
             let drawn = PaneKey {
-                rows: layout.rows(extent),
+                rows: if layout.compact(extent) {
+                    0
+                } else {
+                    layout.rows(extent)
+                },
+                code_width: layout.code_width(extent),
                 footer: layout.footer(extent) > 0.,
-                zoom: layout.text_scale,
+                zoom: layout.zoom,
                 content: content.map_or(0, |content| content.revision),
                 viewport: tile.viewport,
                 positioned: tile.positioned,
@@ -545,9 +554,7 @@ fn sync_links(
     let tiles = &canvas.model().tiles;
     let index_of = |path: &str| tiles.iter().position(|tile| tile.path == path);
     let links = canvas
-        .reading
-        .expanded
-        .as_deref()
+        .reading_path()
         .and_then(index_of)
         .into_iter()
         .flat_map(|from| {
@@ -634,16 +641,10 @@ fn publish_view(canvas: &Canvas, layout: &Layout) {
                 "zoom": layout.zoom,
                 "overview": canvas.overview,
                 "moving": canvas.reading.moving(),
-                "textZoom": layout.text_scale,
+                "textZoom": layout.zoom,
                 "focus": canvas.focus,
                 "metadataOnly": paths.iter().filter(|path| canvas.metadata_only(path)).collect::<Vec<_>>(),
                 "viewport": layout.viewport.to_array(),
-                "expanded": paths.iter().find_map(|path| {
-                    (canvas.reading.expanded.as_deref() == Some(*path) && !canvas.metadata_only(path)).then(|| serde_json::json!({
-                        "path": path,
-                        "textZoom": layout.text_scale,
-                    }))
-                }),
                 "tiles": (0..paths.len()).map(|index| {
                     let (point, extent) = layout.rect(&canvas.model().tiles, index);
                     [point.x, point.y + layout.top, extent.x, extent.y]
@@ -820,7 +821,7 @@ fn panel(
     change: Option<&Change>,
 ) -> Entity {
     let (point, extent) = layout.rect(&canvas.model().tiles, index);
-    let zoom = layout.text_scale;
+    let zoom = layout.zoom;
     let selected = canvas.focus.as_deref() == Some(tile.path.as_str());
     let (folder, name) = tile.path.rsplit_once('/').unwrap_or(("", &tile.path));
     let empty = Content::default();
@@ -865,7 +866,7 @@ fn panel(
                     BackgroundColor(if selected { ACTIVE } else { CHROME }),
                 ))
                 .with_children(|parent| {
-                    parent.spawn(label(name, (14. * zoom).clamp(9., 18.), INK));
+                    parent.spawn(label(name, 14., INK));
                     let detail = if folder.is_empty() {
                         mode
                     } else {
@@ -882,11 +883,13 @@ fn panel(
                     ..container(FlexDirection::Column, 0.)
                 })
                 .with_children(|parent| {
-                    if content.metadata_only() {
+                    if content.metadata_only() || layout.compact(extent) {
                         return;
                     }
-                    let lines = content.visible_rows(top, layout.rows(extent));
-                    if lines.is_empty() {
+                    let mut lines = wrap::code_rows(content, top, layout.code_width(extent))
+                        .take(layout.rows(extent))
+                        .peekable();
+                    if lines.peek().is_none() {
                         let status = match &content.rows {
                             Rows::Diff(_) => "No text changes",
                             Rows::Source(_) => "Empty source",
@@ -898,10 +901,10 @@ fn panel(
                         };
                         parent.spawn(label(status, 13., MUTED));
                     }
-                    for display in lines {
-                        let line = match display {
-                            content::Visible::Code(line) => line,
-                            content::Visible::Gap(range) => {
+                    for (_, display) in lines {
+                        let (line, bytes) = match display {
+                            wrap::Row::Code(line, bytes) => (line, bytes),
+                            wrap::Row::Gap(range) => {
                                 context_button(parent, &tile.path, range, zoom);
                                 continue;
                             }
@@ -912,7 +915,7 @@ fn panel(
                                 && anchor.before == line.before
                                 && (anchor.start..=anchor.end).contains(&(line.line + 1))
                         });
-                        row(parent, line, tile.viewport.column, zoom, selected);
+                        row(parent, line, bytes, zoom, selected);
                     }
                 });
             if layout.footer(extent) > 0. {
@@ -962,7 +965,7 @@ fn context_button(
 fn row(
     parent: &mut ChildSpawnerCommands,
     line: content::Line<'_>,
-    column: usize,
+    bytes: std::ops::Range<usize>,
     zoom: f32,
     selected: bool,
 ) {
@@ -977,31 +980,32 @@ fn row(
         background
     };
     let number = line.line + 1;
-    let source = line.text;
-    let slice = source
-        .chars()
-        .skip(column)
-        .take(360)
-        .collect::<String>()
-        .replace('\t', "    ");
+    let first = bytes.start == 0;
+    let text = line.text[bytes].replace('\t', "    ");
+    let text = if first {
+        format!("{number:>5} {}  {text}", line.mark)
+    } else {
+        format!("{:width$}{text}", "", width = wrap::prefix_columns(number))
+    };
     parent
         .spawn((
             Node {
                 width: percent(100.),
                 height: px(17. * zoom),
                 min_height: px(17. * zoom),
-                padding: UiRect::horizontal(px(6.)),
+                padding: UiRect::horizontal(px(CODE_INSET * zoom)),
                 overflow: Overflow::clip(),
                 ..default()
             },
             Pickable::IGNORE,
             BackgroundColor(background),
         ))
-        .with_child(label(
-            format!("{number:>5} {}  {slice}", line.mark),
-            13. * zoom,
-            ink,
-        ));
+        .with_children(|row| {
+            let glyphs = label(text, wrap::FONT_SIZE * zoom, ink);
+            #[cfg(target_arch = "wasm32")]
+            let glyphs = (glyphs, geometry::CodeFragment);
+            row.spawn(glyphs);
+        });
 }
 
 fn document_panel(

@@ -343,12 +343,12 @@ Drag a file header or empty space to pan. **WASD** and the arrow keys also pan.
 Drag the divider between files to trade space between adjacent panes. Drag an
 outer right or bottom edge to resize a single pane. The saved layout stays in
 place when the window resizes.
-**Cmd/Ctrl +/−** zooms around the view. **Show all** arranges readable file previews
-across the window. **Reading view** restores the saved board. Click a file
-header to glide toward it. Double-click to expand its reading area at the current
-text size. Adjacent panes move aside, and **Esc** restores the previous tile sizes.
-Binary assets use compact metadata cards. On desktop, resolved imports draw files
-already on the canvas toward the expanded pane.
+Use **+ / −** to scale the canvas and its code together. **Show all** arranges file
+previews across the window. **Reading view** restores the saved board. Click a file
+header to glide toward it at the current scale. Long lines wrap within the pane,
+and vertical scrolling continues through each wrapped row. Binary assets use
+compact metadata cards. On desktop, import links connect the focused file to its
+dependencies on the canvas.
 
 In a live desktop worktree, the watcher updates diffs and adds new changed files
 while the canvas is open and preserves the positions of the files already there.
