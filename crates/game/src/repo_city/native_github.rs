@@ -9,7 +9,9 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{PathBuf, Repository, github_choices::Choice, repository_picker, review_notes::Note};
+use super::{
+    PathBuf, Repository, repository_choices::Choice, repository_picker, review_notes::Note,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Target {
@@ -77,6 +79,20 @@ impl Target {
 
     pub fn is_pull(&self) -> bool {
         self.pull.is_some()
+    }
+
+    pub fn repository(&self) -> Self {
+        Self {
+            pull: None,
+            ..self.clone()
+        }
+    }
+
+    pub fn with_pull(&self, number: u64) -> Self {
+        Self {
+            pull: Some(number),
+            ..self.clone()
+        }
     }
 
     fn pull_endpoint(&self) -> Option<String> {
@@ -572,13 +588,35 @@ pub(super) fn pull_requests(target: Target, token: Option<String>) -> Job<Vec<Ch
                     "closed" => "Merged",
                     _ => return None,
                 };
-                let author = pull["user"]["login"].as_str().unwrap_or("unknown");
                 Some(Choice {
                     value: format!("https://github.com/{}/pull/{number}", target.slug()),
-                    label: format!("#{number} | {state} | {title} | @{author}"),
+                    label: format!("#{number} · {title} · {state}"),
                 })
             })
             .collect())
+    })
+}
+
+pub(super) fn checkout_origin(path: PathBuf) -> Job<Option<Target>> {
+    Job::spawn(move || {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(path)
+            .args(["remote", "get-url", "origin"])
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let url = String::from_utf8_lossy(&output.stdout);
+        let slug = url
+            .trim()
+            .strip_prefix("https://github.com/")
+            .or_else(|| url.trim().strip_prefix("git@github.com:"))
+            .or_else(|| url.trim().strip_prefix("ssh://git@github.com/"));
+        Ok(slug
+            .and_then(|slug| Target::parse(slug).ok())
+            .filter(|target| !target.is_pull()))
     })
 }
 

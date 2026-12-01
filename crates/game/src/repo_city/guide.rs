@@ -179,7 +179,7 @@ const NAVIGATION: &[(&str, &str)] = &[
     ("Shift", "Fly faster"),
     ("E", "Fly to aimed wall"),
     ("M", "Cycle district, project, and return"),
-    ("Cmd+O", "Open local repository"),
+    ("Cmd+O", "Choose repository or revision"),
     ("Alt+0", "Open repository menu"),
     ("Shift+F10", "Open actions menu"),
     ("Cmd+P", "Find a file"),

@@ -15,7 +15,7 @@ use bevy::ui_widgets::{Activate, observe};
 
 use super::*;
 #[cfg(not(target_arch = "wasm32"))]
-use github_choices::Editor;
+use repository_choices::Source;
 
 #[derive(Resource)]
 pub(super) struct RepositoryPicker {
@@ -33,10 +33,6 @@ pub(super) struct RepositoryPicker {
     folder: Option<FolderSelection>,
     #[cfg(not(target_arch = "wasm32"))]
     local: Option<native_github::Job<Repository>>,
-    #[cfg(not(target_arch = "wasm32"))]
-    revisions: Vec<(String, String)>,
-    #[cfg(not(target_arch = "wasm32"))]
-    revision_job: Option<native_github::Job<Vec<(String, String)>>>,
     #[cfg(not(target_arch = "wasm32"))]
     session: Option<native_github::Session>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -60,7 +56,7 @@ pub(super) struct RepositoryPicker {
     #[cfg(not(target_arch = "wasm32"))]
     code_copied: bool,
     #[cfg(not(target_arch = "wasm32"))]
-    choices: github_choices::Picker,
+    choices: repository_choices::Picker,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -73,12 +69,11 @@ pub(super) enum AuthPrompt {
 
 #[derive(Clone, Copy)]
 enum PickerAction {
+    #[cfg(target_os = "macos")]
     Folder,
     Revision,
     #[cfg(not(target_arch = "wasm32"))]
     Menu,
-    #[cfg(not(target_arch = "wasm32"))]
-    GitHub,
 }
 
 #[derive(Component)]
@@ -102,10 +97,6 @@ impl RepositoryPicker {
             #[cfg(not(target_arch = "wasm32"))]
             local: None,
             #[cfg(not(target_arch = "wasm32"))]
-            revisions: Vec::new(),
-            #[cfg(not(target_arch = "wasm32"))]
-            revision_job: None,
-            #[cfg(not(target_arch = "wasm32"))]
             session: None,
             #[cfg(not(target_arch = "wasm32"))]
             restoring: None,
@@ -128,7 +119,7 @@ impl RepositoryPicker {
             #[cfg(not(target_arch = "wasm32"))]
             code_copied: false,
             #[cfg(not(target_arch = "wasm32"))]
-            choices: github_choices::Picker::default(),
+            choices: repository_choices::Picker::default(),
         }
     }
 
@@ -139,7 +130,7 @@ impl RepositoryPicker {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn smoke_open(&mut self) {
-        self.requested = Some(PickerAction::GitHub);
+        self.requested = Some(PickerAction::Revision);
         self.choices.sample_library();
         self.sign_in_code = Some("ABCD-1234".into());
     }
@@ -484,22 +475,12 @@ enum RepositoryView {
     Menu {
         panel: Entity,
     },
-    Folder {
+    Selector {
         panel: Entity,
         input: Entity,
-        status: Entity,
-    },
-    GitHub {
-        panel: Entity,
-        input: Option<Entity>,
-        results: Option<Entity>,
+        results: Entity,
         status: Entity,
         auth: Entity,
-    },
-    Revisions {
-        panel: Entity,
-        input: Entity,
-        choices: Entity,
     },
 }
 
@@ -507,17 +488,13 @@ enum RepositoryView {
 impl RepositoryView {
     fn panel(&self) -> Entity {
         match self {
-            Self::GitHub { panel, .. }
-            | Self::Revisions { panel, .. }
-            | Self::Folder { panel, .. }
-            | Self::Menu { panel } => *panel,
+            Self::Selector { panel, .. } | Self::Menu { panel } => *panel,
         }
     }
     fn input(&self) -> Option<Entity> {
         match self {
-            Self::GitHub { input, .. } => *input,
             Self::Menu { .. } => None,
-            Self::Revisions { input, .. } | Self::Folder { input, .. } => Some(*input),
+            Self::Selector { input, .. } => Some(*input),
         }
     }
 }
@@ -532,11 +509,8 @@ enum PanelAction {
     CopyCode,
     SelectRepository,
     ChangeRepository,
-    EditGithub(Editor),
-    UseRevision,
-    GitHubMatch(usize),
-    Live,
-    Revision(usize),
+    Compare,
+    Match(usize),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -551,82 +525,10 @@ impl native_panel::Actions<PanelAction> for RepositoryPicker {
 pub(super) struct RevisionList;
 
 #[cfg(not(target_arch = "wasm32"))]
-fn draw_folder(commands: &mut Commands, current: &Path) -> RepositoryView {
-    use native_panel::{INK, button, input, panel};
-    let panel = panel(commands, "Open local repository", 495.);
-    let mut field = None;
-    commands.entity(panel).with_children(|parent| {
-        let input = input(
-            parent,
-            "Local Git repository path",
-            &current.to_string_lossy(),
-            0,
-            false,
-        );
-        let status = parent
-            .spawn((
-                Text::new("Enter the checkout directory. Git must be on PATH."),
-                native_panel::panel_font(),
-                TextColor(INK),
-                Node {
-                    min_height: px(44.),
-                    ..default()
-                },
-                Pickable::IGNORE,
-            ))
-            .id();
-        field = Some((input, status));
-        parent.spawn(github_row()).with_children(|row| {
-            button::<_, RepositoryPicker>(row, "Open", INK, PanelAction::Open);
-        });
-    });
-    let (input, status) = field.expect("folder input");
-    RepositoryView::Folder {
-        panel,
-        input,
-        status,
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn draw_revisions(commands: &mut Commands) -> RepositoryView {
-    use native_panel::{INK, button, input, panel};
-    let panel = panel(commands, "Revisions", 495.);
-    let mut fields = None;
-    commands.entity(panel).with_children(|parent| {
-        let input = input(parent, "Branch, tag, or commit", "HEAD", 0, false);
-        let choices = parent
-            .spawn((
-                RevisionList,
-                RelativeCursorPosition::default(),
-                Node {
-                    height: px(225.),
-                    overflow: Overflow::scroll_y(),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: px(3.),
-                    ..default()
-                },
-            ))
-            .id();
-        fields = Some((input, choices));
-        parent.spawn(github_row()).with_children(|row| {
-            button::<_, RepositoryPicker>(row, "Open", INK, PanelAction::Open);
-            button::<_, RepositoryPicker>(row, "Live worktree", INK, PanelAction::Live);
-            button::<_, RepositoryPicker>(row, "Close", INK, PanelAction::Close);
-        });
-    });
-    let (input, choices) = fields.expect("revision fields");
-    RepositoryView::Revisions {
-        panel,
-        input,
-        choices,
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn github_row() -> Node {
+fn selector_row() -> Node {
     Node {
-        column_gap: px(6.),
+        align_items: AlignItems::Center,
+        column_gap: px(8.),
         row_gap: px(6.),
         flex_wrap: FlexWrap::Wrap,
         ..default()
@@ -634,127 +536,127 @@ fn github_row() -> Node {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn revision_label<'a>(value: &'a str, fallback: &'a str) -> &'a str {
-    if value.is_empty() {
-        fallback
-    } else if value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        &value[..7]
-    } else {
-        value
-            .trim_start_matches("refs/heads/")
-            .trim_start_matches("refs/tags/")
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn draw_github(commands: &mut Commands, choices: &github_choices::Picker) -> RepositoryView {
+fn draw_selector(commands: &mut Commands, choices: &repository_choices::Picker) -> RepositoryView {
     use native_panel::{INK, button, input, panel, text};
-    let panel = panel(commands, "Open from GitHub", 555.);
+    let panel = panel(commands, "Repository", 650.);
     let mut fields = None;
     commands.entity(panel).with_children(|parent| {
-        if let Some(target) = &choices.target {
-            parent.spawn(github_row()).with_children(|row| {
-                text(row, &target.label(), INK);
-                button::<_, RepositoryPicker>(row, "Change", INK, PanelAction::ChangeRepository);
-            });
-        }
-        let field = match choices.editor {
-            Some(Editor::PullRequests) => Some(input(
-                parent,
-                "Find a pull request by number or title",
-                "",
-                0,
-                false,
-            )),
-            Some(Editor::Revision | Editor::Base) => {
-                Some(input(parent, "Find a branch, tag, or commit", "", 0, false))
-            }
-            None if choices.target.is_none() => Some(input(
-                parent,
-                "Find a repository or paste a PR URL",
-                "",
-                0,
-                false,
-            )),
-            None => None,
-        };
-        let results = field.map(|_| {
-            parent
-                .spawn((
-                    RevisionList,
-                    RelativeCursorPosition::default(),
-                    Node {
-                        height: px(160.),
-                        overflow: Overflow::scroll_y(),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: px(4.),
-                        ..default()
-                    },
-                ))
-                .id()
-        });
-        parent.spawn(github_row()).with_children(|row| {
-            if let Some(target) = &choices.target {
-                if !target.is_pull() {
-                    button::<_, RepositoryPicker>(
-                        row,
-                        revision_label(&choices.revision, "Default branch"),
-                        INK,
-                        PanelAction::EditGithub(Editor::Revision),
-                    );
-                    button::<_, RepositoryPicker>(
-                        row,
-                        revision_label(&choices.base, "Compare…"),
-                        INK,
-                        PanelAction::EditGithub(Editor::Base),
-                    );
-                    button::<_, RepositoryPicker>(
-                        row,
-                        "Pull requests",
-                        INK,
-                        PanelAction::EditGithub(Editor::PullRequests),
-                    );
-                    if matches!(choices.editor, Some(Editor::Revision | Editor::Base)) {
-                        button::<_, RepositoryPicker>(
-                            row,
-                            "Use revision",
-                            INK,
-                            PanelAction::UseRevision,
-                        );
-                    }
-                }
-                button::<_, RepositoryPicker>(row, "Open city", INK, PanelAction::Open);
+        parent.spawn(selector_row()).with_children(|row| {
+            if let Some(source) = &choices.source {
+                text(row, &source.label(), Color::srgb_u8(229, 246, 246));
+                button::<_, RepositoryPicker>(row, "Change…", INK, PanelAction::ChangeRepository);
             } else {
+                #[cfg(target_os = "macos")]
                 button::<_, RepositoryPicker>(
                     row,
-                    "Select repository",
+                    "Local folder…",
                     INK,
-                    PanelAction::SelectRepository,
+                    PanelAction::Choose(PickerAction::Folder),
                 );
             }
             button::<_, RepositoryPicker>(row, "Close", INK, PanelAction::Close);
         });
-        let status = parent
+
+        let query = match (&choices.source, choices.editing_base) {
+            (None, _) => "Repository URL, PR link or local path",
+            (_, true) => "Find the comparison base by branch, tag or commit",
+            (_, false) => "Find a branch, tag, commit or PR",
+        };
+        let field = input(parent, query, "", 0, false);
+        let results = parent
             .spawn((
-                Text::new(""),
-                TextFont::from_font_size(14.),
-                TextColor(INK),
+                RevisionList,
+                RelativeCursorPosition::default(),
                 Node {
-                    min_height: px(32.),
+                    height: px(218.),
+                    min_height: px(85.),
+                    overflow: Overflow::scroll_y(),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(4.),
                     ..default()
                 },
             ))
             .id();
+        let status = parent
+            .spawn((
+                Text::new(""),
+                native_panel::panel_font(),
+                TextColor(Color::srgb_u8(157, 193, 196)),
+                Node {
+                    height: px(40.),
+                    flex_shrink: 0.,
+                    overflow: Overflow::clip(),
+                    ..default()
+                },
+            ))
+            .id();
+        parent
+            .spawn(Node {
+                flex_wrap: FlexWrap::NoWrap,
+                height: px(32.),
+                ..selector_row()
+            })
+            .with_children(|row| {
+                if choices.source.is_some() {
+                    let selection = if choices.editing_base {
+                        "Compare with".to_owned()
+                    } else {
+                        choices.selected.label.clone()
+                    };
+                    row.spawn((
+                        Text::new(selection),
+                        native_panel::panel_font(),
+                        TextColor(Color::srgb_u8(229, 246, 246)),
+                        Node {
+                            flex_grow: 1.,
+                            min_width: px(0.),
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                        TextLayout {
+                            linebreak: bevy::text::LineBreak::NoWrap,
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ));
+                    if choices.editing_base {
+                        button::<_, RepositoryPicker>(row, "Cancel", INK, PanelAction::Compare);
+                    } else if choices.can_compare() {
+                        let compare = if choices.base.value.is_empty() {
+                            "Compare with…".to_owned()
+                        } else {
+                            format!("Base · {}", choices.base.label)
+                        };
+                        button::<_, RepositoryPicker>(row, &compare, INK, PanelAction::Compare);
+                    }
+                    let label = if choices.editing_base {
+                        "Set base"
+                    } else {
+                        "Open city"
+                    };
+                    let action = button::<_, RepositoryPicker>(row, label, INK, PanelAction::Open);
+                    row.commands()
+                        .entity(action)
+                        .insert(BackgroundColor(Color::srgb_u8(22, 72, 76)));
+                } else {
+                    button::<_, RepositoryPicker>(
+                        row,
+                        "Select repository",
+                        INK,
+                        PanelAction::SelectRepository,
+                    );
+                }
+            });
         let auth = parent
             .spawn(Node {
                 min_height: px(29.),
-                ..github_row()
+                ..selector_row()
             })
             .id();
         fields = Some((field, results, status, auth));
     });
-    let (input, results, status, auth) = fields.expect("GitHub fields");
-    RepositoryView::GitHub {
+    let (input, results, status, auth) = fields.expect("repository selector fields");
+    RepositoryView::Selector {
         panel,
         input,
         results,
@@ -765,21 +667,21 @@ fn draw_github(commands: &mut Commands, choices: &github_choices::Picker) -> Rep
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
-pub(super) struct GitHubRender {
+pub(super) struct SelectorRender {
     auth: Option<(Entity, String)>,
     status: Option<(Entity, String)>,
-    results: Option<(Entity, Vec<github_choices::Choice>, Option<usize>, String)>,
+    results: Option<(Entity, Vec<repository_choices::Choice>, Option<usize>)>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn sync_github(
+fn sync_selector(
     commands: &mut Commands,
     picker: &mut RepositoryPicker,
     inputs: &Query<&EditableText>,
-    render: &mut GitHubRender,
+    render: &mut SelectorRender,
 ) {
     use native_panel::{INK, button, text};
-    let Some(RepositoryView::GitHub {
+    let Some(RepositoryView::Selector {
         input,
         results,
         status,
@@ -790,8 +692,9 @@ fn sync_github(
         return;
     };
     let (input, results, status, auth) = (*input, *results, *status, *auth);
-    let input = input
-        .and_then(|input| inputs.get(input).ok())
+    let input = inputs
+        .get(input)
+        .ok()
         .map(|input| input.value().to_string())
         .unwrap_or_default();
     let (rows, hint) = picker
@@ -801,58 +704,56 @@ fn sync_github(
         picker.choices.active = None;
         picker.choices.rows = rows;
     }
-    if let Some(results) = results {
-        let key = (
-            results,
-            picker.choices.rows.clone(),
-            picker.choices.active,
-            hint,
-        );
-        if render.results.as_ref() != Some(&key) {
-            let mut list = commands.entity(results);
-            list.despawn_related::<Children>();
-            list.with_children(|children| {
-                for (index, option) in key.1.iter().enumerate() {
-                    if Some(index) == key.2 {
-                        button::<_, RepositoryPicker>(
-                            children,
-                            &format!("> {}", option.label),
-                            INK,
-                            PanelAction::GitHubMatch(index),
-                        );
+    let key = (results, picker.choices.rows.clone(), picker.choices.active);
+    if render.results.as_ref() != Some(&key) {
+        let mut list = commands.entity(results);
+        list.despawn_related::<Children>();
+        list.with_children(|children| {
+            for (index, option) in key.1.iter().enumerate() {
+                let active = Some(index) == key.2;
+                let label = if active {
+                    format!("› {}", option.label)
+                } else {
+                    option.label.clone()
+                };
+                let result = button::<_, RepositoryPicker>(
+                    children,
+                    &label,
+                    if active {
+                        INK
                     } else {
-                        button::<_, RepositoryPicker>(
-                            children,
-                            &option.label,
-                            INK,
-                            PanelAction::GitHubMatch(index),
-                        );
-                    }
+                        Color::srgb_u8(193, 216, 217)
+                    },
+                    PanelAction::Match(index),
+                );
+                if active {
+                    children
+                        .commands()
+                        .entity(result)
+                        .insert(BackgroundColor(Color::srgb_u8(22, 72, 76)));
                 }
-                if !key.3.is_empty() {
-                    text(children, &key.3, INK);
-                }
-            });
-            if let Some(index) = key.2 {
-                commands.entity(results).insert(ScrollPosition(Vec2::new(
-                    0.,
-                    index.saturating_sub(3) as f32 * 33.,
-                )));
-            } else if !key.1.is_empty() {
-                commands.entity(results).insert(ScrollPosition::default());
             }
-            render.results = Some(key);
-        }
+        });
+        let offset = key
+            .2
+            .map_or(0., |index| index.saturating_sub(4) as f32 * 33.);
+        commands
+            .entity(results)
+            .insert(ScrollPosition(Vec2::new(0., offset)));
+        render.results = Some(key);
     }
-    let auth_prompt = picker.auth_prompt();
+    let auth_prompt = picker.choices.can_sign_in().then(|| picker.auth_prompt());
     let caption = match &auth_prompt {
-        AuthPrompt::SignIn => "Sign in with GitHub".to_owned(),
-        AuthPrompt::Copy(caption) | AuthPrompt::Message(caption) => caption.clone(),
+        Some(AuthPrompt::SignIn) => "Sign in with GitHub".to_owned(),
+        Some(AuthPrompt::Copy(caption) | AuthPrompt::Message(caption)) => caption.clone(),
+        None => String::new(),
     };
     let message = if !picker.status.is_empty() {
         picker.status.as_str()
-    } else {
+    } else if !picker.auth_message().is_empty() {
         picker.auth_message()
+    } else {
+        &hint
     };
     let status_key = (status, message.to_owned());
     if render.status.as_ref() != Some(&status_key) {
@@ -864,27 +765,28 @@ fn sync_github(
         let mut controls = commands.entity(auth);
         controls.despawn_related::<Children>();
         controls.with_children(|children| match auth_prompt {
-            AuthPrompt::Copy(_) => {
+            Some(AuthPrompt::Copy(_)) => {
                 button::<_, RepositoryPicker>(children, &key.1, INK, PanelAction::CopyCode);
             }
-            AuthPrompt::Message(_) => text(children, &key.1, INK),
-            AuthPrompt::SignIn => {
+            Some(AuthPrompt::Message(_)) => text(children, &key.1, INK),
+            Some(AuthPrompt::SignIn) => {
                 button::<_, RepositoryPicker>(children, &key.1, INK, PanelAction::SignIn);
             }
+            None => (),
         });
         render.auth = Some(key);
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn show_github(
+fn show_selector(
     commands: &mut Commands,
     picker: &mut RepositoryPicker,
     focus: &mut InputFocus,
     parents: &Query<&ChildOf>,
 ) {
     close_view(commands, picker, focus, parents);
-    let view = draw_github(commands, &picker.choices);
+    let view = draw_selector(commands, &picker.choices);
     if let Some(input) = view.input() {
         focus.set(input, FocusCause::Navigated);
     }
@@ -978,18 +880,12 @@ pub(super) fn spawn(
 fn draw_menu(commands: &mut Commands, title: &str) -> RepositoryView {
     let panel = native_panel::panel(commands, title, 390.);
     commands.entity(panel).with_children(|menu| {
-        for (label, action) in [
-            ("Open local repository…", PickerAction::Folder),
-            ("Revisions…", PickerAction::Revision),
-            ("GitHub…", PickerAction::GitHub),
-        ] {
-            native_panel::button::<_, RepositoryPicker>(
-                menu,
-                label,
-                native_panel::INK,
-                PanelAction::Choose(action),
-            );
-        }
+        native_panel::button::<_, RepositoryPicker>(
+            menu,
+            "Repository…",
+            native_panel::INK,
+            PanelAction::Choose(PickerAction::Revision),
+        );
         menu.spawn((
             file_picker::button(
                 "Find file  Cmd+P",
@@ -1061,12 +957,53 @@ pub(super) fn replace_selection(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn repository_source(input: &str) -> Result<Source, String> {
+    let input = input.trim();
+    let path = Path::new(input);
+    if path.is_absolute() {
+        return Ok(Source::Local(path.to_owned()));
+    }
+    if let Some(subpath) = input.strip_prefix("~/") {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+        return home
+            .map(|home| Source::Local(PathBuf::from(home).join(subpath)))
+            .ok_or_else(|| "Enter the full path to the checkout.".into());
+    }
+    native_github::Target::parse(input)
+        .map(Source::GitHub)
+        .map_err(|_| "Enter a local path, GitHub repository, or pull request URL.".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl RepositoryPicker {
-    fn open_folder(&mut self, path: PathBuf) {
-        self.status = "Reading repository…".into();
-        self.local = Some(native_github::Job::spawn(move || {
-            load(&path, "WORKTREE", None)
-        }));
+    fn select_folder(&mut self, path: PathBuf) {
+        self.status.clear();
+        let token = native_github::token(self.session.as_ref());
+        self.choices
+            .set_source(Some(Source::Local(path)), None, None, token);
+    }
+
+    fn open_selected_revision(&mut self) {
+        if let Some(target) = self.choices.pull() {
+            self.start_github(target, String::new(), String::new(), None);
+            return;
+        }
+        let revision = self.choices.selected.value.clone();
+        let base = self.choices.base.value.clone();
+        match self.choices.source.clone() {
+            Some(Source::Local(path)) => {
+                self.status = "Reading revision…".into();
+                self.local = Some(native_github::Job::spawn(move || {
+                    load(
+                        &path,
+                        &revision,
+                        (!base.is_empty()).then_some(base.as_str()),
+                    )
+                }));
+            }
+            Some(Source::GitHub(target)) => self.start_github(target, revision, base, None),
+            None => (),
+        }
     }
 }
 
@@ -1080,8 +1017,6 @@ fn close_view(
     if let Some(view) = picker.view.take() {
         native_panel::close(commands, view.panel(), focus, parents);
     }
-    picker.revision_job = None;
-    picker.revisions.clear();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1108,8 +1043,8 @@ pub(super) fn open_repository(
         Query<(&mut ScrollPosition, &RelativeCursorPosition), With<RevisionList>>,
         Res<AccumulatedMouseScroll>,
     ),
-    (mut github_render, mut clipboard, terminal): (
-        Local<GitHubRender>,
+    (mut selector_render, mut clipboard, terminal): (
+        Local<SelectorRender>,
         ResMut<Clipboard>,
         Option<Res<terminal::Terminal>>,
     ),
@@ -1143,31 +1078,6 @@ pub(super) fn open_repository(
     {
         position.y = (position.y - scroll.delta.y * 12.).max(0.);
     }
-    if let Some(result) = picker
-        .revision_job
-        .as_ref()
-        .and_then(native_github::Job::take)
-    {
-        picker.revision_job = None;
-        if let Some(RepositoryView::Revisions { choices, .. }) = picker.view {
-            match result {
-                Ok(revisions) => {
-                    commands.entity(choices).with_children(|list| {
-                        for (index, (_, label)) in revisions.iter().enumerate() {
-                            native_panel::button::<_, RepositoryPicker>(
-                                list,
-                                label,
-                                native_panel::INK,
-                                PanelAction::Revision(index),
-                            );
-                        }
-                    });
-                    picker.revisions = revisions;
-                }
-                Err(error) => picker.status = error,
-            }
-        }
-    }
     if let Some(result) = picker.comments.as_ref().and_then(native_github::Job::take) {
         picker.comments = None;
         commands.insert_resource(native_github::PullComments::Loaded(result));
@@ -1198,7 +1108,7 @@ pub(super) fn open_repository(
                 }
                 picker.github = Some(snapshot.target);
                 picker.status.clear();
-                if matches!(picker.view, Some(RepositoryView::GitHub { .. })) {
+                if matches!(picker.view, Some(RepositoryView::Selector { .. })) {
                     close_view(&mut commands, &mut picker, &mut focus, &parents);
                 }
                 replace_selection(&mut commands, &old_city, next, explorer, None);
@@ -1218,6 +1128,9 @@ pub(super) fn open_repository(
                 window.title = window_title(&set, &next);
                 picker.status = remember(&next.root).err().unwrap_or_default();
                 replace_city(&mut commands, &old_city, next);
+                if matches!(picker.view, Some(RepositoryView::Selector { .. })) {
+                    close_view(&mut commands, &mut picker, &mut focus, &parents);
+                }
                 opened = true;
             }
             Err(error) => picker.status = error,
@@ -1232,7 +1145,10 @@ pub(super) fn open_repository(
     }) {
         picker.folder = None;
         if let Some(path) = result {
-            picker.open_folder(path);
+            picker.select_folder(path);
+            show_selector(&mut commands, &mut picker, &mut focus, &parents);
+        } else {
+            show_selector(&mut commands, &mut picker, &mut focus, &parents);
         }
     }
     if let Some(result) = picker.device.as_ref().and_then(native_github::Job::take) {
@@ -1253,7 +1169,8 @@ pub(super) fn open_repository(
         match result {
             Ok(session) => {
                 if let Some(token) = native_github::token(Some(&session)) {
-                    picker.choices.load_library(&session.login, token);
+                    picker.choices.load_library(&session.login, token.clone());
+                    picker.choices.load_remote_choices(Some(token));
                 }
                 picker.session = Some(session);
                 picker.auth_error.clear();
@@ -1261,9 +1178,10 @@ pub(super) fn open_repository(
             Err(error) => picker.auth_error = error,
         }
     }
-    let github = matches!(picker.view, Some(RepositoryView::GitHub { .. }));
-    let searching = github && (picker.choices.editor.is_some() || picker.choices.target.is_none());
-    if searching {
+    let selector = matches!(picker.view, Some(RepositoryView::Selector { .. }));
+    let selector_input_focused =
+        selector && picker.view.as_ref().and_then(RepositoryView::input) == focus.get();
+    if selector_input_focused {
         if keys.just_pressed(KeyCode::ArrowDown) {
             picker.choices.step(true);
         } else if keys.just_pressed(KeyCode::ArrowUp) {
@@ -1274,35 +1192,29 @@ pub(super) fn open_repository(
         if picker.view.is_none() {
             None
         } else if keys.just_pressed(KeyCode::Escape) {
-            Some(
-                picker
-                    .choices
-                    .editor
-                    .filter(|_| github)
-                    .map_or(PanelAction::Close, PanelAction::EditGithub),
-            )
-        } else if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter])
-            && !matches!(picker.view, Some(RepositoryView::Menu { .. }))
-        {
-            if searching {
-                picker
-                    .choices
-                    .active
-                    .map(PanelAction::GitHubMatch)
-                    .or_else(|| match picker.choices.editor {
-                        Some(Editor::PullRequests) => None,
-                        Some(Editor::Revision | Editor::Base) => Some(PanelAction::UseRevision),
-                        None => Some(PanelAction::SelectRepository),
-                    })
+            Some(if selector && picker.choices.editing_base {
+                PanelAction::Compare
             } else {
-                Some(PanelAction::Open)
+                PanelAction::Close
+            })
+        } else if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
+            if selector_input_focused {
+                Some(if let Some(index) = picker.choices.active {
+                    PanelAction::Match(index)
+                } else if picker.choices.source.is_none() {
+                    PanelAction::SelectRepository
+                } else {
+                    PanelAction::Open
+                })
+            } else {
+                None
             }
         } else {
             None
         }
     });
     if let Some(action) = panel_action
-        && (picker.pending.is_none()
+        && ((picker.pending.is_none() && picker.local.is_none())
             || matches!(action, PanelAction::Close | PanelAction::CopyCode))
         && let Some(view) = picker.view.as_ref()
     {
@@ -1312,92 +1224,65 @@ pub(super) fn open_repository(
             .map(|input| input.value().to_string())
             .unwrap_or_default();
         match action {
-            PanelAction::SignIn if github => picker.request_sign_in(),
-            PanelAction::CopyCode if github => picker.copy_code(&mut clipboard),
-            PanelAction::UseRevision
-            | PanelAction::SelectRepository
-            | PanelAction::GitHubMatch(_)
-                if github =>
-            {
-                let chosen = match action {
-                    PanelAction::GitHubMatch(index) => {
-                        picker.choices.rows.get(index).map(|row| row.value.clone())
-                    }
-                    _ => Some(input.trim().to_owned()),
+            PanelAction::SignIn if selector => picker.request_sign_in(),
+            PanelAction::CopyCode if selector => picker.copy_code(&mut clipboard),
+            PanelAction::SelectRepository | PanelAction::Match(_) if selector => {
+                let choice = match action {
+                    PanelAction::Match(index) => picker.choices.rows.get(index).cloned(),
+                    _ => None,
                 };
-                if let Some(chosen) = chosen {
-                    match picker.choices.editor {
-                        Some(Editor::Revision) => picker.choices.revision = chosen,
-                        Some(Editor::Base) => picker.choices.base = chosen,
-                        Some(Editor::PullRequests) | None => {
-                            match native_github::Target::parse(&chosen) {
-                                Ok(target) => picker.choices.set_target(Some(target)),
-                                Err(error) => {
-                                    picker.status = error;
-                                    sync_github(
-                                        &mut commands,
-                                        &mut picker,
-                                        &inputs,
-                                        &mut github_render,
-                                    );
-                                    return;
-                                }
-                            }
+                if picker.choices.source.is_none() {
+                    let value = choice
+                        .as_ref()
+                        .map_or(input.as_str(), |choice| &choice.value);
+                    match repository_source(value) {
+                        Ok(source) => {
+                            let token = native_github::token(picker.session.as_ref());
+                            picker.choices.set_source(Some(source), None, None, token);
+                            picker.status.clear();
+                            show_selector(&mut commands, &mut picker, &mut focus, &parents);
                         }
+                        Err(error) => picker.status = error,
                     }
+                } else if let Some(choice) = choice {
+                    picker.choices.select(choice);
                     picker.status.clear();
-                    picker.choices.editor = None;
-                    picker.choices.reset_rows();
-                    show_github(&mut commands, &mut picker, &mut focus, &parents);
+                    show_selector(&mut commands, &mut picker, &mut focus, &parents);
                 }
             }
-            PanelAction::ChangeRepository if github => {
+            PanelAction::ChangeRepository if selector => {
                 picker.status.clear();
-                picker.choices.set_target(None);
-                show_github(&mut commands, &mut picker, &mut focus, &parents);
+                picker.choices.set_source(None, None, None, None);
+                show_selector(&mut commands, &mut picker, &mut focus, &parents);
             }
-            PanelAction::EditGithub(editor) if github => {
-                if picker.choices.editor == Some(editor) {
-                    picker.choices.editor = None;
-                    picker.choices.reset_rows();
-                } else {
-                    let token = native_github::token(picker.session.as_ref());
-                    picker.choices.edit(editor, token);
-                }
-                show_github(&mut commands, &mut picker, &mut focus, &parents);
+            PanelAction::Compare if selector => {
+                picker.status.clear();
+                let editing = &mut picker.choices.editing_base;
+                *editing = !*editing;
+                picker.choices.reset_rows();
+                show_selector(&mut commands, &mut picker, &mut focus, &parents);
             }
-            PanelAction::Open if github => {
-                if let Some(target) = picker.choices.target.clone() {
-                    let revision = picker.choices.revision.clone();
-                    let base = picker.choices.base.clone();
-                    picker.start_github(target, revision, base, None);
-                }
-            }
-            PanelAction::Open if matches!(view, RepositoryView::Folder { .. }) => {
-                if input.trim().is_empty() {
-                    picker.status = "Enter the path to a local Git repository.".into();
-                    if let Some(RepositoryView::Folder { status, .. }) = &picker.view {
-                        commands.entity(*status).insert(Text::new(&picker.status));
+            PanelAction::Open if selector => {
+                if picker.choices.source.is_some() {
+                    let typed = picker.choices.typed_choice(&input);
+                    if !input.trim().is_empty() && typed.is_none() {
+                        picker.status =
+                            "Enter a branch, tag, commit, or valid PR number or URL.".into();
+                    } else if picker.choices.editing_base {
+                        if let Some(base) = typed {
+                            picker.choices.select(base);
+                            picker.status.clear();
+                            show_selector(&mut commands, &mut picker, &mut focus, &parents);
+                        } else {
+                            picker.status = "Choose or enter a comparison base.".into();
+                        }
+                    } else {
+                        if let Some(revision) = typed {
+                            picker.choices.select(revision);
+                        }
+                        picker.open_selected_revision();
                     }
-                } else {
-                    let path = PathBuf::from(input.trim());
-                    picker.open_folder(path);
-                    close_view(&mut commands, &mut picker, &mut focus, &parents);
                 }
-            }
-            PanelAction::Open | PanelAction::Live | PanelAction::Revision(_) if !github => {
-                let path = repo.0.root.clone();
-                let revision = match action {
-                    PanelAction::Revision(index) => picker.revisions[index].0.clone(),
-                    PanelAction::Live => "WORKTREE".into(),
-                    _ if input.trim().is_empty() => "HEAD".into(),
-                    _ => input.trim().to_owned(),
-                };
-                picker.status = "Reading revision…".into();
-                picker.local = Some(native_github::Job::spawn(move || {
-                    load(&path, &revision, None)
-                }));
-                close_view(&mut commands, &mut picker, &mut focus, &parents);
             }
             PanelAction::Choose(action) => {
                 close_view(&mut commands, &mut picker, &mut focus, &parents);
@@ -1407,8 +1292,8 @@ pub(super) fn open_repository(
             _ => {}
         }
     }
-    if window.focused && shortcut {
-        picker.requested = Some(PickerAction::Folder);
+    if window.focused && shortcut && picker.view.is_none() {
+        picker.requested = Some(PickerAction::Revision);
     }
     if !opened
         && picker.folder.is_none()
@@ -1431,50 +1316,45 @@ pub(super) fn open_repository(
             PickerAction::Menu => {
                 picker.view = Some(draw_menu(&mut commands, app_name(&set)));
             }
-            PickerAction::Folder => {
-                #[cfg(target_os = "macos")]
-                match choose_folder(&repo.0.root) {
-                    Ok(folder) => picker.folder = Some(folder),
-                    Err(error) => picker.status = error,
+            #[cfg(target_os = "macos")]
+            PickerAction::Folder => match choose_folder(&repo.0.root) {
+                Ok(folder) => picker.folder = Some(folder),
+                Err(error) => {
+                    picker.status = error;
+                    show_selector(&mut commands, &mut picker, &mut focus, &parents);
                 }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    let view = draw_folder(&mut commands, &repo.0.root);
-                    focus.set(view.input().expect("folder input"), FocusCause::Navigated);
-                    picker.view = Some(view);
-                }
-            }
-            PickerAction::Revision if repo.0.files.is_empty() || picker.github.is_some() => {
-                picker.status = "Open a local repository to choose a local revision.".into();
-            }
-            PickerAction::GitHub => {
-                let target = picker.github.clone();
-                if picker.choices.target != target {
-                    picker.choices.set_target(target);
-                } else {
-                    picker.choices.editor = None;
-                    picker.choices.reset_rows();
-                }
+            },
+            PickerAction::Revision => {
+                let token = native_github::token(picker.session.as_ref());
                 if let Some(session) = &picker.session
-                    && let Some(token) = native_github::token(Some(session))
+                    && let Some(token) = token.clone()
                 {
                     let login = session.login.clone();
                     picker.choices.load_library(&login, token);
                 }
-                show_github(&mut commands, &mut picker, &mut focus, &parents);
-            }
-            PickerAction::Revision => {
-                let view = draw_revisions(&mut commands);
-                focus.set(view.input().expect("revision input"), FocusCause::Navigated);
-                picker.view = Some(view);
-                let path = repo.0.root.clone();
-                picker.revision_job = Some(native_github::Job::spawn(move || {
-                    repo_world::local_revisions(&path)
-                }));
+                let source = if let Some(target) = &picker.github {
+                    Some(Source::GitHub(target.clone()))
+                } else if repo.0.files.is_empty() {
+                    None
+                } else {
+                    Some(Source::Local(repo.0.root.clone()))
+                };
+                let revision = if repo.0.is_worktree() {
+                    "WORKTREE"
+                } else {
+                    repo.0.revision.as_str()
+                };
+                picker.choices.set_source(
+                    source,
+                    (!revision.is_empty()).then_some(revision),
+                    repo.0.baseline.as_deref(),
+                    token,
+                );
+                show_selector(&mut commands, &mut picker, &mut focus, &parents);
             }
         }
     }
-    sync_github(&mut commands, &mut picker, &inputs, &mut github_render);
+    sync_selector(&mut commands, &mut picker, &inputs, &mut selector_render);
     picker.blocked = was_blocked || picker.view.is_some() || picker.folder.is_some();
     let has_city = !repo.0.files.is_empty() || opened;
     for mut node in &mut file_controls {
@@ -1491,7 +1371,7 @@ pub(super) fn open_repository(
         let message = if picker.view.is_none() && !picker.status.is_empty() {
             picker.status.as_str()
         } else if repo.0.files.is_empty() && !opened {
-            "Choose a local Git repository to explore."
+            "Choose a repository to explore."
         } else {
             ""
         };
@@ -1616,6 +1496,13 @@ mod tests {
         app.world_mut()
             .spawn((Window::default(), CursorOptions::default(), PrimaryWindow));
         app.update();
+        {
+            let mut picker = app.world_mut().resource_mut::<RepositoryPicker>();
+            assert!(matches!(picker.view, Some(RepositoryView::Selector { .. })));
+            assert_eq!(picker.choices.selected.label, "Live worktree");
+            picker.action = Some(PanelAction::Open);
+        }
+        app.update();
         let picker = app.world().resource::<RepositoryPicker>();
         let job = picker.local.as_ref().expect("folder should start opening");
         let opened = (0..300)
@@ -1631,7 +1518,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn local_picker_request_survives_a_blocked_menu_close() {
+    fn repository_menu_reopens_the_same_selector_for_local_and_github_cities() {
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
         app.insert_resource(RepositoryPicker::new(String::new()))
@@ -1679,56 +1566,47 @@ mod tests {
             .resource_mut::<review_notes::Review>()
             .blocked = false;
         app.update();
-        // Then the requested picker opens instead of silently discarding the click.
+        // Then the selector opens with the local checkout as its source.
+        {
+            let mut picker = app.world_mut().resource_mut::<RepositoryPicker>();
+            assert!(picker.requested.is_none());
+            assert!(matches!(picker.view, Some(RepositoryView::Selector { .. })));
+            assert!(matches!(
+                picker.choices.source,
+                Some(repository_choices::Source::Local(_))
+            ));
+            picker.action = Some(PanelAction::Close);
+            picker.github =
+                native_github::Target::parse("https://github.com/example/city/pull/456").ok();
+            picker.requested = Some(PickerAction::Revision);
+        }
+        app.update();
+        // The same chooser starts on the active PR when the city came from GitHub.
         let picker = app.world().resource::<RepositoryPicker>();
-        assert!(picker.requested.is_none());
+        assert!(matches!(picker.view, Some(RepositoryView::Selector { .. })));
         assert!(matches!(
-            picker.view,
-            Some(RepositoryView::Revisions { .. })
+            picker.choices.source,
+            Some(repository_choices::Source::GitHub(_))
         ));
+        assert!(
+            picker
+                .choices
+                .pull()
+                .is_some_and(|target| target.label() == "example/city#456")
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn typed_folder_form_keeps_a_blank_path_editable() {
-        use bevy::ecs::system::RunSystemOnce;
-        let mut app = App::new();
-        app.insert_resource(RepositoryPicker::new(String::new()))
-            .insert_resource(Repo(empty()))
-            .insert_resource(WorldSet::load(None).unwrap())
-            .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<InputFocus>()
-            .init_resource::<AccumulatedMouseScroll>()
-            .init_resource::<Clipboard>()
-            .init_resource::<review_notes::Review>()
-            .init_resource::<live_worktree::Live>()
-            .add_systems(Update, open_repository);
-        app.world_mut()
-            .spawn((Window::default(), CursorOptions::default(), PrimaryWindow));
-        app.world_mut()
-            .run_system_once(
-                |mut commands: Commands, mut picker: ResMut<RepositoryPicker>| {
-                    picker.view = Some(draw_folder(&mut commands, Path::new("")));
-                    picker.action = Some(PanelAction::Open);
-                },
-            )
-            .unwrap();
-        app.update();
-        let picker = app.world().resource::<RepositoryPicker>();
-        assert!(
-            picker.local.is_none(),
-            "blank path must not open HEAD of the old repository"
+    fn single_repository_input_accepts_a_path_or_github_pr() {
+        let local = std::env::temp_dir();
+        assert_eq!(
+            repository_source(local.to_str().unwrap()).unwrap(),
+            Source::Local(local)
         );
-        assert!(matches!(picker.view, Some(RepositoryView::Folder { .. })));
-        assert_eq!(picker.status, "Enter the path to a local Git repository.");
-        let message = picker.status.clone();
-        assert!(
-            app.world_mut()
-                .query::<&Text>()
-                .iter(app.world())
-                .any(|text| text.0 == message),
-            "folder validation must be visible inside the form"
-        );
+        let source = repository_source("https://github.com/example/city/pull/456").unwrap();
+        assert!(matches!(source, Source::GitHub(target) if target.label() == "example/city#456"));
+        assert!(repository_source("").is_err());
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1775,7 +1653,7 @@ mod tests {
         app.update();
         let picker = app.world().resource::<RepositoryPicker>();
         assert_eq!(
-            picker.choices.target.as_ref().unwrap().label(),
+            picker.choices.source.as_ref().unwrap().label(),
             "example/demo"
         );
         assert!(picker.pending.is_none());

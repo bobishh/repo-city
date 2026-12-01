@@ -36,7 +36,7 @@ mod file_preview;
 #[cfg(not(target_arch = "wasm32"))]
 mod focus_context;
 #[cfg(not(target_arch = "wasm32"))]
-mod github_choices;
+mod repository_choices;
 mod guide;
 mod image_preview;
 mod listing;

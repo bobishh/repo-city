@@ -60,15 +60,21 @@ cd repo-city
 open "dist/Repo City.app"
 ```
 
-Click the **Repo City** logo and choose **Open local repository…**, or
-press **Cmd+O**. The same menu opens **Revisions…**, **GitHub…**, and file search.
-**Revisions…** lists branches, tags, and recent commits. You can view a commit
-without switching your working tree. For terminal use, `./scripts/run-native.sh`
+Click the **Repo City** logo and choose **Repository…**, or press **Cmd+O**.
+Choose **Change…** to select a different repository. Paste a local path,
+`owner/repo`, a GitHub URL, or a pull request URL into the same field.
+On macOS, **Local folder…** opens the system folder picker.
+For terminal use, `./scripts/run-native.sh`
 opens Repo City's checkout by default and accepts another checkout path as its
 first argument.
 
-Local folders open in **Live worktree** by default, comparing the working directory
-with `HEAD`. **Revisions…** still lets you choose a frozen commit. Saves update changed buildings, and new non-ignored files appear in
+The revision picker lists branches, tags, recent commits, and pull requests.
+Enter a branch, a tag, a commit SHA, or a PR number written as `#456`.
+Use **Compare with…** to choose a base for a snapshot. Pull requests use their
+GitHub base. A checkout with a GitHub origin lists its PRs alongside local refs.
+
+Local folders default to **Live worktree**, which compares the working directory
+with `HEAD`. Choosing a commit opens a snapshot in Repo City. Saves update changed buildings, and new non-ignored files appear in
 the city. An update appears briefly above the city controls. Click it or press
 **L** to fly to the last changed file. Press **Tab** to open the changed files
 tablet and see earlier changes. Press **F** to show only changed buildings and
@@ -80,12 +86,9 @@ Rust code. The desktop tablet uses watcher or file modification times for worktr
 and commit times for Git comparisons. The browser uses GitHub commit history
 where available.
 
-Choose **GitHub…** from the logo menu to find a repository or paste a GitHub repository or pull
-request URL. **Sign in with GitHub** opens the verification page. Click the
+**Sign in with GitHub** opens the verification page. Click the
 device code to copy it, then paste it in the browser. Once signed in, the picker
 suggests your repositories, forks, and starred repositories as you type.
-Select a repository to choose a revision and comparison base or list its pull
-requests.
 The app uses Git to fetch snapshots and the GitHub API for review comments.
 
 In large repositories the city loads nearby buildings as you fly. File search
@@ -168,8 +171,8 @@ presentation requirements.
 Both desktop ports require Git on `PATH` and a graphics driver supported by
 Bevy: Vulkan on Linux, DirectX 12 or Vulkan on Windows. GitHub access uses the
 app's sign-in flow; `gh` is not required.
-On Linux and Windows, **Open local repository…** opens a path field inside
-the app. Enter the checkout directory, then choose **Open**. You can also pass
+On Linux and Windows, enter an absolute checkout path in **Repository…** and
+choose **Open city**. You can also pass
 `--repo /path/to/checkout --live` from a terminal.
 
 On Debian or Ubuntu, install the native build dependencies before building:
