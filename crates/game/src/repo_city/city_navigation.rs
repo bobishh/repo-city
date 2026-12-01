@@ -1552,6 +1552,8 @@ pub(super) fn navigate(
         {
             listing.reset_view();
             loaded.resume_on_open = explorer.resume_on_open;
+            loaded.reviewed = std::mem::take(&mut explorer.reviewed);
+            loaded.pulse = explorer.pulse;
             *explorer = loaded;
         }
         #[cfg(target_arch = "wasm32")]
