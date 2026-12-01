@@ -746,7 +746,7 @@ fn install_city(app: &mut App, args: &[String]) {
     {
         let mut reading = reading::Settings::load();
         if args.iter().any(|argument| argument == "--show-source") {
-            reading.show_all_source = true;
+            reading.frost = false;
         }
         app.insert_resource(reading);
     }
@@ -2143,8 +2143,14 @@ fn targeting(
                 surface: None,
             });
         }
+        let approach_range = (size.x * 0.96).clamp(4.5, 14.);
+        let approach_range = if diving {
+            approach_range
+        } else {
+            approach_range.max(listing.frame.detail_reach(size.x) + listing::PANEL_OFFSET)
+        };
         if let Some(d) = file_facade::approach(camera, min, max)
-            && d <= (size.x * 0.96).clamp(4.5, 14.)
+            && d <= approach_range
             && d < near_distance
         {
             near_distance = d;
@@ -3088,7 +3094,7 @@ fn smoke(
                     reading.min_seconds = Some(60.);
                     reading.max_seconds = Some(60.);
                     reading.mode = reading::Mode::Delayed;
-                    reading.show_all_source = check.stage == 16;
+                    reading.frost = check.stage == 15;
                     listing.reset_view();
                     if check.stage == 15 {
                         listing.present_source(&explorer);
@@ -3113,7 +3119,7 @@ fn smoke(
                 }
                 27 | 28 => {
                     session.smoke_models(check.stage == 28);
-                    reading.enabled = check.stage == 28;
+                    reading.frost = check.stage == 28;
                     audio.muted = check.stage == 27;
                     tablet.open_page(review_tablet::Page::Settings);
                 }
@@ -3153,7 +3159,7 @@ fn smoke(
                 20 | 21 | 22 => {
                     explorer.anchored = false;
                     explorer.comparison_mode = 0;
-                    reading.show_all_source = false;
+                    reading.frost = true;
                     reading.min_seconds = Some(60.);
                     reading.max_seconds = Some(60.);
                     listing.reset_view();

@@ -32,7 +32,7 @@ pub(super) fn register(app: &mut App, _args: &[String]) {
     {
         let mut settings = reading::Settings::load();
         if _args.iter().any(|arg| arg == "--show-source") {
-            settings.show_all_source = true;
+            settings.frost = false;
         }
         app.insert_resource(settings)
             .add_plugins(desktop_splash::Plugin)

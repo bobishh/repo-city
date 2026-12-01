@@ -26,12 +26,12 @@ pub(super) enum BlockKind {
 #[derive(Resource, Clone, Copy, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Settings {
-    pub enabled: bool,
+    #[serde(alias = "enabled")]
+    pub frost: bool,
     pub mode: Mode,
     pub block_lines: u32,
     pub block_kind: BlockKind,
     pub auto_advance: bool,
-    pub show_all_source: bool,
     pub min_seconds: Option<f32>,
     pub max_seconds: Option<f32>,
     pub fly_to_font_px: u8,
@@ -40,12 +40,11 @@ pub(super) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            frost: false,
             mode: Mode::Delayed,
             block_lines: 6,
             block_kind: BlockKind::Function,
             auto_advance: true,
-            show_all_source: false,
             min_seconds: Some(3.),
             max_seconds: Some(6.),
             fly_to_font_px: DEFAULT_FLY_TO_FONT_PX,
@@ -55,13 +54,20 @@ impl Default for Settings {
 
 impl Settings {
     pub(super) fn source_is_visible(self) -> bool {
-        !self.enabled || self.show_all_source
+        !self.frost
     }
 
     fn parse(json: &str) -> Result<Self, String> {
-        serde_json::from_str::<Self>(json)
-            .map_err(|error| error.to_string())?
-            .validated()
+        #[derive(Deserialize)]
+        struct Saved {
+            #[serde(flatten)]
+            settings: Settings,
+            #[serde(default)]
+            show_all_source: bool,
+        }
+        let mut saved: Saved = serde_json::from_str(json).map_err(|error| error.to_string())?;
+        saved.settings.frost &= !saved.show_all_source;
+        saved.settings.validated()
     }
 
     fn validated(self) -> Result<Self, String> {
@@ -309,33 +315,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fresh_preferences_show_source_without_recording_reading() {
+    fn fresh_preferences_show_source() {
         let settings = Settings::parse("{}").unwrap();
-        assert!(!settings.enabled);
+        assert!(!settings.frost);
         assert!(settings.source_is_visible());
     }
 
     #[test]
-    fn disabling_reading_preserves_visibility_preference_and_round_trips() {
+    fn legacy_reading_settings_migrate_to_one_visibility_preference() {
         let original = Settings::parse(r#"{"enabled":true,"show_all_source":false}"#).unwrap();
         assert_eq!(original.fly_to_font_px, DEFAULT_FLY_TO_FONT_PX);
-        assert!(original.enabled);
+        assert!(original.frost);
         assert!(!original.source_is_visible());
-        let disabled = Settings {
-            enabled: false,
-            ..original
-        };
-        assert!(disabled.source_is_visible());
-        let restored = Settings::parse(&serde_json::to_string(&disabled).unwrap()).unwrap();
-        assert!(!restored.enabled);
-        assert!(!restored.show_all_source);
-        assert!(
-            !Settings {
-                enabled: true,
-                ..restored
-            }
-            .source_is_visible()
-        );
+        let visible = Settings::parse(r#"{"enabled":true,"show_all_source":true}"#).unwrap();
+        assert!(visible.source_is_visible());
+        let restored = Settings::parse(&serde_json::to_string(&visible).unwrap()).unwrap();
+        assert!(restored.source_is_visible());
     }
 
     #[test]

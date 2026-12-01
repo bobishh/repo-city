@@ -110,7 +110,6 @@ pub(super) fn update(
     }
 
     if (!settings.source_is_visible() && heat.is_none() && reader.face == listing::Face::Source)
-        || !settings.enabled
         || reader
             .guidance
             .as_ref()

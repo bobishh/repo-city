@@ -39,8 +39,7 @@ pub(super) struct Tablet {
     mode: reading::Mode,
     block_kind: reading::BlockKind,
     auto_advance: bool,
-    show_all_source: bool,
-    reading_enabled: bool,
+    frost: bool,
     status: String,
     document: Option<Document>,
     document_trail: Vec<Document>,
@@ -293,8 +292,7 @@ enum Action {
     Mode(reading::Mode),
     Block(reading::BlockKind),
     AutoAdvance,
-    ShowSource,
-    ReadingEnabled,
+    ToggleFrost,
     MuteAudio,
     GitShow(usize),
     GitPage(usize),
@@ -509,8 +507,7 @@ impl Tablet {
             self.mode = reading.mode;
             self.block_kind = reading.block_kind;
             self.auto_advance = reading.auto_advance;
-            self.show_all_source = reading.show_all_source;
-            self.reading_enabled = reading.enabled;
+            self.frost = reading.frost;
             self.status.clear();
         }
         self.view = view;
@@ -788,7 +785,7 @@ pub(super) fn update(
     let terminal_escape = terminal_page && keys.just_pressed(KeyCode::Escape) && unmodified(&keys);
     let previous_page = tablet.view;
     if reading.is_changed() {
-        tablet.reading_enabled = reading.enabled;
+        tablet.frost = reading.frost;
     }
     let help = keys.just_pressed(KeyCode::KeyH) && unmodified(&keys) && !editing && !terminal_page;
     let slash = file_picker::search_pressed(&keys, &mut input)
@@ -851,18 +848,18 @@ pub(super) fn update(
         && !picker.is_open()
         && !search.blocks_controls()
         && !repository.blocks_controls();
-    let toggle_reading = matches!(action, Some(Action::ReadingEnabled))
+    let toggle_frost = matches!(action, Some(Action::ToggleFrost))
         || (keys.just_pressed(KeyCode::F4) && shortcuts_allowed);
     let toggle_sound = matches!(action, Some(Action::MuteAudio))
         || (keys.just_pressed(KeyCode::F10)
             && unmodified(&keys)
             && windows.single().is_ok_and(|window| window.focused));
-    if toggle_reading {
-        reading.enabled = !reading.enabled;
-        tablet.reading_enabled = reading.enabled;
+    if toggle_frost {
+        reading.frost = !reading.frost;
+        tablet.frost = reading.frost;
         if let Err(error) = reading.save() {
             tablet.status = error;
-            warn!("Could not save reading mode: {}", tablet.status);
+            warn!("Could not save frost preference: {}", tablet.status);
         }
     }
     if toggle_sound && let Some(audio) = audio.as_deref_mut() {
@@ -872,7 +869,7 @@ pub(super) fn update(
             warn!("Could not save sound preferences: {}", tablet.status);
         }
     }
-    let mut redraw = !was_open || toggle_reading || toggle_sound;
+    let mut redraw = !was_open || toggle_frost || toggle_sound;
     if tablet.chat_room.as_deref() != chat_room {
         tablet.chat_room = chat_room.map(str::to_owned);
         redraw |= tablet.view == Page::Agent;
@@ -1134,11 +1131,6 @@ pub(super) fn update(
                 }
                 redraw = true;
             }
-            Some(Action::ShowSource) => {
-                tablet.capture_bounds(&fields);
-                tablet.show_all_source = !tablet.show_all_source;
-                redraw = true;
-            }
             Some(Action::AgentProvider(provider)) => {
                 tablet.capture_bounds(&fields);
                 if let Some(agent) = agent.as_deref_mut() {
@@ -1206,7 +1198,7 @@ pub(super) fn update(
         }
         if matches!(
             action,
-            Some(Action::Mode(_) | Action::Block(_) | Action::AutoAdvance | Action::ShowSource)
+            Some(Action::Mode(_) | Action::Block(_) | Action::AutoAdvance)
         ) {
             tablet.save_reading(&mut reading);
         }
@@ -1493,8 +1485,7 @@ impl Tablet {
         .and_then(|mut next| {
             next.block_kind = self.block_kind;
             next.auto_advance = self.auto_advance;
-            next.show_all_source = self.show_all_source;
-            next.enabled = self.reading_enabled;
+            next.frost = self.frost;
             next.save()?;
             Ok(next)
         }) {
@@ -2308,10 +2299,7 @@ fn draw_settings(
             columns.spawn(Node { flex_basis: px(540.), flex_grow: 1.2, min_width: px(320.), flex_direction: FlexDirection::Column, ..default() }).with_children(|column| {
                 let card = settings_card(column, "Reading");
                 column.commands().entity(card).with_children(|form| {
-                    add_button(form, if tablet.reading_enabled { "[x] Reading mode · F4" } else { "[ ] Reading mode · F4" }, Action::ReadingEnabled, tab);
-                    native_panel::text(form, "When off, source stays visible and reading timers pause. Saved progress is preserved.", native_panel::INK);
-                    add_button(form, if tablet.show_all_source { "Source: always visible" } else { "Source: thaw to reveal" }, Action::ShowSource, tab);
-                    native_panel::text(form, "Reading progress is timed separately from source visibility.", native_panel::INK);
+                    add_button(form, if tablet.frost { "[x] Frost unread code · F4" } else { "[ ] Frost unread code · F4" }, Action::ToggleFrost, tab);
                     native_panel::text(form, "Read credit", native_panel::INK);
                     form.spawn(Node { column_gap: px(6.), flex_wrap: FlexWrap::Wrap, ..default() }).with_children(|row| {
                         for (label, mode) in [("Delayed", reading::Mode::Delayed), ("Immediate", reading::Mode::Immediate)] {
@@ -2816,14 +2804,14 @@ mod tests {
     }
 
     #[test]
-    fn function_keys_toggle_reading_and_sound_without_opening_the_tablet() {
+    fn function_keys_toggle_frost_and_sound_without_opening_the_tablet() {
         // Run preference writes in a child with isolated storage, never the player's settings.
         const CHILD: &str = "REPO_CITY_KEY_TEST_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let directory =
                 std::env::temp_dir().join(format!("repo-city-key-test-{}", std::process::id()));
             let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "review_tablet::tests::function_keys_toggle_reading_and_sound_without_opening_the_tablet"])
+                .args(["--exact", "review_tablet::tests::function_keys_toggle_frost_and_sound_without_opening_the_tablet"])
                 .env(CHILD, "1").env("VIBE_CITY_CONFIG_DIR", &directory)
                 .status().unwrap();
             let _ = std::fs::remove_dir_all(directory);
@@ -2863,7 +2851,7 @@ mod tests {
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(KeyCode::F4);
         app.update();
-        assert!(app.world().resource::<reading::Settings>().enabled);
+        assert!(app.world().resource::<reading::Settings>().frost);
         assert!(!app.world().resource::<Tablet>().is_open());
         let editor = app.world_mut().spawn(EditableText::default()).id();
         app.world_mut()
@@ -2877,7 +2865,7 @@ mod tests {
             .press(KeyCode::F4);
         app.update();
         assert!(
-            app.world().resource::<reading::Settings>().enabled,
+            app.world().resource::<reading::Settings>().frost,
             "F4 must not steal editor input"
         );
         let volume = app.world().resource::<city_audio::Settings>().volume;
@@ -2911,8 +2899,8 @@ mod tests {
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(KeyCode::F4);
         app.update();
-        assert!(!app.world().resource::<reading::Settings>().enabled);
-        assert!(!reading::Settings::load().enabled);
+        assert!(!app.world().resource::<reading::Settings>().frost);
+        assert!(!reading::Settings::load().frost);
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .reset_all();
@@ -2924,11 +2912,11 @@ mod tests {
         assert!(
             actions
                 .iter(app.world())
-                .any(|action| matches!(action, Action::ReadingEnabled))
+                .any(|action| matches!(action, Action::ToggleFrost))
         );
-        app.world_mut().resource_mut::<Tablet>().action = Some(Action::ReadingEnabled);
+        app.world_mut().resource_mut::<Tablet>().action = Some(Action::ToggleFrost);
         app.update();
-        assert!(app.world().resource::<reading::Settings>().enabled);
+        assert!(app.world().resource::<reading::Settings>().frost);
     }
 
     #[test]

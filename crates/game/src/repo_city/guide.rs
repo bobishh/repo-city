@@ -118,11 +118,11 @@ pub(super) fn advance(
         tour.step = match tour.step {
             Step::Look if pilot.captured => Step::Travel,
             Step::Travel if navigation.is_flying() && !navigation.overview() => Step::Arriving,
-            Step::Arriving if !navigation.is_flying() && !reading.enabled => {
+            Step::Arriving if !navigation.is_flying() && !reading.frost => {
                 Step::Finish(time.elapsed_secs())
             }
             Step::Arriving if !navigation.is_flying() => Step::Wash,
-            Step::Wash if !reading.enabled || review.washing && review.nozzle > 0.85 => {
+            Step::Wash if !reading.frost || review.washing && review.nozzle > 0.85 => {
                 Step::Finish(time.elapsed_secs())
             }
             Step::Finish(started) if time.elapsed_secs() > started + 9. => Step::Off,
@@ -193,7 +193,7 @@ const NAVIGATION: &[(&str, &str)] = &[
 
 #[cfg(not(target_arch = "wasm32"))]
 const READING: &[(&str, &str)] = &[
-    ("F4", "Toggle reading mode; timers pause while off"),
+    ("F4", "Toggle frost on unread code"),
     ("Scroll / PgUp / PgDn", "Read along the wall"),
     ("Home", "Frame the file"),
     ("/", "Find text on the aimed wall or find a file"),
@@ -360,7 +360,7 @@ pub(super) fn draw_controls(parent: &mut ChildSpawnerCommands, world: Option<&Wo
         ("Enter / Shift+Enter", "Next or previous match"),
         ("G / B / Q", "Open diff, blame, or switch snapshot side"),
         ("Z / X", "Fold or unfold the aimed block"),
-        ("F4", "Toggle reading mode"),
+        ("F4", "Toggle frost on unread code"),
     ];
     const LIBRARY_REVIEW: &[(&str, &str)] = &[
         ("0 / 1–9", "Select heat or a paint"),
