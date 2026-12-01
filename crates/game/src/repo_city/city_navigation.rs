@@ -1267,14 +1267,13 @@ pub(super) fn navigate(
         .filter(|aim| {
             let file = &repo.0.files[aim.index];
             let size = listing::block_size(file);
-            nearest.near_source != Some(aim.index)
-                && !aim.within_tool_reach(
-                    file,
-                    size,
-                    camera.translation,
-                    nearest.file_distance,
-                    (aim.index == explorer.selected).then_some(listing.frame),
-                )
+            !aim.within_tool_reach(
+                file,
+                size,
+                camera.translation,
+                nearest.file_distance,
+                (aim.index == explorer.selected).then_some(listing.frame),
+            )
         });
     let target = if let Some(aim) = menu.destination.take() {
         Some((aim.index, Some(aim), None))

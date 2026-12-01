@@ -194,9 +194,10 @@ test("shows the guide once and keeps it available from the help button", async (
   await gpuClick(page, guide.getByRole("button", { includeHidden: true, name: "Settings" }));
   const settings = page.locator("#review-dialog");
   await expect(settings).toContainText("Brysbaert");
-  await expect(settings.getByLabel("Reading mode", { exact: true })).not.toBeChecked();
-  await gpuClick(page, settings.getByLabel("Reading mode", { exact: true }));
-  await expect(settings.getByLabel("Reading mode", { exact: true })).toBeChecked();
+  await expect(settings.getByLabel("Frost unread code", { exact: true })).not.toBeChecked();
+  await expect(settings.getByLabel("Source always visible", { exact: true })).toHaveCount(0);
+  await gpuClick(page, settings.getByLabel("Frost unread code", { exact: true }));
+  await expect(settings.getByLabel("Frost unread code", { exact: true })).toBeChecked();
   await expect(settings.getByLabel("Lines per reading block")).toHaveValue("6");
   await gpuFill(page, settings.getByLabel("Lines per reading block"), "0");
   await expect(settings.locator(".review-reading [role=status]")).toContainText("positive whole number");
@@ -209,7 +210,7 @@ test("shows the guide once and keeps it available from the help button", async (
   await expect(settings.locator(".review-reading [role=status]")).toContainText("Saved");
   await gpuSelect(page, settings.getByLabel("Read credit"), "immediate");
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem("repo-city-reading-v1"))))
-    .toEqual({enabled: true, mode: "immediate", block_kind: "function", auto_advance: true, show_all_source: false, block_lines: 1, min_seconds: null, max_seconds: 5.5, fly_to_font_px: 14});
+    .toEqual({frost: true, mode: "immediate", block_kind: "function", auto_advance: true, block_lines: 1, min_seconds: null, max_seconds: 5.5, fly_to_font_px: 14});
   await page.keyboard.press("Escape", { delay: 120 });
   await expectClosed(page);
   await page.evaluate(() => localStorage.removeItem("repo-city-guide-v1"));

@@ -70,10 +70,6 @@ impl Listing {
         delta: f32,
         settings: reading::Settings,
     ) -> Vec<progress::Mark> {
-        if !settings.enabled {
-            self.observed = None;
-            return Vec::new();
-        }
         if view.lines.is_empty()
             || view.lines.iter().all(|(before, line)| {
                 self.revealed
@@ -191,11 +187,6 @@ pub(crate) fn update(
     set: Res<WorldSet>,
     nearest: Res<Nearest>,
 ) {
-    if !settings.enabled {
-        listing.observed = None;
-        listing.wash_preview = None;
-        return;
-    }
     let mut guided_focus = false;
     let view = (|| {
         let (camera, window) = (camera.single().ok()?, windows.single().ok()?);
@@ -231,18 +222,21 @@ pub(crate) fn update(
                 // Only the headlamp earns source credit, including in the always-visible setting.
                 return None;
             }
-            if (settings.show_all_source
+            if (settings.source_is_visible()
                 || listing.guided == Some((explorer.selected, explorer.before)))
                 && !review.tablet_open
             {
-                let count = explorer.source_layout.len();
-                let side = WallSide::new(file, count, face, block_size(file));
-                let hit = listing.readable_hit(&explorer, &side, camera, count, &prepared)?;
-                let row = side.wall.row(hit.y, count);
                 guided_focus = true;
-                if let Some(mark) =
-                    listing.advance_wash(&explorer, file, row, time.delta_secs(), *settings)
-                {
+                if let Some(mark) = lamp::source(
+                    &mut listing,
+                    &explorer,
+                    file,
+                    camera,
+                    aspect,
+                    time.delta_secs(),
+                    *settings,
+                    &prepared,
+                ) {
                     progress.mark(mark, true);
                 }
             }
@@ -344,7 +338,7 @@ pub(crate) fn update(
         }
         Some(Viewed { rows, lines })
     })();
-    if (settings.show_all_source || listing.guided.is_some()) && !guided_focus {
+    if !set.is_abyss() && (settings.source_is_visible() || listing.guided.is_some()) && !guided_focus {
         listing.wash_preview = None;
     }
     if let Some(view) = view {
@@ -388,36 +382,35 @@ mod tests {
     }
 
     #[test]
-    fn disabling_reading_pauses_diff_and_blame_credit_without_resetting_time() {
+    fn diff_and_blame_keep_tracking_when_frost_is_turned_off() {
         let file = super::super::tests::fixture_file();
         let mut explorer = Explorer::new(0);
         explorer.set_highlighted(syntax::highlight("test.rs", "new value\n"));
-        let enabled = reading::Settings {
-            enabled: true,
+        let frosted = reading::Settings {
+            frost: true,
             min_seconds: Some(1.),
             max_seconds: Some(1.),
             ..default()
         };
-        let disabled = reading::Settings {
-            enabled: false,
-            ..enabled
+        let clear = reading::Settings {
+            frost: false,
+            ..frosted
         };
         let mut listing = Listing::default();
         assert!(
             listing
-                .advance_seen(&explorer, &file, view(), 0.4, enabled)
+                .advance_seen(&explorer, &file, view(), 0.4, frosted)
                 .is_empty()
         );
         assert!(
             listing
-                .advance_seen(&explorer, &file, view(), 30., disabled)
+                .advance_seen(&explorer, &file, view(), 0.4, clear)
                 .is_empty()
         );
-        assert!(listing.observed.is_none());
         assert!(listing.revealed.is_empty());
         assert_eq!(
             listing
-                .advance_seen(&explorer, &file, view(), 0.61, enabled)
+                .advance_seen(&explorer, &file, view(), 0.21, clear)
                 .len(),
             2
         );
@@ -431,7 +424,7 @@ mod tests {
             Comparison::new("test.rs", "old value\nunseen\n", "new value\nunseen\n").unwrap(),
         ));
         let settings = reading::Settings {
-            enabled: true,
+            frost: true,
             min_seconds: Some(1.),
             max_seconds: Some(1.),
             ..default()

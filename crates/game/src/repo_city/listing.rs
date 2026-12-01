@@ -1085,11 +1085,6 @@ impl Listing {
         delta: f32,
         settings: reading::Settings,
     ) -> Option<progress::Mark> {
-        if !settings.enabled {
-            self.stop_water();
-            self.observed = None;
-            return None;
-        }
         if rows.is_empty()
             || rows
                 .clone()
@@ -1589,10 +1584,6 @@ pub(super) fn wash_stream(
     set: Res<WorldSet>,
     windows: Query<&Window, With<PrimaryWindow>>,
 ) {
-    if !settings.enabled {
-        listing.stop_water();
-        return;
-    }
     if set.is_abyss() {
         let active = camera
             .single()
@@ -1634,7 +1625,7 @@ pub(super) fn wash_stream(
         }
         return;
     }
-    if listing.show_all_source || listing.guided == Some((explorer.selected, explorer.before)) {
+    if settings.source_is_visible() || listing.guided == Some((explorer.selected, explorer.before)) {
         listing.water_on = false;
         return;
     }
@@ -3036,7 +3027,7 @@ mod tests {
         let rows = explorer.source_layout.visual_rows(0);
         assert!(rows.len() > 1);
         let settings = reading::Settings {
-            enabled: true,
+            frost: true,
             block_lines: 1,
             block_kind: reading::BlockKind::Lines,
             min_seconds: Some(1.),
@@ -3535,7 +3526,7 @@ mod tests {
             &"let sample = 1;\n".repeat(48),
         ));
         let settings = reading::Settings {
-            enabled: true,
+            frost: true,
             block_lines: 48,
             block_kind: reading::BlockKind::Lines,
             min_seconds: Some(1.),
@@ -3800,7 +3791,7 @@ mod tests {
     }
 
     #[test]
-    fn disabled_reading_pauses_source_credit_without_losing_accumulated_time() {
+    fn source_credit_continues_when_frost_is_turned_off() {
         let file = fixture_with_rows(24);
         let mut explorer = Explorer::new(0);
         explorer.set_highlighted(syntax::highlight("test.rs", "let value = 1;\n"));
@@ -3808,7 +3799,7 @@ mod tests {
             "enabled": true, "min_seconds": 1, "max_seconds": 1
         }))
         .unwrap();
-        let disabled: reading::Settings = serde_json::from_value(serde_json::json!({
+        let clear: reading::Settings = serde_json::from_value(serde_json::json!({
             "enabled": false, "min_seconds": 1, "max_seconds": 1
         }))
         .unwrap();
@@ -3820,14 +3811,13 @@ mod tests {
         );
         assert!(
             listing
-                .advance_wash(&explorer, &file, 0, 30., disabled)
+                .advance_wash(&explorer, &file, 0, 0.4, clear)
                 .is_none()
         );
         assert_eq!(listing.counts(&explorer).0, 0);
-        assert!(listing.wash_fraction_remaining().is_none());
         assert!(
             listing
-                .advance_wash(&explorer, &file, 0, 0.61, settings)
+                .advance_wash(&explorer, &file, 0, 0.21, clear)
                 .is_some()
         );
         assert_eq!(listing.counts(&explorer).0, 1);
@@ -3842,7 +3832,7 @@ mod tests {
             "let value = 1;\nlet other = 2;\n",
         ));
         let settings = reading::Settings {
-            enabled: true,
+            frost: true,
             block_lines: 1,
             min_seconds: Some(1.),
             max_seconds: Some(1.),
@@ -3919,7 +3909,7 @@ mod tests {
         let mut explorer = Explorer::new(0);
         explorer.set_highlighted(syntax::highlight("test.rs", "let value = 1;\n"));
         let settings = reading::Settings {
-            enabled: true,
+            frost: true,
             min_seconds: Some(1.),
             max_seconds: Some(1.),
             ..default()
@@ -3957,7 +3947,7 @@ mod tests {
             "let a = 1;\nlet longer_name = calculate_something(argument);\n}\n",
         ));
         let settings = reading::Settings {
-            enabled: true,
+            frost: true,
             block_lines: 1,
             min_seconds: None,
             max_seconds: None,
@@ -4011,7 +4001,7 @@ mod tests {
         let mut explorer = Explorer::new(0);
         explorer.set_highlighted(syntax::highlight("test.rs", &"let x = 1;\n".repeat(24)));
         let settings = reading::Settings {
-            enabled: true,
+            frost: true,
             block_lines: 6,
             min_seconds: None,
             max_seconds: None,
@@ -4083,7 +4073,7 @@ mod tests {
         let mut explorer = Explorer::new(0);
         explorer.set_highlighted(syntax::highlight("test.rs", "let first = 1;\n"));
         let settings = reading::Settings {
-            enabled: true,
+            frost: true,
             min_seconds: Some(1.),
             max_seconds: Some(1.),
             ..default()

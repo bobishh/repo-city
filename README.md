@@ -255,8 +255,9 @@ Source, diff and blame walls wrap long code to their available text width for
 every language. Blame reserves space for attribution while history loads.
 Continuation rows keep the original line number for notes, search and links.
 
-Reading mode starts off, with source visible and timers paused. Enable it in
-**Settings → Reading → Reading mode** or press **F4** on desktop.
+Source starts clear, and reading progress is recorded for focused, readable
+lines. Choose **Settings → Reading → Frost unread code** or press **F4** on
+desktop to put unread source behind frosted glass.
 **F10** mutes Repo City audio, including room audio and Codex voice.
 Press it again to restore sound. Use Antigravity's terminal controls for its audio.
 
@@ -276,16 +277,15 @@ Reading a close diff or blame wall uses the same timer and reveals only its visi
 Function blocks do not nest: an outer function owns its entire source interval,
 including callbacks inside it. Moving between those lines keeps the same block
 and reading estimate. Fixed fallback blocks stop at function boundaries.
-Unread source remains visible through blurred glass, including its indentation and
-syntax colors. The heat tool clears the current reading block; leaving an unfinished
+With frost on, unread source shows its indentation and syntax colors through blurred
+glass. The heat tool clears the current reading block; leaving an unfinished
 block frosts it again. The countdown around the cursor shows the remaining reading
 time. Completed reading persists; unfinished time pauses and resumes within the session.
 The compact heater and its short warm pulse leave the code clear of a water stream.
 
 Accepted agent navigation and comment **Fly to line** actions open the target range
 immediately. A warm highlight fades after arrival; showing code does not mark it read.
-Native **Follow agent** opts into navigation from explicit file activity. **Source
-always visible** in Settings shows all code while retaining separate reading progress.
+Native **Follow agent** opts into navigation from explicit file activity.
 
 Delayed mode estimates seconds as `effective non-whitespace characters × 60 / (238 × 4.6)`
 for the selected block. Consecutive copies of one character count once, so a
