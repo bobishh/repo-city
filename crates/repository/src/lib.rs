@@ -377,11 +377,11 @@ impl Repository {
                 (name, files, columns, size)
             })
             .collect::<Vec<_>>();
-        let boxes = plans
+        let plots = plans
             .iter()
-            .map(|(_, _, _, size)| *size)
+            .map(|(name, _, _, size)| (name.as_str(), *size))
             .collect::<Vec<_>>();
-        let positions = pack_districts(&boxes);
+        let positions = pack_folders(&plots);
         self.districts.clear();
         for ((name, files, columns, size), [x, z]) in plans.into_iter().zip(positions) {
             for (row, slots) in files.chunks(columns).enumerate() {
@@ -498,9 +498,83 @@ impl Repository {
     }
 }
 
+// Pack each subtree as one rectangle before placing it beside its siblings.
+fn pack_folders(plots: &[(&str, [f32; 2])]) -> Vec<[f32; 2]> {
+    #[derive(Default)]
+    struct Folder {
+        parent: usize,
+        children: BTreeMap<String, usize>,
+        plot: Option<usize>,
+        position: [f32; 2],
+        size: [f32; 2],
+    }
+
+    let mut folders = vec![Folder::default()];
+    let mut positions = vec![[0., 0.]; plots.len()];
+    for (index, (path, _)) in plots.iter().enumerate() {
+        let mut folder = 0;
+        for component in path.split('/').filter(|part| !part.is_empty()) {
+            folder = if let Some(&child) = folders[folder].children.get(component) {
+                child
+            } else {
+                let child = folders.len();
+                folders.push(Folder {
+                    parent: folder,
+                    ..Folder::default()
+                });
+                folders[folder].children.insert(component.to_owned(), child);
+                child
+            };
+        }
+        folders[folder].plot = Some(index);
+    }
+
+    for index in (0..folders.len()).rev() {
+        let children: Vec<_> = folders[index].children.values().copied().collect();
+        let plot = folders[index].plot;
+        let boxes: Vec<_> = plot
+            .map(|plot| plots[plot].1)
+            .into_iter()
+            .chain(children.iter().map(|&child| folders[child].size))
+            .collect();
+        let mut slots = pack_districts(&boxes).into_iter();
+        let mut extent = [0.0_f32; 2];
+        let mut include = |[x, z]: [f32; 2], [w, d]: [f32; 2]| {
+            extent[0] = extent[0].max(x + w);
+            extent[1] = extent[1].max(z + d);
+        };
+        if let Some(plot) = plot {
+            let position = slots.next().expect("folder's own files");
+            positions[plot] = position;
+            include(position, plots[plot].1);
+        }
+        for (child, position) in children.into_iter().zip(slots) {
+            folders[child].position = position;
+            include(position, folders[child].size);
+        }
+        folders[index].size = extent;
+    }
+
+    for index in 0..folders.len() {
+        if index != 0 {
+            let parent = folders[folders[index].parent].position;
+            folders[index].position[0] += parent[0];
+            folders[index].position[1] += parent[1];
+        }
+        if let Some(plot) = folders[index].plot {
+            positions[plot][0] += folders[index].position[0];
+            positions[plot][1] += folders[index].position[1];
+        }
+    }
+    positions
+}
+
 // Pack rectangles on shelves from largest to smallest depth. Evaluate several
 // widths to keep the full plan compact even when folder sizes vary widely.
 fn pack_districts(boxes: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    if boxes.len() <= 1 {
+        return vec![[0., 0.]; boxes.len()];
+    }
     const STREET: f32 = 17.;
     let mut order = (0..boxes.len()).collect::<Vec<_>>();
     order.sort_by(|&a, &b| {
@@ -556,6 +630,37 @@ pub fn cut_lines(source: &str, start: u32, end: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sibling_districts_fit_inside_their_own_folder_without_interleaving() {
+        let plots = [
+            ("app", [36., 36.]),
+            ("app/src/api", [68., 88.]),
+            ("app/src/ui", [41., 50.]),
+            ("assets/fonts", [130., 44.]),
+            ("assets/images", [80., 140.]),
+            ("tools", [36., 36.]),
+        ];
+        let positions = pack_folders(&plots);
+        let bounds = |range: std::ops::Range<usize>| {
+            range.fold(
+                ([f32::INFINITY; 2], [0.0_f32; 2]),
+                |(mut min, mut max), i| {
+                    for axis in 0..2 {
+                        min[axis] = min[axis].min(positions[i][axis]);
+                        max[axis] = max[axis].max(positions[i][axis] + plots[i].1[axis]);
+                    }
+                    (min, max)
+                },
+            )
+        };
+        let (app_min, app_max) = bounds(0..3);
+        let (assets_min, assets_max) = bounds(3..5);
+        assert!((0..2).any(|axis| {
+            app_max[axis] + 17. <= assets_min[axis] || assets_max[axis] + 17. <= app_min[axis]
+        }));
+        assert_eq!(positions, pack_folders(&plots));
+    }
 
     #[test]
     fn recent_changes_keep_the_latest_commit_and_exact_paths() {

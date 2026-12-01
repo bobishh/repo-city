@@ -20,6 +20,8 @@ mod canvas;
 #[cfg(not(target_arch = "wasm32"))]
 mod city_audio;
 mod city_boards;
+#[cfg(not(target_arch = "wasm32"))]
+mod city_folders;
 mod city_menu;
 mod city_navigation;
 mod city_stream;
@@ -373,6 +375,8 @@ struct Nearest {
     file_distance: f32,
     near_source: Option<usize>,
     district: Option<usize>,
+    #[cfg(not(target_arch = "wasm32"))]
+    folder: Option<usize>,
     district_point: Option<Vec2>,
     screen: Option<(Vec2, Vec2)>,
     function: Option<usize>,
@@ -770,6 +774,15 @@ fn install_city(app: &mut App, args: &[String]) {
     if !app.world().resource::<WorldSet>().is_abyss() {
         app.add_systems(Startup, district::setup);
         app.add_systems(Update, district::reflect.after(listing::draw_overview));
+        #[cfg(not(target_arch = "wasm32"))]
+        app.init_resource::<city_folders::Folders>()
+            .add_systems(
+                Update,
+                city_folders::sync
+                    .after(file_facade::lower_unchanged)
+                    .before(targeting),
+            )
+            .add_systems(Update, city_folders::draw.after(city_navigation::draw));
         #[cfg(not(target_arch = "wasm32"))]
         app.init_resource::<demolition::Demolition>().add_systems(
             Update,
@@ -1370,6 +1383,10 @@ fn spawn_city(
         Res<WorldSet>,
         Option<Res<world_set::abyss::scene::Seafloor>>,
     ),
+    #[cfg(not(target_arch = "wasm32"))] (mut navigation, windows): (
+        ResMut<city_navigation::Navigation>,
+        Query<&Window, With<PrimaryWindow>>,
+    ),
     mut explorer: ResMut<Explorer>,
     mut progress: ResMut<progress::Progress>,
     palette: Res<Palette>,
@@ -1425,6 +1442,18 @@ fn spawn_city(
                     frame,
                 )
             });
+        #[cfg(not(target_arch = "wasm32"))]
+        if !set.is_abyss() && explorer.resume_on_open && !repo.0.districts.is_empty() {
+            let aspect = windows
+                .single()
+                .map_or(16. / 9., |window| window.width() / window.height().max(1.));
+            *pose = navigation.open_project_map(
+                *pose,
+                &repo.0,
+                aspect,
+                file_facade::ChangesOnly::starts_filtered(&repo.0),
+            );
+        }
         pilot.captured = false;
         pilot.walk = None;
         pilot.landing_warning_until = 0.;
@@ -2023,6 +2052,7 @@ fn targeting(
     navigation: Res<city_navigation::Navigation>,
     listing: Res<listing::Listing>,
     mut map_hover: Local<Option<(Vec3, Vec3, Option<usize>)>>,
+    #[cfg(not(target_arch = "wasm32"))] folders: Option<Res<city_folders::Folders>>,
 ) {
     nearest.lamp_file = None;
     let Ok((projection, camera, pilot)) = camera.single() else {
@@ -2053,9 +2083,22 @@ fn targeting(
     nearest.hunk = None;
     nearest.near_source = None;
     nearest.district = None;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        nearest.folder = None;
+    }
     nearest.district_point = None;
     if navigation.overview_level() == Some(city_navigation::Overview::Project) {
         if nearest.screen.is_some() {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(folders) = folders {
+                if let Some(point) = city_stream::district_ground_point(origin, direction) {
+                    (nearest.folder, nearest.district) =
+                        folders.target(navigation.folder_scope(), point, &repo.0);
+                }
+                nearest.file_distance = f32::INFINITY;
+                return;
+            }
             if repo.is_changed()
                 || map_hover
                     .as_ref()
@@ -2610,6 +2653,8 @@ fn hud(
     #[cfg(not(target_arch = "wasm32"))] native: (
         Res<review_notes::Review>,
         Res<live_worktree::Live>,
+        Res<file_facade::ChangesOnly>,
+        Option<Res<city_folders::Folders>>,
     ),
     mut label: Query<(&mut Text, &mut TextColor, &mut Node), With<TargetLabel>>,
     #[cfg(not(target_arch = "wasm32"))] mut gauges: Query<
@@ -2634,29 +2679,33 @@ fn hud(
         let target = if !picker.is_open()
             && (navigation.overview() || listing::Listing::visible(&explorer, &navigation))
         {
-            nearest
-                .district
-                .map(|index| {
-                    (
-                        repo.0.districts[index].name.as_str(),
-                        district::beacon_ink(index),
-                    )
-                })
-                .or_else(|| {
-                    nearest
-                        .file
-                        .filter(|aim| {
-                            navigation.overview()
-                                || aim.index != explorer.selected
-                                || aim.surface.is_none()
-                                || nearest.file_distance > 24.
-                        })
-                        .map(|aim| aim.index)
-                        .map(|index| {
-                            let path = repo.0.files[index].path.as_str();
-                            (path, file_facade::INK[file_facade::kind(path)])
-                        })
-                })
+            let district = nearest.district.map(|index| {
+                (
+                    repo.0.districts[index].name.as_str(),
+                    district::beacon_ink(index),
+                )
+            });
+            #[cfg(not(target_arch = "wasm32"))]
+            let district = nearest
+                .folder
+                .and_then(|index| native.3.as_ref()?.region(index))
+                .map(|region| (region.path.as_str(), [0.65, 0.87, 0.82]))
+                .or(district);
+            district.or_else(|| {
+                nearest
+                    .file
+                    .filter(|aim| {
+                        navigation.overview()
+                            || aim.index != explorer.selected
+                            || aim.surface.is_none()
+                            || nearest.file_distance > 24.
+                    })
+                    .map(|aim| aim.index)
+                    .map(|index| {
+                        let path = repo.0.files[index].path.as_str();
+                        (path, file_facade::INK[file_facade::kind(path)])
+                    })
+            })
         } else {
             None
         };
@@ -2726,7 +2775,7 @@ fn hud(
             text.set_if_neq(Text::new(format!("Files visited {city}/{total}")));
             continue;
         }
-        let (review, live) = &native;
+        let (review, live, filter, _) = &native;
         let value = if top {
             let name = repository.github.as_ref().map_or_else(
                 || {
@@ -2739,7 +2788,9 @@ fn hud(
                 },
                 native_github::Target::label,
             );
-            if repo.0.is_worktree() {
+            if navigation.overview() && !navigation.folder_scope().is_empty() {
+                format!("{name} · {}", navigation.folder_scope())
+            } else if repo.0.is_worktree() {
                 format!("{name} · WORKTREE")
             } else {
                 name
@@ -2755,14 +2806,31 @@ fn hud(
                 .or_else(|| review.auto_publish.then(|| "Auto-publish on".into()))
                 .unwrap_or_default()
         } else if bottom {
-            live.last_touched(time.elapsed_secs_f64())
-                .filter(|(_, age)| *age < 8)
-                .map(|(path, _)| {
-                    let filename = path.rsplit('/').next().unwrap_or(path);
-                    format!("Updated {filename}    L to fly")
-                })
-                .or_else(|| walk_hint.map(str::to_owned))
-                .unwrap_or_default()
+            if navigation.overview() {
+                let mut hint = navigation.prompt(&explorer);
+                if navigation.overview_level() == Some(city_navigation::Overview::Project)
+                    && !navigation.folder_scope().is_empty()
+                {
+                    hint.push_str(" · M shows the project map");
+                }
+                if filter.available {
+                    hint.push_str(if filter.enabled {
+                        " · F shows the whole city"
+                    } else {
+                        " · F shows changes only"
+                    });
+                }
+                hint
+            } else {
+                live.last_touched(time.elapsed_secs_f64())
+                    .filter(|(_, age)| *age < 8)
+                    .map(|(path, _)| {
+                        let filename = path.rsplit('/').next().unwrap_or(path);
+                        format!("Updated {filename}    L to fly")
+                    })
+                    .or_else(|| walk_hint.map(str::to_owned))
+                    .unwrap_or_default()
+            }
         } else {
             continue;
         };

@@ -100,6 +100,12 @@ The app uses Git to fetch snapshots and the GitHub API for review comments.
 In large repositories the city loads nearby buildings as you fly. File search
 still covers the entire comparison.
 
+On desktop, the City opens on the project map. Click a folder to zoom into its
+contents, then click a building to open its code. **M** returns from a nested
+folder to the project map, and **Esc** returns to the flight view. A commit or
+pull request with changes starts with only changed files visible. Press **F**
+to show the whole city again.
+
 ### Repo Polis
 
 Add `?world=repo-polis` to the web URL to open the library directly, or

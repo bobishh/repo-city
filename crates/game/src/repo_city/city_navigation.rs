@@ -247,6 +247,11 @@ pub(super) struct Navigation {
     hop: Option<Hop>,
     redraw: bool,
     overview: Option<(Overview, Transform)>,
+    project_filtered: Option<bool>,
+    #[cfg(not(target_arch = "wasm32"))]
+    project_folder: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    proximity: Proximity,
     return_from_district: bool,
     history: History,
     changes: changes::ReviewRoute,
@@ -259,6 +264,54 @@ pub(super) struct Navigation {
 pub(super) enum Overview {
     District,
     Project,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Proximity {
+    candidate: Option<(usize, f64)>,
+    loading: Option<(usize, native_github::Job<Explorer>)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Proximity {
+    fn ready(&mut self, index: Option<usize>, now: f64, repo: &Repository) -> Option<Explorer> {
+        if self.candidate.map(|(candidate, _)| candidate) != index {
+            self.candidate = index.map(|index| (index, now));
+        }
+        if let Some((loaded, result)) = self
+            .loading
+            .as_ref()
+            .and_then(|(loaded, job)| job.take().map(|result| (*loaded, result)))
+        {
+            self.loading = None;
+            if index == Some(loaded) {
+                return result.ok();
+            }
+        }
+        if self.loading.is_none()
+            && let Some((index, since)) = self.candidate
+            && now - since >= 0.14
+        {
+            let snapshot = Repository {
+                root: repo.root.clone(),
+                revision: repo.revision.clone(),
+                baseline: repo.baseline.clone(),
+                files: vec![repo.files[index].clone()],
+                districts: Vec::new(),
+            };
+            self.loading = Some((
+                index,
+                native_github::Job::spawn(move || {
+                    let mut explorer = Explorer::new(0);
+                    explorer.open(&snapshot, 0);
+                    explorer.selected = index;
+                    Ok(explorer)
+                }),
+            ));
+        }
+        None
+    }
 }
 
 #[derive(Default)]
@@ -333,7 +386,39 @@ impl Navigation {
         self.overview.map(|(level, _)| level)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn open_project_map(
+        &mut self,
+        origin: Transform,
+        repo: &Repository,
+        aspect: f32,
+        filtered: bool,
+    ) -> Transform {
+        self.overview = Some((Overview::Project, origin));
+        self.project_filtered = Some(filtered);
+        self.project_folder.clear();
+        project_view_filtered(repo, aspect, filtered)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn folder_scope(&self) -> &str {
+        &self.project_folder
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn after_worktree_refresh(&self) -> Self {
+        Self {
+            overview: self.overview,
+            return_from_district: self.return_from_district,
+            project_filtered: self.project_filtered,
+            project_folder: self.project_folder.clone(),
+            ..default()
+        }
+    }
+
     fn cycle_overview(&mut self, camera: Transform) -> (Option<Overview>, Transform) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.project_folder.clear();
         let return_from_district = std::mem::take(&mut self.return_from_district);
         let (level, origin) = match self.overview.take() {
             None => (Some(Overview::District), camera),
@@ -437,7 +522,7 @@ impl Navigation {
         }
         if let Some((level, _)) = self.overview {
             return match level {
-                Overview::Project => "Click a district to approach its files · Esc resumes flight",
+                Overview::Project => "Click a folder · Esc leaves the map",
                 Overview::District if self.return_from_district => {
                     "Click a building to read its code · Esc resumes flight"
                 }
@@ -604,7 +689,31 @@ fn district_approach(
     view
 }
 
+#[cfg(test)]
 fn project_view(repo: &Repository, aspect: f32) -> Transform {
+    project_view_filtered(repo, aspect, false)
+}
+
+fn project_view_filtered(repo: &Repository, aspect: f32, filtered: bool) -> Transform {
+    if filtered {
+        let mut min = Vec2::splat(f32::INFINITY);
+        let mut max = Vec2::splat(f32::NEG_INFINITY);
+        let mut roof = 0.0_f32;
+        for file in repo
+            .files
+            .iter()
+            .filter(|file| file.change != Change::Unchanged)
+        {
+            let point = Vec2::from_array(file.position);
+            let size = listing::block_size(file);
+            min = min.min(point - size.xz() * 0.5);
+            max = max.max(point + size.xz() * 0.5);
+            roof = roof.max(size.y);
+        }
+        if min.is_finite() {
+            return overview_view(min, max, roof, aspect);
+        }
+    }
     let (min, max) = repo.districts.iter().fold(
         (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
         |(min, max), district| {
@@ -665,9 +774,10 @@ pub(super) fn navigate(
     mut review: Option<ResMut<review_notes::Review>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut camera: Query<(&mut Transform, &Pilot), PlayerCamera>,
-    #[cfg(not(target_arch = "wasm32"))] (mut links, mut agent_navigation): (
+    #[cfg(not(target_arch = "wasm32"))] (mut links, mut agent_navigation, folders): (
         Option<ResMut<file_links::Links>>,
         Option<ResMut<agent_navigation::Navigation>>,
+        Option<Res<city_folders::Folders>>,
     ),
 ) {
     if picker.is_open() || listing.turning() {
@@ -811,6 +921,7 @@ pub(super) fn navigate(
         #[cfg(not(target_arch = "wasm32"))]
         {
             navigation.review_job = None;
+            navigation.proximity = Proximity::default();
         }
         if navigation.history.scope.is_some()
             && navigation
@@ -844,6 +955,18 @@ pub(super) fn navigate(
             .record(&repo.0.files[explorer.selected].path);
     }
 
+    if keys.just_pressed(KeyCode::Escape)
+        && let Some((_, origin)) = navigation.overview.take()
+    {
+        listing.reset_view();
+        #[cfg(not(target_arch = "wasm32"))]
+        navigation.project_folder.clear();
+        navigation.return_from_district = false;
+        navigation.redraw = true;
+        navigation.overview_hop(*camera, origin);
+        return;
+    }
+
     if navigation.overview()
         && keys.any_just_pressed([
             KeyCode::ArrowLeft,
@@ -855,14 +978,30 @@ pub(super) fn navigate(
             KeyCode::KeyS,
             KeyCode::KeyD,
             KeyCode::Space,
-            KeyCode::Escape,
         ])
     {
         navigation.overview = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        navigation.project_folder.clear();
         navigation.hop = None;
         navigation.return_from_district = false;
         navigation.redraw = true;
         listing.reset_view();
+        return;
+    }
+
+    if navigation.overview_level() == Some(Overview::Project)
+        && navigation
+            .project_filtered
+            .is_some_and(|filtered| filtered != focus.enabled)
+        && !navigation.is_flying()
+    {
+        navigation.project_filtered = Some(focus.enabled);
+        #[cfg(not(target_arch = "wasm32"))]
+        navigation.project_folder.clear();
+        let aspect = window.width() / window.height().max(1.);
+        let end = project_view_filtered(&repo.0, aspect, focus.enabled);
+        navigation.overview_hop(*camera, end);
         return;
     }
 
@@ -876,6 +1015,15 @@ pub(super) fn navigate(
         explorer.comparison_mode = 0;
         explorer.rebuild = true;
         let aspect = window.width() / window.height().max(1.);
+        #[cfg(not(target_arch = "wasm32"))]
+        if navigation.overview_level() == Some(Overview::Project)
+            && !navigation.project_folder.is_empty()
+        {
+            navigation.project_folder.clear();
+            let end = project_view_filtered(&repo.0, aspect, focus.enabled);
+            navigation.overview_hop(*camera, end);
+            return;
+        }
         let (level, origin) = navigation.cycle_overview(*camera);
         let end = match level {
             Some(Overview::District) => {
@@ -895,7 +1043,12 @@ pub(super) fn navigate(
                     .unwrap_or(&repo.0.districts[0]);
                 district_view(district, &repo.0, aspect)
             }
-            Some(Overview::Project) => project_view(&repo.0, aspect),
+            Some(Overview::Project) => {
+                navigation.project_filtered = Some(focus.enabled);
+                #[cfg(not(target_arch = "wasm32"))]
+                navigation.project_folder.clear();
+                project_view_filtered(&repo.0, aspect, focus.enabled)
+            }
             None => origin,
         };
         navigation.overview_hop(*camera, end);
@@ -914,6 +1067,22 @@ pub(super) fn navigate(
                     || (pilot.shot && !keys.just_pressed(KeyCode::KeyK)))
         }
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    if navigation.overview_level() == Some(Overview::Project)
+        && approach_district
+        && !navigation.is_flying()
+        && let Some(region) = nearest
+            .folder
+            .and_then(|index| folders.as_ref()?.region(index))
+    {
+        let aspect = window.width() / window.height().max(1.);
+        navigation.project_folder.clone_from(&region.path);
+        navigation.overview_hop(
+            *camera,
+            overview_view(region.min, region.max, region.roof, aspect),
+        );
+        return;
+    }
     if approach_district
         && !navigation.is_flying()
         && let Some(district) = nearest
@@ -1368,14 +1537,28 @@ pub(super) fn navigate(
             hop.duration = hop.duration.min(1.65);
         }
         navigation.hop = Some(hop);
-    } else if !explorer.anchored
-        && explorer.comparison_mode == 0
-        && let Some(index) = nearest
-            .near_source
-            .filter(|&index| index != explorer.selected && focus.includes(&repo.0.files[index]))
-    {
-        listing.reset_view();
-        explorer.open(&repo.0, index);
+    } else {
+        let nearby = (!explorer.anchored
+            && explorer.comparison_mode == 0
+            && !navigation.overview())
+        .then_some(nearest.near_source)
+        .flatten()
+        .filter(|&index| index != explorer.selected && focus.includes(&repo.0.files[index]));
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(mut loaded) =
+            navigation
+                .proximity
+                .ready(nearby, time.elapsed_secs_f64(), &repo.0)
+        {
+            listing.reset_view();
+            loaded.resume_on_open = explorer.resume_on_open;
+            *explorer = loaded;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(index) = nearby {
+            listing.reset_view();
+            explorer.open(&repo.0, index);
+        }
     }
 }
 
