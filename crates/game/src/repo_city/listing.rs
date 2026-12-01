@@ -1625,7 +1625,8 @@ pub(super) fn wash_stream(
         }
         return;
     }
-    if settings.source_is_visible() || listing.guided == Some((explorer.selected, explorer.before)) {
+    if settings.source_is_visible() || listing.guided == Some((explorer.selected, explorer.before))
+    {
         listing.water_on = false;
         return;
     }

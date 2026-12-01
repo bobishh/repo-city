@@ -338,7 +338,10 @@ pub(crate) fn update(
         }
         Some(Viewed { rows, lines })
     })();
-    if !set.is_abyss() && (settings.source_is_visible() || listing.guided.is_some()) && !guided_focus {
+    if !set.is_abyss()
+        && (settings.source_is_visible() || listing.guided.is_some())
+        && !guided_focus
+    {
         listing.wash_preview = None;
     }
     if let Some(view) = view {
