@@ -307,6 +307,12 @@ pub(super) fn restore_session() -> Job<Option<Session>> {
         #[cfg(target_os = "macos")]
         {
             use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};
+            use security_framework::os::macos::keychain::SecKeychain;
+            // Legacy file-based keychains can prompt for a changed code signature even
+            // when the query skips items protected by LocalAuthentication.
+            let Ok(_interaction) = SecKeychain::disable_user_interaction() else {
+                return Ok(None);
+            };
             let result = ItemSearchOptions::new()
                 .class(ItemClass::generic_password())
                 .service(KEYCHAIN_SERVICE)
