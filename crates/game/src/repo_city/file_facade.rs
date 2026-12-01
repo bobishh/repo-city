@@ -12,6 +12,16 @@ pub(super) struct ChangesOnly {
 }
 
 impl ChangesOnly {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn starts_filtered(repo: &Repository) -> bool {
+        !repo.is_worktree()
+            && repo.baseline.is_some()
+            && repo
+                .files
+                .iter()
+                .any(|file| file.change != Change::Unchanged)
+    }
+
     pub(super) fn measure(&mut self, repo: &Repository) {
         self.available = comparison_available(repo);
         if !self.available {
@@ -88,6 +98,7 @@ pub(super) fn lower_unchanged(
     mut focus: ResMut<ChangesOnly>,
     mut explorer: ResMut<Explorer>,
     mut listing: ResMut<listing::Listing>,
+    #[cfg(not(target_arch = "wasm32"))] set: Option<Res<WorldSet>>,
     mut navigation: ResMut<city_navigation::Navigation>,
     mut comparison: Local<Option<(PathBuf, String, Option<String>)>>,
     mut parts: ParamSet<(
@@ -105,6 +116,16 @@ pub(super) fn lower_unchanged(
         if comparison.as_ref() != Some(&identity) {
             *comparison = Some(identity);
             focus.enabled = false;
+            #[cfg(not(target_arch = "wasm32"))]
+            if explorer.resume_on_open
+                && set
+                    .as_ref()
+                    .is_some_and(|set| !set.is_abyss() && !set.is_library())
+                && ChangesOnly::starts_filtered(&repo.0)
+            {
+                focus.enabled = true;
+                focus.lowered = 1.;
+            }
         }
     }
     if !focus.includes(&repo.0.files[explorer.selected])
@@ -114,7 +135,9 @@ pub(super) fn lower_unchanged(
         explorer.anchored = false;
         explorer.comparison_mode = 0;
         listing.reset_view();
-        *navigation = city_navigation::Navigation::default();
+        if !navigation.overview() {
+            *navigation = city_navigation::Navigation::default();
+        }
     }
     let target = f32::from(focus.enabled);
     if focus.lowered == target {

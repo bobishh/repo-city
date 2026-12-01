@@ -2402,6 +2402,7 @@ pub(super) fn draw(
         listing.source_tiles.preview_dirty = true;
     }
     let visible = Listing::in_city(&explorer)
+        && !navigation.overview()
         && (!navigation.guides_camera() || navigation.approaching_listing())
         && repo
             .0

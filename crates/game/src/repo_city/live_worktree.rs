@@ -256,6 +256,7 @@ pub(super) fn update(
     mut camera: Query<&mut Transform, PlayerCamera>,
     old_city: repository_picker::CityEntities,
     mut live: ResMut<Live>,
+    navigation: Option<Res<city_navigation::Navigation>>,
 ) {
     if !repo.0.is_worktree() {
         if live.session.is_some() {
@@ -379,6 +380,9 @@ pub(super) fn update(
         next_explorer,
         refreshed_files.as_ref(),
     );
+    if let Some(navigation) = navigation.filter(|navigation| navigation.overview()) {
+        commands.insert_resource(navigation.after_worktree_refresh());
+    }
     commands.insert_resource(listing.live_reset());
     live.refreshed_files = refreshed_files;
     live.keep_camera = true;
