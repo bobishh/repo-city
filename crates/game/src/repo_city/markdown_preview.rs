@@ -195,9 +195,9 @@ fn follow_links(
     sources: Query<&SourceFile>,
     parents: Query<&ChildOf>,
     repo: Option<Res<Repo>>,
-    reading: Res<reading::Settings>,
-    #[cfg(not(target_arch = "wasm32"))] mut preview: ResMut<Request>,
-    #[cfg(not(target_arch = "wasm32"))] mut image: ResMut<image_preview::Request>,
+    #[cfg(target_arch = "wasm32")] reading: Res<reading::Settings>,
+    #[cfg(target_arch = "wasm32")] scrolls: Query<&ScrollPosition, With<browser_tablet::Body>>,
+    #[cfg(not(target_arch = "wasm32"))] mut tablet: Option<ResMut<review_tablet::Tablet>>,
 ) {
     for signal in signals.read() {
         if signal.name != "open" {
@@ -249,17 +249,26 @@ fn follow_links(
         }) else {
             continue;
         };
-        let end = reading.block_lines as usize;
         #[cfg(target_arch = "wasm32")]
         {
             let _ = index;
-            open_browser(&file.path, source.before, 0, end, false);
+            let scroll = parents
+                .iter_ancestors(signal.target)
+                .find_map(|entity| scrolls.get(entity).ok());
+            preview_browser(
+                &file.path,
+                source.before,
+                0,
+                reading.block_lines as usize,
+                false,
+                scroll.map(|_| source.path.clone()),
+                scroll.map_or(0., |position| position.y),
+            );
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if image_preview::supported(&file.path) {
-            image.0 = Some((index, source.before));
-        } else {
-            preview.0 = Some((index, source.before, 0..end, false));
+        if let Some(tablet) = &mut tablet {
+            let _ = file;
+            tablet.follow_document_link(source, index);
         }
     }
 }
@@ -272,7 +281,20 @@ pub(super) struct Request(pub Option<(usize, bool, std::ops::Range<usize>, bool)
 #[wasm_bindgen::prelude::wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_namespace = ["globalThis", "repoCity"], js_name = previewMarkdown)]
-    pub(super) fn open_browser(path: &str, before: bool, start: usize, end: usize, edit: bool);
+    fn preview_browser(
+        path: &str,
+        before: bool,
+        start: usize,
+        end: usize,
+        edit: bool,
+        from: Option<String>,
+        offset: f32,
+    );
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn open_browser(path: &str, before: bool, start: usize, end: usize, edit: bool) {
+    preview_browser(path, before, start, end, edit, None, 0.);
 }
 
 pub(super) fn register(app: &mut App) {

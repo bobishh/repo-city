@@ -301,6 +301,8 @@ configurable preset, not a research-backed optimum. The Mac stores `mode`,
 `~/Library/Application Support/Repo City/reading.json`. A `null` bound has no limit.
 
 Reach the end of a Markdown or text preview to reveal the file's source wall.
+When a repository link opens another preview, **Back** returns to the previous
+file at the same page and scroll position.
 **P** also opens extensionless documents such as `UPSTREAM-LICENSE` and files
 with unknown extensions as plain text. Binary and non-UTF-8 data show an error
 inside VibePad. The image viewer supports PNG, JPEG, WebP, GIF, BMP, ICO,

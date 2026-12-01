@@ -1,6 +1,6 @@
 import { tabletView } from "./tablet-view.mjs";
 export function createTablet(dialog, canvas) {
-  let requestedFocus, dirty = true, counter = 0, state = { open: false, nodes: [] }, layout = { controls: [] };
+  let requestedFocus, requestedScroll, dirty = true, counter = 0, state = { open: false, nodes: [] }, layout = { controls: [] };
   const ids = new WeakMap(), elements = new Map(), images = new Map();
   const identify = element => {
     if (!ids.has(element)) { const id = String(++counter); ids.set(element, id); elements.set(id, element); element.dataset.tabletControl = id; }
@@ -11,6 +11,7 @@ export function createTablet(dialog, canvas) {
   return {
     visible, raised: visible,
     focus(element) { requestedFocus = identify(element); dirty = true; },
+    restoreScroll(offset) { requestedScroll = offset; dirty = true; },
     back() {
       const options = dialog.querySelector("[data-tablet-options]");
       if (!options) return false;
@@ -24,13 +25,13 @@ export function createTablet(dialog, canvas) {
     },
     close() {
       if (!visible()) return false;
-      dialog.close(); requestedFocus = undefined; images.clear(); dirty = true; return true;
+      dialog.close(); requestedFocus = requestedScroll = undefined; images.clear(); dirty = true; return true;
     },
     view() {
       if (!dirty) return "";
       dirty = false;
       for (const [id, element] of elements) if (!element.isConnected) elements.delete(id);
-      if (!visible()) { state = { open: false, nodes: [] }; return JSON.stringify(state); }
+      if (!visible()) { requestedScroll = undefined; state = { open: false, nodes: [] }; return JSON.stringify(state); }
       for (const image of dialog.querySelectorAll("img")) {
         const source = (image.dataset.previewSource ?? image.src);
         if (!source.startsWith("blob:") || images.has(source)) continue;
@@ -51,8 +52,8 @@ export function createTablet(dialog, canvas) {
       const nodes = tabletView(root, identify, images);
       const sources = new Set([...dialog.querySelectorAll("img")].map(image => (image.dataset.previewSource ?? image.src)));
       for (const source of images.keys()) if (!sources.has(source)) images.delete(source);
-      state = { open: true, title: root.querySelector("h2")?.textContent ?? "VibePad", focus: requestedFocus, nodes };
-      requestedFocus = undefined;
+      state = { open: true, title: root.querySelector("h2")?.textContent ?? "VibePad", focus: requestedFocus, scroll: requestedScroll, nodes };
+      requestedFocus = requestedScroll = undefined;
       return JSON.stringify(state);
     },
     layout(value) { layout = JSON.parse(value); },
