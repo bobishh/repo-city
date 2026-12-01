@@ -4,6 +4,8 @@ import { githubAccount, githubRequest, githubSignIn } from "./github-picker.mjs"
 import { readCommentText, replacementLimit } from "./pr-review.mjs";
 import { readProgress, writeProgress, readReview, saveReview, deleteReview } from "./progress.mjs";
 
+const previewViews = new Set(["markdown", "text", "source-editor", "image", "video"]);
+
 const make = (tag, text, attributes) => {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -49,6 +51,8 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
   let session, version = 0, selected = 0, pendingSlot = -1, busy = false, destination, fileDestination;
   let markdownRead;
   let previewUrl;
+  let currentPreview;
+  const previewTrail = [];
   let historySelection = { before: null, after: null };
   let historyPage = 1;
   let traceText = "", traceBuiltText = "", traceSelected, traceRequest, traceReport, tracePending = false;
@@ -58,9 +62,10 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
 
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
+    clearPreviewTrail();
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = undefined;
-    if (["markdown", "text", "source-editor", "image", "video"].includes(dialog.dataset.view)) {
+    if (previewViews.has(dialog.dataset.view)) {
       dialog.replaceChildren();
     }
     delete dialog.dataset.tablet;
@@ -85,6 +90,7 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
   }, { passive: false });
 
   function view(title, tag = "h2") {
+    if (!previewViews.has(dialog.dataset.view)) clearPreviewTrail();
     const heading = make(tag, title, { id: "review-title" });
     dialog.replaceChildren(heading);
     if ("tablet" in dialog.dataset) {
@@ -97,7 +103,10 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
       const putAway = button("×", dismissTablet);
       const pad = library() ? "Stone Pad" : "VibePad";
       putAway.className = "vibepad-put-away"; putAway.setAttribute("aria-label", `Put away ${pad}`);
-      bar.append(heading, gear, putAway);
+      bar.append(heading);
+      const back = previewBackButton();
+      if (back) bar.append(back);
+      bar.append(gear, putAway);
       const tabs = make("nav", undefined, { "aria-label": pad, class: "vibepad-tabs" });
       for (const [label, page, open] of [
         ["Files", "changed-files", changedFiles],
@@ -173,7 +182,31 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
     tablet.focus(editor);
   }
 
-  function previewMarkdown(path, load, kind = "markdown", edit = false) {
+  function clearPreviewTrail() {
+    currentPreview = undefined;
+    previewTrail.length = 0;
+  }
+
+  function previewBackButton() {
+    const previous = previewTrail.at(-1);
+    if (!previous) return null;
+    const back = button("‹ Back", () => renderPreview(previewTrail.pop()));
+    back.setAttribute("aria-label", `Back to ${previous.path}`);
+    return back;
+  }
+
+  function previewMarkdown(path, load, kind = "markdown", edit = false, from, offset) {
+    if (from && dialog.open && dialog.dataset.view === "markdown" && currentPreview?.path === from) {
+      previewTrail.push({ ...currentPreview, offset });
+    } else {
+      clearPreviewTrail();
+    }
+    renderPreview({ path, load, kind, edit, page: 0, read: new Set() });
+  }
+
+  function renderPreview(entry) {
+    const { path, load, kind, edit, read, offset } = entry;
+    currentPreview = entry;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = undefined;
     dialog.dataset.view = kind;
@@ -183,7 +216,7 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
     let content = make("article", kind === "video" ? "Loading video…" : "Loading document…",
       { class: "markdown-preview", "aria-live": "polite" });
     dialog.append(content);
-    if (kind === "video") actions(closeButton());
+    if (kind === "video") actions(previewBackButton(), closeButton());
     show();
     void load().then(({ text, mark, bytes, format, identity, displayText, pageOffsets }) => {
       if (!dialog.open || !content.isConnected) return;
@@ -208,7 +241,8 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
       }
       if (identity) {
         const openEditor = () => sourceEditor(path, text, identity, ({ range, displayText }) =>
-          previewMarkdown(path, async () => ({ text, mark, pageOffsets, identity: { ...identity, range }, displayText }), kind));
+          renderPreview({ path, kind, page: 0, read: new Set(),
+            load: async () => ({ text, mark, pageOffsets, identity: { ...identity, range }, displayText }) }));
         if (edit) { openEditor(); return; }
         const editButton = button("Edit", openEditor);
         content.before(editButton);
@@ -217,10 +251,8 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
       if (!visibleText.trim()) { content.textContent = "Empty document."; return; }
       const offsets = pageOffsets?.(visibleText) ?? [0, visibleText.length];
       const pages = offsets.length - 1;
-      const read = new Set();
-      let page = 0;
-      const previous = button("Previous page", () => showPage(page - 1));
-      const next = button("Next page", () => showPage(page + 1));
+      const previous = button("Previous page", () => showPage(entry.page - 1));
+      const next = button("Next page", () => showPage(entry.page + 1));
       const counter = make("span", "", { role: "status" });
       if (pages > 1) {
         const navigation = make("div", undefined, { class: "dialog-actions" });
@@ -228,7 +260,7 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
         content.before(navigation);
       }
       function showPage(index) {
-        page = index;
+        const page = entry.page = index;
         previous.disabled = page === 0;
         next.disabled = page === pages - 1;
         counter.textContent = `Page ${page + 1} of ${pages}`;
@@ -250,7 +282,8 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
         content.replaceWith(section);
         content = section;
       }
-      showPage(0);
+      showPage(Math.min(entry.page, pages - 1));
+      if (offset > 0) tablet.restoreScroll(offset);
     }).catch(error => {
       if (content.isConnected) content.textContent = error.message;
     });
@@ -453,6 +486,8 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
   }
 
   async function load(repository) {
+    if (currentPreview && dialog.open) close();
+    clearPreviewTrail();
     const { review, progressScope } = repository;
     const snapshot = JSON.parse(repository.snapshot);
     const account = githubAccount()?.login ?? null;

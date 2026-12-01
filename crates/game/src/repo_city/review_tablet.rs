@@ -43,6 +43,7 @@ pub(super) struct Tablet {
     reading_enabled: bool,
     status: String,
     document: Option<Document>,
+    document_trail: Vec<Document>,
     links_version: u64,
     image: Option<ImageView>,
     video: Option<super::video_preview::Preview>,
@@ -189,6 +190,7 @@ struct Document {
     result: Option<Result<LoadedDocument, String>>,
     content: Option<Entity>,
     page: usize,
+    restore_scroll: Option<f32>,
     read_pages: HashSet<usize>,
     before: bool,
     range: std::ops::Range<usize>,
@@ -303,6 +305,8 @@ enum Action {
     StartTour,
     EditDocument,
     DocumentPage(usize),
+    DocumentLink(usize),
+    DocumentBack,
     Connection(usize),
     TraceImport,
     TraceFollow,
@@ -390,6 +394,75 @@ impl Tablet {
         self.action = Some(Action::Switch(page));
     }
 
+    pub(super) fn follow_document_link(
+        &mut self,
+        source: &markdown_preview::SourceFile,
+        index: usize,
+    ) {
+        if self.is_open()
+            && self.view == Page::Document
+            && self.document.as_ref().is_some_and(|document| {
+                document.path == source.path
+                    && document.before == source.before
+                    && !document.editing
+            })
+        {
+            self.action = Some(Action::DocumentLink(index));
+        }
+    }
+
+    fn open_document_link(
+        &mut self,
+        repo: &Repository,
+        index: usize,
+        end: usize,
+        offset: f32,
+    ) -> bool {
+        let Some(file) = repo.files.get(index) else {
+            return false;
+        };
+        let Some(mut previous) = self.document.take() else {
+            return false;
+        };
+        let before = previous.before;
+        previous.content = None;
+        previous.restore_scroll = (offset > 0.).then_some(offset);
+        self.document_trail.push(previous);
+        self.status.clear();
+        self.view = if image_preview::supported(&file.path) {
+            self.image = match image_preview::Preview::open(repo, index, before) {
+                Ok(preview) => Some(ImageView {
+                    preview,
+                    result: None,
+                }),
+                Err(error) => {
+                    self.status = error;
+                    None
+                }
+            };
+            Page::Image
+        } else if file_preview::video_extension(&file.path).is_some() {
+            self.video = video_preview::Preview::open(repo, index, before);
+            Page::Video
+        } else {
+            self.document = Document::open(repo, index, before, 0..end);
+            Page::Document
+        };
+        true
+    }
+
+    fn back_to_document(&mut self) -> bool {
+        let Some(document) = self.document_trail.pop() else {
+            return false;
+        };
+        self.document = Some(document);
+        self.image = None;
+        self.video = None;
+        self.status.clear();
+        self.view = Page::Document;
+        true
+    }
+
     pub(super) fn open_agy_voice(&mut self) {
         self.open_page(if self.chat_room.is_some() {
             Page::Terminal
@@ -420,6 +493,7 @@ impl Tablet {
     }
 
     fn switch(&mut self, view: Page, reading: &reading::Settings) {
+        self.document_trail.clear();
         if view != Page::Document {
             self.document = None;
         }
@@ -944,10 +1018,17 @@ pub(super) fn update(
         match action {
             Some(Action::OpenCanvas) => canvas::open(&mut commands, canvas::Open::Changed),
             Some(Action::ChooseCanvasFiles) => canvas::open(&mut commands, canvas::Open::Choose),
+            Some(Action::DocumentLink(index)) => {
+                let offset = rows.single().map_or(0., |(scroll, _)| scroll.y);
+                redraw |=
+                    tablet.open_document_link(&repo.0, index, reading.block_lines as usize, offset);
+            }
+            Some(Action::DocumentBack) => redraw |= tablet.back_to_document(),
             Some(Action::DocumentPage(page)) => {
                 if let Some(document) = tablet.document.as_mut() {
                     document.page = page;
                     document.content = None;
+                    document.restore_scroll = None;
                     redraw = true;
                 }
             }
@@ -1152,6 +1233,18 @@ pub(super) fn update(
                 if keys.just_pressed(KeyCode::Home) {
                     scroll.y = 0.;
                 }
+            }
+            if tablet.view == Page::Document
+                && let Some(document) = tablet.document.as_mut()
+                && document.content.is_some_and(|entity| {
+                    layout
+                        .get(entity)
+                        .is_ok_and(|content| content.size().y > 0.)
+                })
+                && viewport.size().y > 0.
+                && let Some(offset) = document.restore_scroll.take()
+            {
+                scroll.y = offset.min(tablet_scroll::range(viewport));
             }
         }
     } else {
@@ -1610,6 +1703,11 @@ fn draw(
                 ));
                 tab += 1;
             });
+        if matches!(tablet.view, Page::Document | Page::Image | Page::Video)
+            && !tablet.document_trail.is_empty()
+        {
+            add_button(parent, "‹ Back", Action::DocumentBack, &mut tab);
+        }
         match tablet.view {
             Page::Agent => {
                 first = Some(if tablet.chat_room.is_some() {
@@ -2466,6 +2564,60 @@ fn add_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_links_keep_each_reading_position_in_the_current_trail() {
+        let panel = App::new().world_mut().spawn_empty().id();
+        let mut repo = repository_picker::empty();
+        repo.root = PathBuf::from("/native-preview-fixture");
+        repo.files = ["docs/guide.md", "docs/LICENSE"]
+            .into_iter()
+            .map(|path| repo_world::File {
+                path: path.into(),
+                before: None,
+                after: None,
+                change: Change::Unchanged,
+                position: [0., 0.],
+            })
+            .collect();
+        let mut tablet = Tablet {
+            panel: Some(panel),
+            view: Page::Document,
+            document: Some(Document {
+                path: "AGENTS.md".into(),
+                before: true,
+                page: 2,
+                read_pages: [0, 1].into(),
+                ..default()
+            }),
+            ..default()
+        };
+        let mut source = markdown_preview::SourceFile {
+            path: "AGENTS.md".into(),
+            before: false,
+        };
+        tablet.follow_document_link(&source, 0);
+        assert!(tablet.action.is_none());
+        source.before = true;
+        tablet.follow_document_link(&source, 0);
+        assert!(matches!(
+            tablet.action.take(),
+            Some(Action::DocumentLink(0))
+        ));
+        assert!(tablet.open_document_link(&repo, 0, 6, 153.));
+        assert!(tablet.document.as_ref().unwrap().before);
+        assert!(tablet.open_document_link(&repo, 1, 6, 26.));
+        assert!(tablet.back_to_document());
+        assert_eq!(tablet.document.as_ref().unwrap().path, "docs/guide.md");
+        assert_eq!(tablet.document.as_ref().unwrap().restore_scroll, Some(26.));
+        assert!(tablet.back_to_document());
+        let document = tablet.document.unwrap();
+        assert!(tablet.document_trail.is_empty());
+        assert_eq!(document.path, "AGENTS.md");
+        assert_eq!(document.page, 2);
+        assert_eq!(document.restore_scroll, Some(153.));
+        assert_eq!(document.read_pages, HashSet::from([0, 1]));
+    }
 
     #[test]
     fn find_renders_one_file_row_for_a_path_and_contents_match() {

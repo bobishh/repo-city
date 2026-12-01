@@ -431,7 +431,7 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
         traceReply: review.traceReply,
         audio,
         audioActivity: audio.activity,
-        previewMarkdown(path, before, start = 0, end = 6, edit = false) {
+        previewMarkdown(path, before, start = 0, end = 6, edit = false, from, offset) {
           const snapshot = active;
           const { repository } = snapshot;
           const blob = repository.file(path, before);
@@ -456,7 +456,7 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
               baseline: repository.review.baseline ?? null, path, blob: blob.id, before,
               range: { start: Math.max(0, Math.min(rows, start)), end: Math.max(0, Math.min(rows, end)) },
             } };
-          }, image ? "image" : video ? "video" : markdown ? "markdown" : "text", edit);
+          }, image ? "image" : video ? "video" : markdown ? "markdown" : "text", edit, from, offset);
         },
         takeMarkdownRead: review.takeMarkdownRead,
         takeReadingSettings: review.takeReadingSettings,

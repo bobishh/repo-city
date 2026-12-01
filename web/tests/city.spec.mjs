@@ -6,7 +6,7 @@ const after = "b".repeat(40);
 const before = "a".repeat(40);
 const next = "e".repeat(40);
 
-test("opens a rendered Markdown document with P and follows its relative link", async ({ page }) => {
+test("follows a Markdown link and returns to the same reading position", async ({ page }) => {
   await emulatePointerLock(page);
   await page.addInitScript(() => localStorage.setItem("repo-city-reading-v1", JSON.stringify({ enabled: true })));
   const license = "5".repeat(40);
@@ -45,6 +45,12 @@ test("opens a rendered Markdown document with P and follows its relative link", 
   await page.mouse.wheel(0, 1000);
   await expect(page.locator("#progress-summary")).toContainText(`${source.split("\n").length - 1} lines revealed`, { timeout: 20_000 });
   await page.mouse.wheel(0, -1000);
+  const scrollbar = async kind => (await readTablet(page)).layout.scrollbars?.find(item => item.kind === kind);
+  await expect.poll(async () => (await scrollbar("track"))?.offset).toBe(0);
+  const { bounds: [left, top, width, height] } = await scrollbar("down");
+  await page.mouse.click(left + width / 2, top + height / 2, { delay: 100 });
+  await expect.poll(async () => (await scrollbar("track"))?.offset).toBeGreaterThan(0);
+  const readingPosition = (await scrollbar("track")).offset;
   let point;
   await expect.poll(async () => {
     const screenshot = await page.screenshot({ scale: "css" });
@@ -70,6 +76,11 @@ test("opens a rendered Markdown document with P and follows its relative link", 
   await page.mouse.click(...point, { delay: 100 });
   await expectOpen(page, "docs/LICENSE");
   await expect(preview.locator(".plain-file-preview")).toHaveText(licenseText.trim());
+  await gpuClick(page, preview.getByRole("button", { name: "Back to README.md", includeHidden: true }));
+  await expectOpen(page, "README.md");
+  await expect(preview.locator("[data-markdown-source]")).toHaveAttribute("data-markdown-source", source);
+  await expect.poll(async () => (await scrollbar("track"))?.offset).toBeCloseTo(readingPosition, 0);
+  await expect(preview.getByRole("button", { name: /^Back to /, includeHidden: true })).toHaveCount(0);
   await page.keyboard.press("Tab", { delay: 120 });
   await expectClosed(page);
 });
@@ -100,7 +111,7 @@ test("VibePad pages through a changelog larger than one MiB", async ({ page }) =
     if (url === "/repos/owner/large-document") return route.fulfill({ json: { default_branch: "main" } });
     if (url.includes("/commits/")) return route.fulfill({ json: { sha: after, parents: [] } });
     if (url.includes("/git/trees/")) return route.fulfill({ json: { tree: [
-      { path: "README.md", type: "blob", mode: "100644", sha: after, size: readme.length },
+      { path: "README.md", type: "blob", mode: "120000", sha: after, size: readme.length },
       { path, type: "blob", mode: "100644", sha: changelog, size: release.length },
     ] } });
     const source = url.endsWith(changelog) ? release : readme;
@@ -119,6 +130,12 @@ test("VibePad pages through a changelog larger than one MiB", async ({ page }) =
   await expect(pad.getByRole("status", { includeHidden: true })).toHaveText(/^Page 2 of /);
   await expect(text).toHaveAttribute("data-markdown-source", /^A note about/);
   await expect(page.locator("#progress-summary")).toContainText("0 lines revealed");
+  await page.evaluate(from => globalThis.repoCity.previewMarkdown("README.md", false, 0, 6, false, from, 0), path);
+  await expectOpen(page, "README.md");
+  await expect(pad.locator(".markdown-preview")).toHaveText("No readable source in this snapshot.");
+  await gpuClick(page, pad.getByRole("button", { name: `Back to ${path}`, includeHidden: true }));
+  await expectOpen(page, path);
+  await expect(pad.getByRole("status", { includeHidden: true })).toHaveText(/^Page 2 of /);
   await gpuClick(page, pad.getByRole("button", { name: "Previous page", exact: true, includeHidden: true }));
   await expect(text).toHaveAttribute("data-markdown-source", /^# Latest release/);
 });

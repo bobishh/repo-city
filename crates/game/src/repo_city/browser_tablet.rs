@@ -24,6 +24,7 @@ struct View {
     open: bool,
     title: String,
     focus: Option<String>,
+    scroll: Option<f32>,
     nodes: Vec<NodeView>,
 }
 #[derive(Clone, Default, Deserialize)]
@@ -72,6 +73,7 @@ pub(super) struct Tablet {
     ends: HashSet<String>,
     images: HashMap<String, Result<Handle<Image>, String>>,
     image_nodes: HashSet<String>,
+    restore_scroll: Option<(Entity, f32)>,
 }
 impl native_panel::Actions<Action> for Tablet {
     fn activate(&mut self, action: Action) {
@@ -494,12 +496,14 @@ pub(super) fn update(
             tablet.ends.clear();
             tablet.images.clear();
             tablet.image_nodes.clear();
+            tablet.restore_scroll = None;
         } else {
             let mut signature = Vec::new();
             let mut nodes = HashMap::new();
             flatten(&view.nodes, &mut signature, &mut nodes);
             let rebuilt = signature != tablet.signature || tablet.panel.is_none();
             if rebuilt {
+                tablet.restore_scroll = None;
                 let focused_id = view.focus.clone().or_else(|| {
                     focus
                         .get()
@@ -524,28 +528,36 @@ pub(super) fn update(
                     {
                         draw(root, node, &mut order);
                     }
-                    root.spawn((
-                        Body,
-                        ScrollPosition::default(),
-                        Node {
-                            width: percent(100.),
-                            flex_grow: 1.,
-                            min_height: px(0.),
-                            flex_direction: FlexDirection::Column,
-                            row_gap: px(14.),
-                            overflow: Overflow::scroll_y(),
-                            ..default()
-                        },
-                    ))
-                    .with_children(|body| {
-                        for node in view
-                            .nodes
-                            .iter()
-                            .filter(|node| !matches!(node.kind.as_str(), "header" | "tabs"))
-                        {
-                            draw(body, node, &mut order);
-                        }
-                    });
+                    let body = root
+                        .spawn((
+                            Body,
+                            ScrollPosition::default(),
+                            Node {
+                                width: percent(100.),
+                                flex_grow: 1.,
+                                min_height: px(0.),
+                                flex_direction: FlexDirection::Column,
+                                row_gap: px(14.),
+                                overflow: Overflow::scroll_y(),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|body| {
+                            for node in view
+                                .nodes
+                                .iter()
+                                .filter(|node| !matches!(node.kind.as_str(), "header" | "tabs"))
+                            {
+                                draw(body, node, &mut order);
+                            }
+                        })
+                        .id();
+                    if let Some(offset) = view
+                        .scroll
+                        .filter(|offset| offset.is_finite() && *offset > 0.)
+                    {
+                        tablet.restore_scroll = Some((body, offset));
+                    }
                 });
                 commands.entity(panel).insert(Name::new(view.title));
                 tablet.panel = Some(panel);
@@ -748,6 +760,14 @@ pub(super) fn update(
                 .get(entity)
                 .is_ok_and(|(node, children)| node.size().y > 0. && !children.is_empty())
         });
+    if documents_ready
+        && let Some((entity, offset)) = tablet.restore_scroll
+        && let Ok((mut position, node)) = scrolls.get_mut(entity)
+        && node.size().y > 0.
+    {
+        position.y = offset.min(tablet_scroll::range(node));
+        tablet.restore_scroll = None;
+    }
     if documents_ready && scrolls.single().is_ok() {
         for (entity, binding) in &bindings {
             if tablet
