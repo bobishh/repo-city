@@ -49,13 +49,15 @@ test("groups selected repository files in a named canvas and adds the aimed scro
 
   // Select two unchanged paths and create a separate canvas for them.
   await canvasClick(page, /^□\s+src\/first\.rs$/);
+  await expect(scene).toHaveAttribute("data-diff-canvas-controls", /✓ src\/first\.rs/);
   await canvasClick(page, /^□\s+src\/second\.rs$/);
+  await expect(scene).toHaveAttribute("data-diff-canvas-controls", /✓ src\/second\.rs/);
   await canvasClick(page, "Add 2 files");
   await canvasClick(page, "New canvas…");
   await canvasClick(page, "Create");
   await expect(scene).toHaveAttribute("data-diff-canvas-status", "Enter a canvas name.");
   await page.keyboard.type("Inspection notes", { delay: 55 });
-  await canvasClick(page, "Create");
+  await press("Enter");
   await expect(scene).toHaveAttribute("data-diff-canvas", /src\/first\.rs/);
   await expect(scene).toHaveAttribute("data-diff-canvas", /src\/second\.rs/);
   await expect(scene).not.toHaveAttribute("data-diff-canvas", /src\/changed\.rs/);
@@ -67,6 +69,10 @@ test("groups selected repository files in a named canvas and adds the aimed scro
 
   // Add exactly the scroll under the cursor using the existing right-click menu.
   await scene.focus();
+  if ((await scene.getAttribute("data-library-reading")) !== null) {
+    await press("Escape");
+    await expect(scene).not.toHaveAttribute("data-library-reading");
+  }
   await press("Slash");
   await page.keyboard.type("scroll.rs", { delay: 65 });
   await press("Enter");
@@ -108,17 +114,20 @@ test("groups selected repository files in a named canvas and adds the aimed scro
   await expect(scene).not.toHaveAttribute("data-diff-canvas", /src\/changed\.rs/);
 });
 
-test("loads every visible diff and arranges the overview for the window", async ({ page }, testInfo) => {
+test("keeps the same scale on focus and wraps long diffs inside the pane", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 2130, height: 900 });
   const revision = "a".repeat(40);
   const base = "b".repeat(40);
-  const body = before => Array.from({ length: 48 }, (_, row) =>
-    `const ROW_${row}: usize = ${before && [4, 40].includes(row) ? row + 200 : row};`
-  ).join("\n") + "\n";
+  const body = (before, index) => Array.from({ length: 48 }, (_, row) => {
+    if (index === 0 && row === 4) {
+      return `const LONG_ROW: &str = "${"piece ".repeat(110)}${before ? "OLD_LONG_END" : "NEW_LONG_END"}";`;
+    }
+    return `const ROW_${row}: usize = ${before && [4, 40].includes(row) ? row + 200 : row};`;
+  }).join("\n") + "\n";
   const contents = new Map();
   const tree = before => Array.from({ length: 14 }, (_, index) => {
     const sha = (index + (before ? 100 : 200)).toString(16).padStart(40, "0");
-    const source = body(before);
+    const source = body(before, index);
     contents.set(sha, source);
     return { path: `file_${String(index).padStart(2, "0")}.rs`, sha, mode: "100644", type: "blob", size: source.length };
   });
@@ -154,14 +163,14 @@ test("loads every visible diff and arranges the overview for the window", async 
   await expect.poll(async () => {
     const buttons = JSON.parse(await scene.getAttribute("data-diff-canvas-controls") ?? "[]");
     return buttons.filter(button => button.label === "hunk ›").length;
-  }, { timeout: 30_000 }).toBeGreaterThanOrEqual(6);
+  }, { timeout: 30_000 }).toBeGreaterThanOrEqual(4);
   expect(requested.has(headTree.at(-1).sha)).toBe(false);
   expect(requested.has(baseTree.at(-1).sha)).toBe(false);
 
   const contextButtons = () => scene.evaluate(element =>
     JSON.parse(element.dataset.diffCanvasControls ?? "[]").filter(button => button.label === "Show 31 unchanged lines")
   );
-  await expect.poll(async () => (await contextButtons()).length).toBeGreaterThanOrEqual(6);
+  await expect.poll(async () => (await contextButtons()).length).toBeGreaterThanOrEqual(2);
   const beforeExpansion = await contextButtons();
   await canvasClick(page, "Show 31 unchanged lines");
   await expect.poll(async () => (await contextButtons()).length).toBeLessThan(beforeExpansion.length);
@@ -196,24 +205,34 @@ test("loads every visible diff and arranges the overview for the window", async 
     });
   });
   await page.mouse.dblclick(firstX + firstWidth / 2, firstY + 12, { delay: 72 });
-  await expect.poll(async () => (await geometry()).expanded).toEqual({ path: "file_00.rs", textZoom });
+  await expect.poll(async () => (await geometry()).focus).toBe("file_00.rs");
   await expect.poll(async () => (await geometry()).moving).toBe(false);
   const after = await geometry();
   expect(after.zoom).toBeCloseTo(zoom, 3);
-  expect(after.tiles[0][3]).toBeGreaterThan(firstHeight);
-  expect(after.tiles.slice(1).filter(([x, y, w, h]) =>
-    x >= 0 && y >= 44 && x + w <= 2130 && y + h <= 620 && w >= 155 && h >= 92
-  ).length).toBeGreaterThanOrEqual(2);
+  expect(after.tiles[0].slice(2)).toEqual([firstWidth, firstHeight]);
   const frames = await page.evaluate(() => window.canvasFrames);
-  const intermediate = frames.filter(({ tiles }) => (
-    tiles[0][3] > firstHeight + 1 && tiles[0][3] < after.tiles[0][3] - 1
-  ));
-  expect(new Set(intermediate.map(({ tiles }) => Math.round(tiles[0][3]))).size).toBeGreaterThanOrEqual(3);
-  expect(new Set(intermediate.map(({ pan }) => Math.round(pan[0]))).size).toBeGreaterThanOrEqual(3);
+  expect(new Set(frames.map(({ pan }) => Math.round(pan[0]))).size).toBeGreaterThanOrEqual(3);
   expect(frames.every(frame => frame.textZoom === textZoom)).toBe(true);
   await expect.poll(async () => {
     const [x, , width] = (await geometry()).tiles[0];
     return x + width / 2;
   }).toBeCloseTo(2130 / 2, 0);
-  await page.screenshot({ path: testInfo.outputPath("expanded-reading.png") });
+  await canvasClick(page, "Reading view");
+  await expect.poll(async () => !(await geometry()).overview && !(await geometry()).moving).toBe(true);
+  const regular = await geometry();
+  expect(regular.textZoom).toBe(textZoom);
+  expect(regular.tiles[0][2]).toBeGreaterThan(850);
+  const [tileX, tileY] = regular.tiles[0];
+  await page.mouse.move(tileX + 80, tileY + 80);
+  const visibleCode = () => scene.getAttribute("data-diff-canvas-code");
+  await expect.poll(visibleCode).toContain("OLD_LONG_END");
+  await expect.poll(visibleCode).toContain("NEW_LONG_END");
+  await page.mouse.wheel(650, 0);
+  await expect.poll(visibleCode).toContain("NEW_LONG_END");
+  await page.screenshot({ path: testInfo.outputPath("wrapped-diff.png") });
+  await page.keyboard.press("Equal", { delay: 120 });
+  await expect.poll(async () => (await geometry()).zoom).toBeGreaterThan(zoom);
+  const enlarged = await geometry();
+  expect(enlarged.textZoom).toBe(enlarged.zoom);
+  expect(enlarged.tiles[0][2] / enlarged.zoom).toBeCloseTo(regular.tiles[0][2] / zoom, 2);
 });

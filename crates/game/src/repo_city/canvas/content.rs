@@ -11,6 +11,7 @@ pub(super) struct Content {
     pub(super) rows: Rows,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Line<'a> {
     pub line: usize,
     pub section: usize,
@@ -19,9 +20,16 @@ pub(super) struct Line<'a> {
     pub text: &'a str,
 }
 
-pub(super) enum Visible<'a> {
-    Code(Line<'a>),
-    Gap(Range<usize>),
+pub(super) struct Block<'a> {
+    pub row: usize,
+    pub next: usize,
+    pub lines: [Option<Line<'a>>; 2],
+}
+
+impl Block<'_> {
+    pub fn is_gap(&self) -> bool {
+        self.lines.iter().all(Option::is_none)
+    }
 }
 
 #[derive(Default)]
@@ -133,119 +141,74 @@ impl Content {
         }
     }
 
-    pub(super) fn lines(&self, start: usize, count: usize) -> Vec<Line<'_>> {
-        self.display(start, count, false)
-            .into_iter()
-            .filter_map(|row| {
-                if let Visible::Code(line) = row {
-                    Some(line)
-                } else {
-                    None
-                }
-            })
-            .collect()
-    }
-
-    pub(super) fn visible_rows(&self, start: usize, count: usize) -> Vec<Visible<'_>> {
-        self.display(start, count, true)
-    }
-
-    fn display(&self, start: usize, count: usize, gaps: bool) -> Vec<Visible<'_>> {
+    pub(super) fn block(&self, row: usize) -> Option<Block<'_>> {
         match &self.rows {
-            Rows::Diff(diff) => {
-                let first = self.excerpts.partition_point(|range| range.end <= start);
-                let mut cursor = start;
-                let mut visible = Vec::with_capacity(count + 1);
-                for range in &self.excerpts[first..] {
-                    if gaps && cursor < range.start {
-                        visible.push(Visible::Gap(cursor..range.start));
-                    }
-                    for row in &diff.rows[cursor.max(range.start)..range.end] {
-                        if visible.len() >= count {
-                            return visible;
-                        }
-                        if let Some(line) =
-                            row.before.filter(|_| row.changed || row.after.is_none())
-                        {
-                            visible.push(Visible::Code(Line {
-                                line,
-                                section: range.start,
-                                before: true,
-                                mark: if row.changed { '-' } else { ' ' },
-                                text: &diff.before[line].text,
-                            }));
-                        }
-                        if visible.len() < count
-                            && let Some(line) = row.after
-                        {
-                            visible.push(Visible::Code(Line {
-                                line,
-                                section: range.start,
-                                before: false,
-                                mark: if row.changed { '+' } else { ' ' },
-                                text: &diff.after[line].text,
-                            }));
-                        }
-                    }
-                    cursor = range.end;
-                    if visible.len() >= count {
-                        return visible;
-                    }
-                }
-                if gaps && !self.excerpts.is_empty() && cursor < diff.rows.len() {
-                    visible.push(Visible::Gap(cursor..diff.rows.len()));
-                }
-                visible
-            }
-            Rows::Source(lines) => lines
-                .iter()
-                .enumerate()
-                .skip(start)
-                .take(count)
-                .map(|(line, text)| {
-                    Visible::Code(Line {
-                        line,
+            Rows::Source(lines) => Some(Block {
+                row,
+                next: row + 1,
+                lines: [
+                    Some(Line {
+                        line: row,
                         section: 0,
                         before: false,
                         mark: ' ',
-                        text,
+                        text: lines.get(row)?,
+                    }),
+                    None,
+                ],
+            }),
+            Rows::Diff(diff) if !self.excerpts.is_empty() => {
+                let item = diff.rows.get(row)?;
+                let index = self.excerpts.partition_point(|range| range.end <= row);
+                let next_excerpt = self.excerpts.get(index);
+                if let Some(excerpt) = next_excerpt.filter(|range| range.contains(&row)) {
+                    Some(Block {
+                        row,
+                        next: row + 1,
+                        lines: [
+                            item.before
+                                .filter(|_| item.changed || item.after.is_none())
+                                .map(|line| Line {
+                                    line,
+                                    section: excerpt.start,
+                                    before: true,
+                                    mark: if item.changed { '-' } else { ' ' },
+                                    text: &diff.before[line].text,
+                                }),
+                            item.after.map(|line| Line {
+                                line,
+                                section: excerpt.start,
+                                before: false,
+                                mark: if item.changed { '+' } else { ' ' },
+                                text: &diff.after[line].text,
+                            }),
+                        ],
                     })
-                })
-                .collect(),
-            _ => Vec::new(),
+                } else {
+                    Some(Block {
+                        row: index
+                            .checked_sub(1)
+                            .map_or(0, |previous| self.excerpts[previous].end),
+                        next: next_excerpt.map_or(diff.rows.len(), |range| range.start),
+                        lines: [None, None],
+                    })
+                }
+            }
+            _ => None,
         }
     }
 
-    pub(super) fn first_visible(&self, tile: &model::Tile) -> usize {
+    pub(super) fn first_visible(&self, tile: &model::Tile) -> model::Viewport {
         if tile.positioned {
-            self.scroll(tile.viewport.row, 0)
+            let row = tile.viewport.row.min(self.len().saturating_sub(1));
+            if row == tile.viewport.row {
+                tile.viewport
+            } else {
+                model::Viewport::at(row)
+            }
         } else {
-            0
+            model::Viewport::default()
         }
-    }
-
-    pub(super) fn scroll(&self, start: usize, delta: isize) -> usize {
-        if self.excerpts.is_empty() {
-            return start
-                .saturating_add_signed(delta)
-                .min(self.len().saturating_sub(1));
-        }
-        let mut skipped = 0usize;
-        for range in &self.excerpts {
-            if start < range.end {
-                skipped += start.saturating_sub(range.start);
-                break;
-            }
-            skipped += range.len();
-        }
-        let mut index = skipped.saturating_add_signed(delta);
-        for range in &self.excerpts {
-            if index < range.len() {
-                return range.start + index;
-            }
-            index -= range.len();
-        }
-        self.excerpts.last().unwrap().end - 1
     }
 
     pub(super) fn expand(&mut self, gap: Range<usize>) -> bool {
@@ -440,6 +403,14 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wrap::Row;
+
+    fn lines(content: &Content, start: usize) -> impl Iterator<Item = Line<'_>> {
+        wrap::code_rows(content, model::Viewport::at(start), 850).filter_map(|(_, row)| match row {
+            Row::Code(line, _) => Some(line),
+            Row::Gap(_) => None,
+        })
+    }
 
     #[test]
     fn excerpts_skip_unchanged_regions_and_keep_real_line_numbers() {
@@ -456,19 +427,17 @@ mod tests {
             excerpts,
             ..default()
         };
-        assert_eq!(content.lines(0, 1)[0].line, 5);
-        assert!(!content.lines(0, 40).iter().any(|row| row.line == 20));
-        assert_eq!(content.scroll(9, 1), 33);
+        assert_eq!(lines(&content, 0).next().unwrap().line, 5);
+        assert!(!lines(&content, 0).any(|row| row.line == 20));
+        assert_eq!(
+            wrap::scroll(&content, model::Viewport::at(9), 850, 2).row,
+            33
+        );
         assert_ne!(
-            content.lines(0, 1)[0].section,
-            content.lines(33, 1)[0].section
+            lines(&content, 0).next().unwrap().section,
+            lines(&content, 33).next().unwrap().section
         );
-        assert!(
-            content
-                .lines(33, 8)
-                .iter()
-                .any(|row| row.line == 35 && row.mark == '+')
-        );
+        assert!(lines(&content, 33).any(|row| row.line == 35 && row.mark == '+'));
     }
 
     #[test]
@@ -487,14 +456,12 @@ mod tests {
             ..default()
         };
         assert!(
-            content
-                .visible_rows(0, 30)
-                .iter()
-                .any(|row| matches!(row, Visible::Gap(gap) if gap == &(10..33)))
+            wrap::code_rows(&content, model::Viewport::default(), 850)
+                .any(|(_, row)| matches!(row, Row::Gap(gap) if gap == (10..33)))
         );
         assert!(content.expand(10..33));
         assert!(!content.expand(10..33));
-        let lines = content.lines(0, 50);
+        let lines = lines(&content, 0).collect::<Vec<_>>();
         assert_eq!(
             lines.iter().find(|row| row.line == 20).unwrap().text,
             "line 20"
@@ -516,5 +483,54 @@ mod tests {
         };
         assert_eq!(content.row_at_anchor(Some(2), true), 2);
         assert_eq!(content.row_at_anchor(Some(2), false), 1);
+    }
+
+    #[test]
+    fn long_diff_fragments_scroll_and_keep_both_source_anchors() {
+        let before = format!("\t{}old_end", "café→".repeat(90));
+        let after = format!("\t{}new_end", "café→".repeat(90));
+        let diff = Comparison::new("long.txt", &before, &after).unwrap();
+        let content = Content {
+            excerpts: excerpt_rows(&diff),
+            rows: Rows::Diff(diff),
+            ..default()
+        };
+        let start = model::Viewport::default();
+        let width = 300;
+        let rows = wrap::code_rows(&content, start, width).collect::<Vec<_>>();
+        let merge_side = |before| {
+            rows.iter()
+                .filter_map(|(_, row)| match row {
+                    Row::Code(line, bytes) if line.before == before => {
+                        assert_eq!(line.line, 0);
+                        Some(&line.text[bytes.clone()])
+                    }
+                    _ => None,
+                })
+                .collect::<String>()
+        };
+        assert_eq!(merge_side(true), before);
+        assert_eq!(merge_side(false), after);
+        let after_anchor = wrap::anchor(&content, 0, Some(false));
+        let (_, Row::Code(line, bytes)) = wrap::code_rows(&content, after_anchor, width)
+            .next()
+            .unwrap()
+        else {
+            panic!("after-side anchor lost the changed line");
+        };
+        assert!(!line.before);
+        assert_eq!(bytes.start, 0);
+        let end = wrap::scroll(&content, start, width, isize::try_from(rows.len()).unwrap());
+        assert_eq!(end, rows.last().unwrap().0);
+        assert_eq!(
+            wrap::scroll(&content, end, width, -3),
+            rows[rows.len() - 4].0
+        );
+        assert_eq!(wrap::scroll(&content, end, width, -1000), start);
+        let (_, Row::Code(line, _)) = wrap::code_rows(&content, end, 450).next().unwrap() else {
+            panic!("resized viewport lost the changed line");
+        };
+        assert!(!line.before);
+        assert_eq!(line.line, 0);
     }
 }

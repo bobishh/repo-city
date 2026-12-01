@@ -88,7 +88,7 @@ impl Canvas {
         let width = *self
             .layout_width
             .get_or_insert(viewport.x.max(MIN_PANE.x + 2. * GAP));
-        let readable_width = (viewport.y * 0.54).clamp(360., 530.);
+        let readable_width = 850.;
         let columns = ((width - GAP) / (readable_width + GAP))
             .floor()
             .clamp(1., self.tiles.len().max(1) as f32);

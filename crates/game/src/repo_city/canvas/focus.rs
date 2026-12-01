@@ -2,101 +2,35 @@
 use super::*;
 use bevy::math::{Vec4, Vec4Swizzles};
 
-const DOUBLE_CLICK: f64 = 0.32;
-const CLICK_SLOP: f32 = 18.;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Pose {
-    pub pan: Vec2,
-    pub zoom: f32,
-}
-
-impl Pose {
-    pub(super) fn stored(canvas: &model::Canvas) -> Self {
-        Self {
-            pan: canvas.pan.into(),
-            zoom: canvas.zoom,
-        }
-    }
-
-    fn vector(self) -> Vec4 {
-        self.pan.extend(self.zoom.ln() * 1000.).extend(0.)
-    }
-
-    fn from_vector(vector: Vec4) -> Self {
-        Self {
-            pan: vector.xy(),
-            zoom: (vector.z / 1000.).exp(),
-        }
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Reading {
-    pub expanded: Option<String>,
     pub tracking: Option<String>,
-    pub home: Option<Pose>,
+    pub overview_scale: f32,
     pub fitting: bool,
-    pub text_scale: Option<f32>,
-    pub focus_zoom: f32,
-    click: Option<(String, Vec2, f64)>,
     camera: Option<Spring>,
     panes: HashMap<String, Spring>,
 }
 
 impl Reading {
-    pub fn repeated_at(&self, point: Vec2, now: f64) -> Option<&str> {
-        self.click.as_ref().and_then(|(path, origin, time)| {
-            (now - *time <= DOUBLE_CLICK && point.distance_squared(*origin) <= CLICK_SLOP.powi(2))
-                .then_some(path.as_str())
-        })
-    }
-
-    pub fn click(&mut self, path: &str, point: Vec2, now: f64, can_expand: bool) {
-        let double = self.repeated_at(point, now) == Some(path);
-        if double {
-            self.click = None;
-            self.expanded =
-                (can_expand && self.expanded.as_deref() != Some(path)).then(|| path.to_owned());
-        } else {
-            self.click = Some((path.to_owned(), point, now));
-            if self.expanded.as_deref() != Some(path) {
-                self.expanded = None;
-            }
-        }
-        self.tracking = Some(path.to_owned());
-    }
-
-    pub fn pose(&self, base: Pose) -> Pose {
+    pub fn pan(&self, base: Vec2) -> Vec2 {
         self.camera
             .as_ref()
-            .map_or(base, |camera| Pose::from_vector(camera.value))
+            .map_or(base, |camera| camera.value.xy())
     }
 
-    pub fn target_pose(&self, base: Pose) -> Pose {
+    pub fn move_to(&mut self, base: Vec2, target: Vec2) {
         self.camera
-            .as_ref()
-            .map_or(base, |camera| Pose::from_vector(camera.target))
-    }
-
-    pub fn move_to(&mut self, base: Pose, target: Pose) {
-        self.camera
-            .get_or_insert_with(|| Spring::new(base.vector()))
-            .target = target.vector();
+            .get_or_insert_with(|| Spring::new(base.extend(0.).extend(0.)))
+            .target = target.extend(0.).extend(0.);
     }
 
     pub fn stop_camera(&mut self) {
         self.camera = None;
-        self.stop_tracking();
-    }
-
-    pub fn snap_to(&mut self, pose: Pose) {
-        self.camera = Some(Spring::new(pose.vector()));
-    }
-
-    pub fn stop_tracking(&mut self) {
-        self.click = None;
         self.tracking = None;
+    }
+
+    pub fn snap_to(&mut self, pan: Vec2) {
+        self.camera = Some(Spring::new(pan.extend(0.).extend(0.)));
     }
 
     pub fn rectangle(&self, tile: &model::Tile) -> model::Rect {

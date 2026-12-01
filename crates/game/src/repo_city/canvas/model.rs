@@ -31,10 +31,20 @@ impl Scope {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(super) struct Viewport {
     pub row: usize,
-    pub column: usize,
+    #[serde(default)]
+    pub continuation: usize,
+}
+
+impl Viewport {
+    pub fn at(row: usize) -> Self {
+        Self {
+            row,
+            continuation: 0,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

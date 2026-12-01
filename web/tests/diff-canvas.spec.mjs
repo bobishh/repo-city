@@ -34,6 +34,7 @@ for (const world of ["code-city", "repo-polis"]) {
       return route.fulfill({ json: { encoding: "base64", size: source.length, content: Buffer.from(source).toString("base64") } });
     });
     const comparison = pull ? "pr=https%3A%2F%2Fgithub.com%2Fowner%2Fcanvas%2Fpull%2F8" : "repo=owner%2Fcanvas";
+    await page.setViewportSize({ width: 1840, height: 800 });
     await page.goto(`/?${comparison}&world=${world}`);
     await expect(page.locator("#start-screen")).toBeHidden({ timeout: 90_000 });
     const scene = page.locator("#repo-city");
@@ -49,9 +50,13 @@ for (const world of ["code-city", "repo-polis"]) {
     await expect(scene).toHaveAttribute("data-diff-canvas-controls", /Show all/);
     await expect(scene).not.toHaveAttribute("data-diff-canvas-controls", /Follow|Voice off/);
     const layout = async () => JSON.parse(await scene.getAttribute("data-diff-canvas-layout"));
-    await expect.poll(async () => (await layout()).metadataOnly).toContain("zz-assets/uid_cache.bin");
-    await expect.poll(async () => (await layout()).moving).toBe(false);
-    expect((await layout()).tiles[2][3]).toBeLessThan(100);
+    const files = JSON.parse(await scene.getAttribute("data-diff-canvas-files"));
+    const binaryIndex = files.indexOf("zz-assets/uid_cache.bin");
+    expect(binaryIndex).toBeGreaterThanOrEqual(0);
+    await expect.poll(async () => {
+      const state = await layout();
+      return { metadata: state.metadataOnly, moving: state.moving, height: state.tiles[binaryIndex][3] };
+    }).toEqual({ metadata: ["zz-assets/uid_cache.bin"], moving: false, height: expect.closeTo(85, 1) });
     const drag = async (x, y, dx, dy) => {
       await page.mouse.move(x, y);
       const frame = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -95,8 +100,8 @@ for (const world of ["code-city", "repo-polis"]) {
       await page.setViewportSize({ width: 1000, height: 720 });
       await expect.poll(async () => (await layout()).viewport).toEqual([1000, 638]);
       expect((await layout()).tiles.map(([x, y, w, h]) => [x, y - (82 - 44), w, h])).toEqual(beforeWindowResize);
-      await page.setViewportSize({ width: 1280, height: 800 });
-      await expect.poll(async () => (await layout()).viewport).toEqual([1280, 756]);
+      await page.setViewportSize({ width: 1840, height: 800 });
+      await expect.poll(async () => (await layout()).viewport).toEqual([1840, 756]);
       const [tileX, tileY] = (await layout()).tiles[0];
       await page.mouse.click(Math.max(32, tileX + 24), tileY + 46, { delay: 100 });
       await clickControl("Comment");
@@ -114,23 +119,16 @@ for (const world of ["code-city", "repo-polis"]) {
       })]);
       await page.keyboard.press("Escape", { delay: 90 });
       await expect(scene).not.toHaveAttribute("data-diff-canvas-editor");
-      await page.keyboard.press("ControlOrMeta+Minus", { delay: 120 });
+      await page.keyboard.press("Minus", { delay: 135 });
       await expect.poll(async () => (await layout()).zoom).toBeLessThan(original.zoom);
-      for (let step = 0; step < 4; step++) {
-        await page.keyboard.press("ControlOrMeta+Minus", { delay: 100 });
-      }
-      await expect.poll(async () => (await layout()).zoom).toBeLessThan(0.42);
-      await expect.poll(async () => (await layout()).moving).toBe(false);
       const beforeFocus = await layout();
       const [focusX, focusY, focusWidth, focusHeight] = beforeFocus.tiles[0];
-      await page.mouse.dblclick(focusX + focusWidth / 2, focusY + 16, { delay: 75 });
-      await expect.poll(async () => (await layout()).tiles[0][3]).toBeGreaterThan(focusHeight + 50);
+      await page.mouse.dblclick(focusX + focusWidth / 2, focusY + 8, { delay: 75 });
       await expect.poll(async () => (await layout()).pan).not.toEqual(beforeFocus.pan);
+      await expect.poll(async () => (await layout()).moving).toBe(false);
       expect((await layout()).zoom).toBe(beforeFocus.zoom);
-      expect((await layout()).expanded).toEqual({ path: "old.rs", textZoom: beforeFocus.textZoom });
-      await page.keyboard.press("Escape", { delay: 90 });
-      await expect(scene).toHaveAttribute("data-diff-canvas", /old\.rs/);
-      await expect.poll(async () => (await layout()).tiles[0][3]).toBe(focusHeight);
+      expect((await layout()).textZoom).toBe(beforeFocus.textZoom);
+      expect((await layout()).tiles[0].slice(2)).toEqual([focusWidth, focusHeight]);
     } else {
       const [x, y] = (await layout()).tiles[0];
       await page.mouse.click(x + 28, y + 46, { delay: 100 });
@@ -162,12 +160,11 @@ for (const world of ["code-city", "repo-polis"]) {
         const state = await layout();
         return state.overview && !state.moving;
       }).toBe(true);
-      const [x, y, width, height] = (await layout()).tiles[2];
+      const [x, y, width, height] = (await layout()).tiles[binaryIndex];
       await page.mouse.dblclick(x + width / 2, y + 16, { delay: 72 });
       await expect.poll(async () => (await layout()).focus).toBe("zz-assets/uid_cache.bin");
       await expect.poll(async () => (await layout()).moving).toBe(false);
-      expect((await layout()).expanded).toBeNull();
-      expect((await layout()).tiles[2][3]).toBeCloseTo(height, 1);
+      expect((await layout()).tiles[binaryIndex][3]).toBeCloseTo(height, 1);
     }
   });
 }
