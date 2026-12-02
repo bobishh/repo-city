@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { loadGitHub, loadPullRequests, parseRepository, searchCommits } from "./github.mjs";
 
@@ -101,6 +102,76 @@ test("a large public repository loads both commit trees in one blobless inventor
   assert.equal(before["new.kt"], undefined);
   assert.equal(after["new.kt"].id, "added");
   assert.equal(after["old.kt"], undefined);
+});
+
+test("public source uses the exact revision and verified raw bytes when GitHub's blob API is rate-limited", async () => {
+  const head = "a".repeat(40), base = "b".repeat(40);
+  const path = "src/Hello #1.java";
+  const versions = { [head]: "class Current {}\n", [base]: "class Before {}\n" };
+  const id = source => createHash("sha1").update(`blob ${Buffer.byteLength(source)}\0`).update(source).digest("hex");
+  const raw = [];
+  let rest = 0;
+  const repository = await loadGitHub("owner/public", "", "", async (input, options) => {
+    const url = new URL(input);
+    if (url.hostname === "raw.githubusercontent.com") {
+      raw.push(url.pathname);
+      assert.equal(options.credentials, "omit");
+      const revision = url.pathname.split("/")[3];
+      return new Response(versions[revision]);
+    }
+    if (url.pathname === "/repos/owner/public") return Response.json({ default_branch: "main", private: false });
+    if (url.pathname.endsWith("/commits/main")) return Response.json({ sha: head, parents: [{ sha: base }] });
+    if (url.pathname.includes("/git/trees/")) return Response.json({ tree: [{
+      type: "blob", path, sha: id(versions[url.pathname.split("/").at(-1)]), mode: "100644",
+    }] });
+    rest++;
+    return new Response(null, { status: 429 });
+  });
+  for (const [revision, before] of [[head, false], [base, true]]) {
+    assert.equal(new TextDecoder().decode(await repository.blob(id(versions[revision]), path, before)), versions[revision]);
+  }
+  assert.deepEqual(raw, [`/owner/public/${head}/src/Hello%20%231.java`, `/owner/public/${base}/src/Hello%20%231.java`]);
+  assert.equal(rest, 0);
+});
+
+test("wrong raw bytes fall back to the blob API, and a raw rate limit stops", async () => {
+  const revision = "a".repeat(40), path = "src/example.js", source = "let value = 2;\n";
+  const sha = createHash("sha1").update(`blob ${Buffer.byteLength(source)}\0`).update(source).digest("hex");
+  let status = 200, rest = 0;
+  const repository = await loadGitHub("owner/public", "", "", async input => {
+    const url = new URL(input);
+    if (url.hostname === "raw.githubusercontent.com") return new Response(status === 200 ? "wrong bytes" : null, { status });
+    if (url.pathname === "/repos/owner/public") return Response.json({ default_branch: "main", private: false });
+    if (url.pathname.endsWith("/commits/main")) return Response.json({ sha: revision, parents: [] });
+    if (url.pathname.includes("/git/trees/")) return Response.json({ tree: [{ type: "blob", path, sha, mode: "100644" }] });
+    rest++;
+    return Response.json({ encoding: "base64", content: Buffer.from(source).toString("base64") });
+  });
+  assert.equal(new TextDecoder().decode(await repository.blob(sha, path, false)), source);
+  assert.equal(rest, 1);
+  status = 429;
+  await assert.rejects(repository.blob(sha, path, false), /request limit/);
+  assert.equal(rest, 1);
+});
+
+test("private revision source stays on the GitHub API", async () => {
+  const revision = "a".repeat(40), sha = "b".repeat(40), path = "Secret.java";
+  let visibility = 0;
+  const repository = await loadGitHub("owner/private", revision, "", async (input, options) => {
+    const url = new URL(input);
+    assert.equal(url.host, "api.github.com");
+    assert.equal(options.publicObject, undefined);
+    if (url.pathname === "/repos/owner/private") {
+      visibility++;
+      return Response.json({ private: true });
+    }
+    if (url.pathname.includes("/commits/")) return Response.json({ sha: revision, parents: [] });
+    if (url.pathname.includes("/git/trees/")) return Response.json({ tree: [{ type: "blob", path, sha, mode: "100644" }] });
+    return Response.json({ encoding: "base64", content: Buffer.from("class Secret {}").toString("base64") });
+  });
+  const bytes = await Promise.all([repository.blob(sha, path, false), repository.blob(sha, path, false)]);
+  assert.equal(visibility, 1);
+  assert.equal(new TextDecoder().decode(bytes[0]), "class Secret {}");
 });
 
 test("fetches and decodes a GitHub blob larger than one MiB", async () => {
