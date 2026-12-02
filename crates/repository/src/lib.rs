@@ -414,7 +414,7 @@ impl Repository {
             git(&self.root, &["cat-file", "blob", &blob.id])?
         };
         #[cfg(target_arch = "wasm32")]
-        let bytes = browser_blob(&blob.id).map_err(|error| {
+        let bytes = browser_blob(&blob.id, &f.path, before).map_err(|error| {
             error
                 .as_string()
                 .unwrap_or_else(|| "Source unavailable".into())
@@ -443,12 +443,17 @@ impl Repository {
             asset_blob(&self.root, &blob.id)?
         };
         #[cfg(target_arch = "wasm32")]
-        let bytes = browser_blob(&blob.id).map_err(|error| {
+        let bytes = browser_blob(&blob.id, &file.path, before).map_err(|error| {
             error
                 .as_string()
                 .unwrap_or_else(|| "Asset unavailable.".into())
         })?;
-        if bytes.len() != blob.size {
+        if bytes.len() > ASSET_BYTES_LIMIT {
+            return Err("Asset exceeds the 16 MiB preview limit.".into());
+        }
+        // Blobless web inventories use zero when the size is unavailable.
+        let size_known = !cfg!(target_arch = "wasm32") || blob.size != 0;
+        if size_known && bytes.len() != blob.size {
             return Err("Asset size does not match the selected snapshot.".into());
         }
         Ok(bytes)
@@ -850,7 +855,7 @@ mod tests {
 #[wasm_bindgen::prelude::wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(catch, js_namespace = repoCity, js_name = blob)]
-    fn browser_blob(sha: &str) -> Result<Vec<u8>, wasm_bindgen::JsValue>;
+    fn browser_blob(sha: &str, path: &str, before: bool) -> Result<Vec<u8>, wasm_bindgen::JsValue>;
     #[wasm_bindgen(js_namespace = repoCity, js_name = blobPending)]
     fn browser_blob_pending(sha: &str) -> bool;
     #[wasm_bindgen(js_namespace = repoCity, js_name = snapshot)]

@@ -16,15 +16,42 @@ export function parsePullRequest(input) {
 }
 
 const headers = { Accept: "application/vnd.github+json" };
+const requestLimited = "GitHub request limit or access restriction. Try again later.";
+const gitOid = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
 
 async function readGitHub(request, path, publicObject = false) {
   const response = await request(API + path, publicObject ? { headers, publicObject } : { headers });
   if (!response.ok) {
-    if (response.status === 403 || response.status === 429) throw new Error("GitHub request limit or access restriction. Try again later.");
+    if (response.status === 403 || response.status === 429) throw new Error(requestLimited);
     if (response.status === 404) throw new Error("Repository, revision, or file not found. Private repositories need GitHub access.");
     throw new Error(`GitHub returned HTTP ${response.status}.`);
   }
   return response;
+}
+
+async function readRawBlob(request, target, path, sha) {
+  const file = path.split("/").map(encodeURIComponent).join("/");
+  const url = `https://raw.githubusercontent.com/${target.repository}/${target.sha}/${file}`;
+  const response = await request(url, {
+    credentials: "omit", redirect: "error", signal: AbortSignal.timeout(12_000),
+  }).catch(() => null);
+  if (!response) return;
+  if (!response.ok) {
+    await response.body?.cancel();
+    if (response.status === 403 || response.status === 429) throw new Error(requestLimited);
+    return;
+  }
+  const buffer = await response.arrayBuffer().catch(() => null);
+  if (!buffer) return;
+  const bytes = new Uint8Array(buffer);
+  // Raw content may differ from the Git object (for example, Git LFS).
+  const header = new TextEncoder().encode(`blob ${bytes.length}\0`);
+  const object = new Uint8Array(header.length + bytes.length);
+  object.set(header);
+  object.set(bytes, header.length);
+  const digest = new Uint8Array(await crypto.subtle.digest(sha.length === 40 ? "SHA-1" : "SHA-256", object));
+  const id = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+  if (id === sha.toLowerCase()) return bytes;
 }
 
 function commitSuggestion({ sha, commit }) {
@@ -118,15 +145,29 @@ export async function loadGitHub(input, ref, base, request = fetch, {
 } = {}) {
   const pull = parsePullRequest(input);
   const name = pull?.name ?? parseRepository(input);
-  const publicRepositories = new Set();
+  const visibility = new Map();
+  const visibilityChecks = new Map();
   const noteVisibility = (repository, info) => {
-    if (info?.private === false && (info.visibility == null || info.visibility === "public")) {
-      publicRepositories.add(repository.toLowerCase());
+    if (typeof info?.private === "boolean") {
+      visibility.set(repository.toLowerCase(),
+        info.private === false && (info.visibility == null || info.visibility === "public"));
     }
   };
   const read = async (path, repository = name, publicObject = false) =>
     (await readGitHub(request, `/repos/${repository}${path}`, publicObject)).json();
-  const readObject = (path, repository) => read(path, repository, publicRepositories.has(repository.toLowerCase()));
+  const isPublic = repository => visibility.get(repository.toLowerCase()) === true;
+  const readObject = (path, repository) => read(path, repository, isPublic(repository));
+  async function checkVisibility(repository) {
+    const key = repository.toLowerCase();
+    if (visibility.has(key)) return visibility.get(key);
+    if (!visibilityChecks.has(key)) {
+      visibilityChecks.set(key, read("", repository).then(info => {
+        noteVisibility(repository, info);
+        return isPublic(repository);
+      }));
+    }
+    return visibilityChecks.get(key);
+  }
 
   let head, baseline, comparison, comparePath, status = null, headRepository = name, repositorySize;
   async function compare(base, revision) {
@@ -184,10 +225,7 @@ export async function loadGitHub(input, ref, base, request = fetch, {
   }));
   async function readPublicInventory(metadata) {
     if (!publicInventory || headRepository !== name) return false;
-    if (!publicRepositories.has(name.toLowerCase())) {
-      noteVisibility(name, await read(""));
-    }
-    if (!publicRepositories.has(name.toLowerCase())) return false;
+    if (!await checkVisibility(name)) return false;
     const inventory = await publicInventory(name, head.sha, baseline?.sha ?? null);
     if (inventory.head !== head.sha || inventory.base !== (baseline?.sha ?? null)) {
       throw new Error("Git inventory does not match the requested revisions.");
@@ -210,7 +248,7 @@ export async function loadGitHub(input, ref, base, request = fetch, {
   // Large Git histories can consume the anonymous REST quota before the
   // directory walk finishes. Git's blobless transport gets both snapshots in one fetch.
   const largePublicRepo = publicInventory && repositorySize >= 1024 * 1024
-    && publicRepositories.has(name.toLowerCase());
+    && isPublic(name);
   if (largePublicRepo && await readPublicInventory([])) folders.length = 0;
   for (let offset = 0; offset < folders.length;) {
     const batch = folders.slice(offset, offset + 4);
@@ -244,7 +282,7 @@ export async function loadGitHub(input, ref, base, request = fetch, {
   if (!Object.keys(before).length && !Object.keys(after).length) throw new Error("This comparison has no files.");
 
   const forkBlobs = headRepository === name ? null : new Set(Object.values(after).map(file => file.id));
-  function blameTarget(path, useBase) {
+  function fileTarget(path, useBase) {
     if (!Object.hasOwn(useBase ? before : after, path)) return null;
     return {
       repository: useBase ? name : headRepository,
@@ -317,13 +355,13 @@ export async function loadGitHub(input, ref, base, request = fetch, {
     loadChangeDates,
     snapshot: JSON.stringify({ name: pull ? `${name}#${pull.number}` : name, revision: head.sha, baseline: baseline?.sha ?? null, before, after }),
     blameURL(path, useBase, line) {
-      const target = blameTarget(path, useBase);
+      const target = fileTarget(path, useBase);
       if (!target || !Number.isSafeInteger(line) || line < 1) return null;
       const file = path.split("/").map(encodeURIComponent).join("/");
       return `https://github.com/${target.repository}/blame/${encodeURIComponent(target.sha)}/${file}#L${line}`;
     },
     async blame(path, useBase, lineCount) {
-      const target = blameTarget(path, useBase);
+      const target = fileTarget(path, useBase);
       if (!target) return { error: "unavailable" };
       const [owner, repo] = target.repository.split("/");
       const parameters = new URLSearchParams({ owner, repo, sha: target.sha, path });
@@ -343,8 +381,16 @@ export async function loadGitHub(input, ref, base, request = fetch, {
       }
       return notes.some(Boolean) ? { notes } : { error: "unavailable" };
     },
-    async blob(sha) {
-      const blob = await readObject(`/git/blobs/${sha}`, forkBlobs?.has(sha) ? headRepository : name);
+    async blob(sha, path, useBase) {
+      const file = typeof useBase === "boolean" ? (useBase ? before : after)[path] : null;
+      const target = file?.id === sha ? fileTarget(path, useBase) : null;
+      if (target && file.mode !== "120000" && gitOid.test(target.sha) && gitOid.test(sha) &&
+          globalThis.crypto?.subtle && await checkVisibility(target.repository).catch(() => false)) {
+        const bytes = await readRawBlob(request, target, path, sha);
+        if (bytes) return bytes;
+      }
+      const repository = target?.repository ?? (forkBlobs?.has(sha) ? headRepository : name);
+      const blob = await readObject(`/git/blobs/${sha}`, repository);
       if (blob.encoding !== "base64" || typeof blob.content !== "string") {
         throw new Error("GitHub did not return the file contents.");
       }

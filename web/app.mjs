@@ -97,13 +97,13 @@ const loadingSource = "Loading source from GitHub…";
 const canvasBlobConcurrency = 2;
 const sourceBlobConcurrency = 4;
 
-function loadBlob(snapshot, sha) {
+function loadBlob(snapshot, sha, path, before) {
   const { repository, blobs } = snapshot;
   let entry = blobs.get(sha);
   if (entry) {
     blobs.delete(sha);
   } else {
-    entry = { error: loadingSource, pending: true, promise: repository.blob(sha) };
+    entry = { error: loadingSource, pending: true, promise: repository.blob(sha, path, before) };
     snapshot.pendingBlobs++;
     entry.promise.then(
       bytes => { entry.bytes = bytes; },
@@ -493,10 +493,14 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
           review.previewMarkdown(path, async () => {
             if (!blob || blob.mode === "120000") throw new Error("No readable source in this snapshot.");
             if (image || video) {
-              if (blob.size > 16 * 1024 * 1024) throw new Error(`${video ? "Video" : "Image"} exceeds the 16 MiB preview limit.`);
-              return { bytes: await repository.blob(blob.id), format: path.split(".").pop().toLowerCase() };
+              const limit = 16 * 1024 * 1024;
+              const tooLarge = `${video ? "Video" : "Image"} exceeds the 16 MiB preview limit.`;
+              if (blob.size > limit) throw new Error(tooLarge);
+              const bytes = await loadBlob(snapshot, blob.id, path, before).promise;
+              if (bytes.byteLength > limit) throw new Error(tooLarge);
+              return { bytes, format: path.split(".").pop().toLowerCase() };
             }
-            const bytes = await loadBlob(snapshot, blob.id).promise;
+            const bytes = await loadBlob(snapshot, blob.id, path, before).promise;
             if (bytes.includes(0)) throw new Error("Binary asset: metadata only");
             let text;
             try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
@@ -569,10 +573,10 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
           }
           return blameFiles.get(key).data;
         },
-        blob(sha) {
+        blob(sha, path, before) {
           const concurrency = canvas.hasAttribute("data-diff-canvas") ? canvasBlobConcurrency : sourceBlobConcurrency;
           if (!active.blobs.has(sha) && active.pendingBlobs >= concurrency) throw loadingSource;
-          const entry = loadBlob(active, sha);
+          const entry = loadBlob(active, sha, path, before);
           if (entry.bytes) return entry.bytes;
           throw entry.error;
         },
