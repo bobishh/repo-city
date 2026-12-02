@@ -17,7 +17,8 @@ for (const format of ["OpenTelemetry", "Chrome Trace"]) test(`${format} JSON bui
   await expect(page.locator("#start-screen")).toBeHidden({ timeout: 90_000 });
   await page.locator("canvas").focus(); await page.keyboard.press("Tab", { delay: 120 });
   const pad = page.locator("#review-dialog");
-  await gpuClick(page, pad.getByRole("button", { includeHidden: true, name: "Trace", exact: true }));
+  await gpuClick(page, pad.getByRole("button", { includeHidden: true, name: "Connections", exact: true }));
+  await gpuClick(page, pad.getByRole("button", { includeHidden: true, name: "Import trace…", exact: true }));
   await expectOpen(page, "Paste a trace");
   const input = pad.getByRole("textbox", { includeHidden: true, name: "Stack trace" });
   await gpuFill(page, input, "{broken");

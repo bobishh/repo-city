@@ -1,10 +1,9 @@
 //! City roads project verified source-file imports; extraction stays in repo-world.
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Arc, Mutex};
 
-use repo_world::links::{FileLinks, Index};
+use repo_world::links::{FileLinks, Index, connection::Edge};
 
 use super::*;
 
@@ -20,10 +19,17 @@ struct Focus {
 
 #[derive(Resource, Default)]
 pub(super) struct Links {
+    #[cfg(not(target_arch = "wasm32"))]
     cache: Arc<Mutex<Index>>,
+    #[cfg(target_arch = "wasm32")]
+    cache: Index,
+    #[cfg(not(target_arch = "wasm32"))]
     snapshot: Option<Arc<Repository>>,
     focus: Option<Focus>,
+    #[cfg(not(target_arch = "wasm32"))]
     pending: Option<(Focus, native_github::Job<FileLinks>)>,
+    #[cfg(target_arch = "wasm32")]
+    browser_versions: Option<(u32, u32)>,
     generation: u64,
     city_before: Option<bool>,
     result: Option<Result<FileLinks, String>>,
@@ -39,9 +45,45 @@ impl Links {
         self.result.as_ref()?.as_ref().ok()
     }
 
+    pub(super) fn inspected(&self) -> Option<(&FileLinks, bool)> {
+        Some((self.file()?, self.focus.as_ref()?.before))
+    }
+
     /// Changes only when the focused file, load state, or relationship results change.
     pub(super) fn version(&self) -> u64 {
         self.version
+    }
+
+    pub(super) fn at_line(&self, path: &str, before: bool, line: usize) -> Vec<Edge> {
+        let Some(file) = self.file().filter(|file| file.path == path) else {
+            return Vec::new();
+        };
+        if self
+            .focus
+            .as_ref()
+            .is_none_or(|focus| focus.before != before)
+        {
+            return Vec::new();
+        }
+        file.links
+            .iter()
+            .filter(|link| (link.line..=link.last_line).contains(&line))
+            .filter_map(|link| Edge::from_link(path, before, link))
+            .collect()
+    }
+
+    pub(super) fn edge(&self, index: usize) -> Option<Edge> {
+        let focus = self.focus.as_ref()?;
+        Edge::from_link(&focus.path, focus.before, self.file()?.links.get(index)?)
+    }
+
+    pub(super) fn discovered_edges(&self) -> impl Iterator<Item = Edge> + '_ {
+        let before = self.city_before.unwrap_or_default();
+        self.discovered.values().flat_map(move |file| {
+            file.links
+                .iter()
+                .filter_map(move |link| Edge::from_link(&file.path, before, link))
+        })
     }
 
     pub(super) fn status(&self) -> &str {
@@ -122,7 +164,10 @@ pub(super) fn update(
     }
     if snapshot_changed {
         links.generation = links.generation.wrapping_add(1);
-        links.snapshot = Some(Arc::new(repo.0.clone()));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            links.snapshot = Some(Arc::new(repo.0.clone()));
+        }
     }
     let focus = repo.0.files.get(index).map(|file| Focus {
         root: repo.0.root.clone(),
@@ -132,7 +177,8 @@ pub(super) fn update(
         before,
         generation: links.generation,
     });
-    if focus != links.focus {
+    let refocused = focus != links.focus;
+    if refocused {
         links.result = focus
             .as_ref()
             .filter(|focus| focus.before == explorer.before)
@@ -142,6 +188,7 @@ pub(super) fn update(
         links.destination = None;
         links.version = links.version.wrapping_add(1);
     }
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(result) = links.pending.as_ref().and_then(|(_, job)| job.take()) {
         let (completed, _) = links.pending.take().unwrap();
         // A finished inspection still belongs to this city's graph after a
@@ -159,6 +206,7 @@ pub(super) fn update(
             links.version = links.version.wrapping_add(1);
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
     if links.pending.is_none()
         && links.result.is_none()
         && let Some(focus) = links.focus.clone()
@@ -178,10 +226,37 @@ pub(super) fn update(
             }),
         ));
     }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let versions = (
+            repo_world::browser_source_version(),
+            repo_world::links::browser_version(),
+        );
+        if links.focus.is_some()
+            && (refocused || links.browser_versions.replace(versions) != Some(versions))
+        {
+            let result = links.cache.inspect(&repo.0, index, before);
+            if let Ok(file) = &result
+                && before == explorer.before
+                && links.discovered.get(&file.path) != Some(file)
+            {
+                links.discovered.insert(file.path.clone(), file.clone());
+                links.roads_version = links.roads_version.wrapping_add(1);
+            }
+            if links.result.as_ref() != Some(&result) {
+                links.result = Some(result);
+                links.version = links.version.wrapping_add(1);
+            }
+        }
+    }
 }
 
 #[derive(Component)]
-pub(super) struct Road;
+pub(super) struct Road {
+    pub(super) pair: (usize, usize),
+    pub(super) start: Vec3,
+    pub(super) end: Vec3,
+}
 
 #[derive(Default)]
 pub(super) struct Residents {
@@ -247,8 +322,14 @@ pub(super) fn draw(
     mut residents: Local<Residents>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    connections: Option<Res<connections::Connections>>,
+    mut saved_version: Local<Option<u64>>,
 ) {
     let filter_changed = previous_filter.replace(filter.enabled) != Some(filter.enabled);
+    let version = connections
+        .as_ref()
+        .map_or(0, |connections| connections.version());
+    let saved_changed = saved_version.replace(version) != Some(version);
     let mut residency_changed = false;
     for entity in removed.read() {
         if let Some(file) = residents.remove(entity) {
@@ -260,15 +341,35 @@ pub(super) fn draw(
             residency_changed |= residents.interested.contains(&building.0);
         }
     }
-    if links.rendered != links.roads_version {
-        let paths = links
-            .discovered
-            .values()
-            .flat_map(|file| {
-                std::iter::once(file.path.as_str()).chain(file.links.iter().filter_map(|link| {
-                    link.destination.as_ref().map(|target| target.path.as_str())
-                }))
-            })
+    if links.rendered == links.roads_version
+        && !saved_changed
+        && !filter_changed
+        && !residency_changed
+    {
+        return;
+    }
+    let city_only = connections
+        .as_ref()
+        .is_some_and(|connections| connections.city);
+    let saved = connections
+        .as_ref()
+        .into_iter()
+        .flat_map(|connections| connections.saved().edges())
+        .filter(|edge| Some(edge.before) == links.city_before);
+    let edges: Vec<_> = saved
+        .cloned()
+        .map(|edge| (edge, true))
+        .chain(
+            links
+                .discovered_edges()
+                .filter(|_| !city_only)
+                .map(|edge| (edge, false)),
+        )
+        .collect();
+    if links.rendered != links.roads_version || saved_changed {
+        let paths = edges
+            .iter()
+            .flat_map(|(edge, _)| [edge.from.path.as_str(), edge.to.path.as_str()])
             .collect::<HashSet<_>>();
         residents.interested = repo
             .0
@@ -277,9 +378,6 @@ pub(super) fn draw(
             .enumerate()
             .filter_map(|(index, file)| paths.contains(file.path.as_str()).then_some(index))
             .collect();
-    }
-    if links.rendered == links.roads_version && !filter_changed && !residency_changed {
-        return;
     }
     links.rendered = links.roads_version;
     for entity in &old {
@@ -291,6 +389,11 @@ pub(super) fn draw(
         unlit: true,
         ..default()
     });
+    let pinned = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.39, 0.87, 0.72),
+        unlit: true,
+        ..default()
+    });
     let files = repo
         .0
         .files
@@ -298,46 +401,45 @@ pub(super) fn draw(
         .enumerate()
         .map(|(index, file)| (file.path.as_str(), (index, file)))
         .collect::<HashMap<_, _>>();
-    for file in links.discovered.values() {
-        let Some(&(from_index, from)) = files.get(file.path.as_str()) else {
+    for (edge, saved) in &edges {
+        let Some(&(from_index, from)) = files.get(edge.from.path.as_str()) else {
             continue;
         };
         if !filter.includes(from) || !residents.files.contains_key(&from_index) {
             continue;
         }
-        for target in file
-            .links
-            .iter()
-            .filter_map(|link| link.destination.as_ref())
+        let Some(&(to_index, to)) = files.get(edge.to.path.as_str()) else {
+            continue;
+        };
+        let pair = (from_index.min(to_index), from_index.max(to_index));
+        if to_index == from_index
+            || !filter.includes(to)
+            || !residents.files.contains_key(&to_index)
+            || !roads.insert(pair)
         {
-            let Some(&(to_index, to)) = files.get(target.path.as_str()) else {
-                continue;
-            };
-            if to_index == from_index
-                || !filter.includes(to)
-                || !residents.files.contains_key(&to_index)
-                || !roads.insert((from_index.min(to_index), from_index.max(to_index)))
-            {
+            continue;
+        }
+        let points = road_points(
+            Vec2::from_array(from.position),
+            Vec2::from_array(to.position),
+            listing::block_size(from).x.max(listing::block_size(to).x),
+        );
+        for [start, end] in points.windows(2).map(|points| [points[0], points[1]]) {
+            let length = start.distance(end);
+            if length < 0.01 {
                 continue;
             }
-            let points = road_points(
-                Vec2::from_array(from.position),
-                Vec2::from_array(to.position),
-                listing::block_size(from).x.max(listing::block_size(to).x),
-            );
-            for [start, end] in points.windows(2).map(|points| [points[0], points[1]]) {
-                let length = start.distance(end);
-                if length < 0.01 {
-                    continue;
-                }
-                commands.spawn((
-                    Road,
-                    Mesh3d(meshes.add(Cuboid::new(0.9, 0.035, length))),
-                    MeshMaterial3d(material.clone()),
-                    Transform::from_translation((start + end) / 2.).looking_at(end, Vec3::Y),
-                    bevy::light::NotShadowCaster,
-                ));
-            }
+            commands.spawn((
+                Road { pair, start, end },
+                Mesh3d(meshes.add(Cuboid::new(0.9, 0.035, length))),
+                MeshMaterial3d(if *saved {
+                    pinned.clone()
+                } else {
+                    material.clone()
+                }),
+                Transform::from_translation((start + end) / 2.).looking_at(end, Vec3::Y),
+                bevy::light::NotShadowCaster,
+            ));
         }
     }
 }
@@ -381,6 +483,7 @@ mod tests {
             links: destination
                 .map(|path| repo_world::links::Link {
                     line: 1,
+                    last_line: 1,
                     import: "mod detail".into(),
                     symbol: None,
                     destination: Some(repo_world::links::Destination {

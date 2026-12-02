@@ -34,9 +34,7 @@ pub(super) struct RenderedTiles {
     header: Option<Header>,
     dialog: bool,
     empty: Option<Entity>,
-    #[cfg(not(target_arch = "wasm32"))]
-    links: Vec<(Entity, Vec2)>,
-    #[cfg(not(target_arch = "wasm32"))]
+    links: Vec<(Entity, Vec2, Option<usize>)>,
     link_version: u64,
 }
 
@@ -56,6 +54,7 @@ struct Header {
     has_selection: bool,
     status: String,
     voice: Option<&'static str>,
+    connections: bool,
 }
 
 struct Pane {
@@ -89,7 +88,7 @@ pub(super) fn render(
     mut rendered: Local<RenderedTiles>,
     #[cfg(not(target_arch = "wasm32"))] mut worker: Local<content::Worker>,
     #[cfg(not(target_arch = "wasm32"))] session: Option<Res<agent_session::Session>>,
-    #[cfg(not(target_arch = "wasm32"))] links: Option<Res<file_links::Links>>,
+    links: Option<Res<file_links::Links>>,
 ) {
     if !canvas.is_open() || canvas.elapsed < RAISE || canvas.book.is_none() {
         if let Some(root) = canvas.root
@@ -131,7 +130,6 @@ pub(super) fn render(
     canvas.document_input = None;
     canvas.document_feedback = None;
     let mut redraw = canvas.dirty;
-    #[cfg(not(target_arch = "wasm32"))]
     if redraw
         || links
             .as_deref()
@@ -398,6 +396,7 @@ pub(super) fn render(
             has_selection: canvas.selection.is_some(),
             status: canvas.status.clone(),
             voice,
+            connections: canvas.connection_mode,
         };
         if rendered.header.as_ref() != Some(&header) {
             commands
@@ -429,7 +428,15 @@ pub(super) fn render(
         let empty = commands
             .spawn((
                 ChildOf(surface.board),
-                label("No files on this canvas", 15., MUTED),
+                label(
+                    if canvas.connection_mode {
+                        "Save a connection from a road or an import."
+                    } else {
+                        "No files on this canvas"
+                    },
+                    15.,
+                    MUTED,
+                ),
                 Node {
                     margin: UiRect::all(px(18.)),
                     ..default()
@@ -442,7 +449,6 @@ pub(super) fn render(
     {
         commands.entity(empty).despawn();
     }
-    #[cfg(not(target_arch = "wasm32"))]
     sync_links(
         &mut commands,
         &mut transforms,
@@ -541,36 +547,47 @@ fn sync_panes(
     });
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn sync_links(
     commands: &mut Commands,
     transforms: &mut Query<&mut UiTransform>,
     board: Entity,
-    entities: &mut Vec<(Entity, Vec2)>,
+    entities: &mut Vec<(Entity, Vec2, Option<usize>)>,
     layout: &Layout,
     canvas: &Canvas,
 ) {
     use bevy::math::Rot2;
     let tiles = &canvas.model().tiles;
     let index_of = |path: &str| tiles.iter().position(|tile| tile.path == path);
-    let links = canvas
-        .reading_path()
-        .and_then(index_of)
-        .into_iter()
-        .flat_map(|from| {
-            canvas
-                .related
-                .iter()
-                .filter_map(move |target| layout.link(tiles, from, index_of(target)?))
-        });
+    let mut segments = Vec::new();
+    if canvas.connection_mode {
+        for (index, edge) in canvas.connection_edges.iter().enumerate() {
+            if let Some((center, width, angle)) = index_of(&edge.from.path)
+                .zip(index_of(&edge.to.path))
+                .and_then(|(from, to)| layout.link(tiles, from, to))
+            {
+                segments.push((center, width, angle, Some(index)));
+                let along = Vec2::from_angle(angle);
+                let tip = center + along * (width * 0.5 - 1.);
+                for turn in [-0.52, 0.52] {
+                    let wing = Vec2::from_angle(angle + turn);
+                    segments.push((tip - wing * 4., 8., angle + turn, Some(index)));
+                }
+            }
+        }
+    } else if let Some(from) = canvas.reading_path().and_then(index_of) {
+        segments.extend(canvas.related.iter().filter_map(|path| {
+            let (center, width, angle) = layout.link(tiles, from, index_of(path)?)?;
+            Some((center, width, angle, None))
+        }));
+    }
     let mut count = 0;
-    for (index, (center, width, angle)) in links.enumerate() {
-        let extent = Vec2::new(width, 2.);
+    for (index, (center, width, angle, action)) in segments.into_iter().enumerate() {
+        let extent = Vec2::new(width, if action.is_some() { 14. } else { 2. });
         let point = center - extent / 2.;
         let rotation = Rot2::radians(angle);
         count += 1;
         let translation = Val2::new(px(point.x), px(point.y));
-        if let Some((entity, size)) = entities.get_mut(index) {
+        if let Some((entity, size, previous)) = entities.get_mut(index) {
             if let Ok(mut transform) = transforms.get_mut(*entity)
                 && (transform.translation != translation || transform.rotation != rotation)
             {
@@ -586,29 +603,55 @@ fn sync_links(
                 });
                 *size = extent;
             }
+            if *previous != action {
+                if let Some(index) = action {
+                    commands
+                        .entity(*entity)
+                        .insert((Action::Connection(index), Pickable::default()));
+                } else {
+                    commands
+                        .entity(*entity)
+                        .remove::<Action>()
+                        .insert(Pickable::IGNORE);
+                }
+                *previous = action;
+            }
         } else {
-            let entity = commands
-                .spawn((
-                    ChildOf(board),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        width: px(extent.x),
-                        height: px(extent.y),
-                        ..default()
-                    },
-                    UiTransform {
-                        rotation,
-                        ..UiTransform::from_xy(px(point.x), px(point.y))
-                    },
-                    ZIndex(-1),
-                    BackgroundColor(ACCENT.with_alpha(0.48)),
-                    Pickable::IGNORE,
-                ))
-                .id();
-            entities.push((entity, extent));
+            let mut entity = commands.spawn((
+                ChildOf(board),
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: px(extent.x),
+                    height: px(extent.y),
+                    ..default()
+                },
+                UiTransform {
+                    rotation,
+                    ..UiTransform::from_xy(px(point.x), px(point.y))
+                },
+                ZIndex(-1),
+            ));
+            entity.observe(clicked);
+            entity.with_child((
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: percent(100.),
+                    height: px(2.),
+                    top: px(if action.is_some() { 6. } else { 0. }),
+                    ..default()
+                },
+                Pickable::IGNORE,
+                BackgroundColor(ACCENT.with_alpha(0.75)),
+            ));
+            if let Some(index) = action {
+                entity.insert(Action::Connection(index));
+            } else {
+                entity.insert(Pickable::IGNORE);
+            }
+            entities.push((entity.id(), extent, action));
         }
     }
-    for (entity, _) in entities.drain(count..) {
+    for (entity, _, _) in entities.drain(count..) {
         commands.entity(entity).despawn();
     }
 }
@@ -699,13 +742,22 @@ fn button(parent: &mut ChildSpawnerCommands, text: impl Into<String>, action: Ac
 }
 
 fn clicked(mut event: On<PointerClick>, actions: Query<&Action>, mut canvas: ResMut<Canvas>) {
-    if event.button == PointerButton::Primary
-        && canvas.target
+    if canvas.target
         && canvas.elapsed >= FULL
         && let Ok(action) = actions.get(event.entity)
     {
-        event.propagate(false);
-        canvas.actions.push(action.clone());
+        match (event.button, action) {
+            (PointerButton::Primary, action) => {
+                event.propagate(false);
+                canvas.actions.push(action.clone());
+            }
+            (PointerButton::Secondary, Action::Connection(index)) => {
+                event.propagate(false);
+                canvas.dialog = Dialog::Connection(*index);
+                canvas.dirty = true;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -737,6 +789,12 @@ fn toolbar(
             parent
                 .spawn(container(FlexDirection::Row, 6.))
                 .with_children(|row| {
+                    if canvas.connection_mode {
+                        tab(row, "‹ Connections", Action::Close, false, 132.);
+                        tab(row, "Canvas", Action::Overview, true, 84.);
+                        tab(row, "City", Action::ConnectionCity, false, 64.);
+                        return;
+                    }
                     tab(row, "‹ Files", Action::Close, false, 78.);
                     tab(
                         row,
@@ -1218,6 +1276,21 @@ fn dialog(parent: &mut ChildSpawnerCommands, canvas: &Canvas, repo: &Repository,
                                     );
                                 }
                             });
+                    }
+                    Dialog::Connection(index) => {
+                        if let Some(edge) = canvas.connection_edges.get(*index) {
+                            parent.spawn(label(
+                                format!("{} → {}", edge.from.path, edge.to.path),
+                                14.,
+                                INK,
+                            ));
+                            button(
+                                parent,
+                                "Remove connection",
+                                Action::RemoveConnection(*index),
+                            );
+                        }
+                        button(parent, "Cancel", Action::Cancel);
                     }
                     Dialog::None | Dialog::Document(_) => {}
                 }

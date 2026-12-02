@@ -6,7 +6,6 @@ pub mod history;
 
 pub mod anatomy;
 pub mod comparison;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod links;
 pub mod syntax;
 #[cfg(not(target_arch = "wasm32"))]

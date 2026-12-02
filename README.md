@@ -24,6 +24,12 @@ public example without signing in.
    Paste the URL into the picker to load its comparison. Press **F** to
    show changed files and **G** at a file to see its diff.
 
+In the city, aim at a highlighted import or a road between related files.
+Right-click or long-press and choose **Save connection**. VibePad's
+**Connections** tab opens the saved links in the **Canvas** or highlights
+them in the **City**. Use **,** and **.** or the mobile connection arrows
+to step through the route with VibePad put away.
+
 [Watch the 32-second walkthrough](docs/repo-city-demo.mp4).
 
 The [desktop app](#on-your-mac) opens local Git checkouts and worktrees. It

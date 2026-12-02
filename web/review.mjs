@@ -54,16 +54,17 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
   let previewUrl;
   let currentPreview;
   const previewTrail = [];
+  let canvasTab = "", activeTab = "changed-files", viewedOnly = false;
   let historySelection = { before: null, after: null };
   let historyPage = 1;
   let traceText = "", traceBuiltText = "", traceSelected, traceRequest, traceReport, tracePending = false;
+  let connectionState = { saved: [], resolved: [] }, connectionAction;
   const repaint = () => { version++; };
   let defaults = [];
   let renderParty = () => {}, partyPanelView;
 
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
-    clearPreviewTrail();
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = undefined;
     if (previewViews.has(dialog.dataset.view)) {
@@ -81,17 +82,78 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
   });
   function selectTab(index) {
     if (!tablet.visible()) return false;
-    const tab = dialog.querySelectorAll(".vibepad-tabs button")[index];
+    const tab = dialog.querySelectorAll("[data-vibepad-tab]")[index];
     if (!tab) return false;
     tab.click(); return true;
+  }
+  function cycleTab(step) {
+    if (!tablet.visible()) return false;
+    const tabs = [...dialog.querySelectorAll("[data-vibepad-tab]")];
+    const index = tabs.findIndex(tab => tab.getAttribute("aria-pressed") === "true");
+    const next = index < 0 ? (step < 0 ? tabs.length - 1 : 0) : (index + step + tabs.length) % tabs.length;
+    return selectTab(next);
+  }
+  function tabViews() {
+    return [
+      ["Files", "changed-files", changedFiles],
+      ...(!library() && !diving() ? [["Connections", "connections", connectionsPanel]] : []),
+      ["Git", "git-history", () => gitHistory()],
+      ["Comments", "notes", () => { notesPanel(); show(); }],
+      ["Chat", "party", partyPanel],
+    ];
+  }
+  function openTablet() {
+    if (activeTab === "preview" && currentPreview) renderPreview(currentPreview);
+    else (tabViews().find(([, page]) => page === activeTab)?.[2] ?? changedFiles)();
+  }
+  function rememberPreview() {
+    if (currentPreview && previewViews.has(dialog.dataset.view)) {
+      currentPreview.offset = tablet.inspect().layout.scrollbars?.[0]?.offset ?? currentPreview.offset;
+    }
   }
   for (const type of ["keydown", "keyup"]) dialog.addEventListener(type, event => event.stopPropagation());
   canvas.addEventListener("wheel", event => {
     if (event.metaKey && document.pointerLockElement === canvas) event.preventDefault();
   }, { passive: false });
 
+  function drawTabs(tabs) {
+    tabs.replaceChildren();
+    const page = dialog.dataset.view;
+    const views = tabViews();
+    if (previewViews.has(page)) activeTab = "preview";
+    else if (views.some(([, id]) => id === page)) activeTab = page;
+    const addTab = (label, active, open) => {
+      const tab = button(label, () => { rememberPreview(); open(); });
+      tab.dataset.vibepadTab = "";
+      tab.setAttribute("aria-pressed", String(active));
+      tabs.append(tab);
+    };
+    for (const [label, id, open] of views) addTab(label, page === id, open);
+    const closeTab = (label, close) => {
+      const control = button("×", close);
+      control.setAttribute("aria-label", `Close ${label} tab`);
+      tabs.append(control);
+    };
+    if (currentPreview) {
+      const label = currentPreview.path.split("/").at(-1);
+      addTab(label, previewViews.has(page), () => renderPreview(currentPreview));
+      closeTab(label, () => {
+        clearPreviewTrail();
+        if (previewViews.has(page)) changedFiles();
+        else drawTabs(tabs);
+      });
+    }
+    if (canvasTab) {
+      addTab(canvasTab, false, () => onCanvas("resume"));
+      closeTab(canvasTab, () => {
+        onCanvas("close_tab");
+        canvasTab = "";
+        drawTabs(tabs);
+      });
+    }
+  }
+
   function view(title, tag = "h2") {
-    if (!previewViews.has(dialog.dataset.view)) clearPreviewTrail();
     const heading = make(tag, title, { id: "review-title" });
     dialog.replaceChildren(heading);
     if ("tablet" in dialog.dataset) {
@@ -105,26 +167,42 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
       const pad = library() ? "Stone Pad" : "VibePad";
       putAway.className = "vibepad-put-away"; putAway.setAttribute("aria-label", `Put away ${pad}`);
       bar.append(heading);
-      const back = previewBackButton();
+      const back = previewViews.has(dialog.dataset.view) ? previewBackButton() : null;
       if (back) bar.append(back);
       bar.append(gear, putAway);
       const tabs = make("nav", undefined, { "aria-label": pad, class: "vibepad-tabs" });
-      for (const [label, page, open] of [
-        ["Files", "changed-files", changedFiles],
-        ["Find", "file-search", fileSearch],
-        ["Git", "git-history", gitHistory],
-        ["Comments", "notes", () => { notesPanel(); show(); }],
-        ["Help", "help", help],
-        ["Trace", "trace", tracePanel],
-        ["Chat", "party", partyPanel],
-      ]) {
-        const tab = button(label, open);
-        tab.setAttribute("aria-pressed", String(page === dialog.dataset.view));
-        tabs.append(tab);
-      }
+      drawTabs(tabs);
       dialog.prepend(bar, tabs);
     }
     return dialog;
+  }
+
+  function connectionsPanel() {
+    dialog.dataset.tablet = "";
+    dialog.dataset.view = "connections";
+    view("Connections");
+    const request = (action, index) => { connectionAction = { action, index }; };
+    const canvasView = button("Canvas", () => request("canvas"));
+    const cityView = button("City", () => request("city"));
+    actions(canvasView, cityView, button("Import trace…", tracePanel));
+    if (connectionState.saved.length) dialog.append(make("h3", "Saved"));
+    const label = edge => `${edge.from.path}:${edge.from.line} → ${edge.to.path}${edge.exact ? `:${edge.to.line}` : " · module start"}`;
+    for (const [index, edge] of connectionState.saved.entries()) {
+      actions(button(label(edge), () => request("visit", index)), button("Remove", () => request("remove", index)));
+    }
+    if (connectionState.path) dialog.append(make("h3", connectionState.path));
+    for (const { index, edge, saved, reason, line, import: name } of connectionState.resolved) {
+      if (edge) {
+        actions(
+          button(label(edge), () => request("follow", index)),
+          button(saved ? "Remove connection" : "Save connection", () => request("toggle", index)),
+        );
+        if (reason) dialog.append(make("p", reason));
+      }
+      else dialog.append(make("p", `Line ${line} · ${name} · ${reason}`));
+    }
+    if (connectionState.status) dialog.append(make("p", connectionState.status, { class: "review-status" }));
+    show();
   }
   function actions(...children) {
     children = children.filter(Boolean);
@@ -147,13 +225,14 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
     show();
   }
   function close() {
+    rememberPreview();
     if (!tablet.close()) dialog.close();
   }
   function dismissTablet() {
     if (!tablet.visible()) return false;
     if (!busy) {
       if (dialog.dataset.view === "help") onTour(false);
-      tablet.close();
+      close();
     }
     return true;
   }
@@ -349,7 +428,9 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
       ["Z / X", "Collapse or expand the aimed code block"],
       ["H", "Open or put away Help"],
       ["Alt+1–5 / Arrows / Enter", "Select a VibePad tab, move through controls, or activate"],
-      ["Ctrl+Tab / Shift+Tab", "Next or previous control, including text fields"],
+      ["Ctrl+Tab / Ctrl+Shift+Tab", "Cycle VibePad tabs where the browser passes these keys"],
+      [", / .", "Previous or next saved connection"],
+      ["Right-click / long press", "Open actions for the aimed road or source import"],
       ["F / G / B", "Filter changed files, open diff, or open blame"],
       ["Left / Right", "Cycle source, diff and blame at a close wall"],
       ["Touch swipe", "Up/down reads along the wall; sideways turns to another face. The joystick flies away."],
@@ -488,6 +569,9 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
   async function load(repository) {
     if (currentPreview && dialog.open) close();
     clearPreviewTrail();
+    canvasTab = "";
+    activeTab = "changed-files";
+    viewedOnly = false;
     const { review, progressScope } = repository;
     const snapshot = JSON.parse(repository.snapshot);
     const account = githubAccount()?.login ?? null;
@@ -892,12 +976,11 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
     const bar = make("div", undefined, { class: "dialog-actions" });
     const status = make("p", "Loading file dates…", { class: "review-status", role: "status" });
     const list = make("div", undefined, { class: "review-changed-files" });
-    let viewedOnly = false;
     let viewed = new Set();
     let dates = {};
     const all = button("All changes", () => { viewedOnly = false; render(); });
     const seen = button("Viewed", () => { viewedOnly = true; render(); });
-    bar.append(all, seen, button("Open canvas", () => onCanvas("changed")),
+    bar.append(button("Find files", fileSearch), all, seen, button("Open canvas", () => onCanvas("changed")),
       button("Choose files for canvas", () => onCanvas("choose")));
     dialog.append(bar, status, list);
     show();
@@ -1304,6 +1387,18 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
     show();
   }
   return {
+    takeConnectionAction() {
+      const action = connectionAction;
+      connectionAction = undefined;
+      return action ? JSON.stringify(action) : "";
+    },
+    updateConnections(state) {
+      const changed = JSON.stringify(connectionState.saved) !== JSON.stringify(state.saved)
+        || JSON.stringify(connectionState.resolved) !== JSON.stringify(state.resolved)
+        || connectionState.status !== state.status;
+      connectionState = state;
+      if (changed && tablet.visible() && dialog.dataset.view === "connections") connectionsPanel();
+    },
     takeTraceRequest() { const request = traceRequest; traceRequest = undefined; return request ? JSON.stringify(request) : ""; },
     traceReply(value) {
       const result = JSON.parse(value);
@@ -1311,7 +1406,12 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
       if (result.following) close();
       else if (dialog.open && dialog.dataset.view === "trace") tracePanel();
     },
-    selectTab, load, version: () => version, snapshot, add, panel, changedFiles, fileSearch, help, helpVisible: () => dialog.open && dialog.dataset.view === "help", previewMarkdown, dismissTablet,
+    selectTab, cycleTab, openTablet, load, version: () => version, snapshot, add, panel, changedFiles, fileSearch, help, helpVisible: () => dialog.open && dialog.dataset.view === "help", previewMarkdown, dismissTablet,
+    canvasTab(title) {
+      canvasTab = title;
+      const tabs = dialog.querySelector(".vibepad-tabs");
+      if (tablet.visible() && tabs) drawTabs(tabs);
+    },
     partyPanel, setPartyRenderer(render) { renderParty = render; },
     takeMarkdownRead() {
       const mark = markdownRead;

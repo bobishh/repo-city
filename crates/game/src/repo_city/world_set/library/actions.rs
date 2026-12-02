@@ -196,6 +196,7 @@ pub(super) fn update(
                     };
                     canvas::open_diff(&mut commands, file, line, before);
                 }
+                Action::SaveConnection | Action::RemoveConnection => {}
                 Action::Approach | Action::Blame => {
                     let (index, file) = selected.expect("available file");
                     let (before, line) = match gesture.aim {

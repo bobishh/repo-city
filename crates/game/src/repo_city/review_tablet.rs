@@ -43,7 +43,9 @@ pub(super) struct Tablet {
     status: String,
     document: Option<Document>,
     document_trail: Vec<Document>,
+    canvas_tab: Option<String>,
     links_version: u64,
+    saved_connections_version: u64,
     image: Option<ImageView>,
     video: Option<super::video_preview::Preview>,
     playing_videos: Vec<super::video_preview::Video>,
@@ -268,15 +270,12 @@ pub(super) enum Page {
 }
 
 impl Page {
-    pub(super) const NAVIGATION: [(Self, &'static str); 8] = [
+    pub(super) const NAVIGATION: [(Self, &'static str); 5] = [
         (Self::Files, "Files"),
-        (Self::Search, "Find"),
-        (Self::Help, "Help"),
         (Self::Connections, "Connections"),
         (Self::Git, "Git"),
-        (Self::Terminal, "Terminal"),
-        (Self::Trace, "Trace"),
         (Self::Agent, "Chat"),
+        (Self::Terminal, "Terminal"),
     ];
 }
 
@@ -285,6 +284,8 @@ enum Action {
     Visit(usize),
     VisitMatch { index: usize, line: usize },
     OpenCanvas,
+    ResumeCanvas,
+    CloseCanvasTab,
     ChooseCanvasFiles,
     Filter(FileFilter),
     Page(usize),
@@ -302,10 +303,16 @@ enum Action {
     GitCompare,
     StartTour,
     EditDocument,
+    CloseDocument,
     DocumentPage(usize),
     DocumentLink(usize),
     DocumentBack,
     Connection(usize),
+    ToggleConnection(usize),
+    SavedConnection(usize),
+    RemoveConnection(usize),
+    ConnectionCanvas,
+    ConnectionCity,
     TraceImport,
     TraceFollow,
     TraceSelect(usize),
@@ -491,10 +498,6 @@ impl Tablet {
     }
 
     fn switch(&mut self, view: Page, reading: &reading::Settings) {
-        self.document_trail.clear();
-        if view != Page::Document {
-            self.document = None;
-        }
         if view != self.view && view == Page::Settings {
             let [min, max] = [reading.min_seconds, reading.max_seconds]
                 .map(|value| value.map_or_else(String::new, |value| value.to_string()));
@@ -511,6 +514,34 @@ impl Tablet {
             self.status.clear();
         }
         self.view = view;
+    }
+
+    fn cycle(&self, reverse: bool) -> Page {
+        let tabs = Page::NAVIGATION
+            .into_iter()
+            .map(|(page, _)| page)
+            .chain(self.document.as_ref().map(|_| Page::Document))
+            .collect::<Vec<_>>();
+        let current = tabs.iter().position(|page| *page == self.view);
+        let index = current.map_or(if reverse { tabs.len() - 1 } else { 0 }, |index| {
+            (index + if reverse { tabs.len() - 1 } else { 1 }) % tabs.len()
+        });
+        tabs[index]
+    }
+
+    fn retain_document(&mut self, offset: f32, editor: Option<&source_editor::View>) {
+        if self.view == Page::Document
+            && let Some(document) = &mut self.document
+        {
+            document.content = None;
+            document.restore_scroll = Some(offset);
+            if document.editing
+                && let Some(editor) = editor
+            {
+                document.edited_source = Some(editor.full_value());
+                document.range = editor.range();
+            }
+        }
     }
 }
 
@@ -739,7 +770,7 @@ pub(super) fn update(
         mut images,
         mut terminal,
         mut trace,
-        (editors, mut agent, party, windows, world, mut input, canvas_state),
+        (editors, mut agent, party, windows, world, mut input, canvas_state, mut connections),
     ): (
         ResMut<reading::Settings>,
         ResMut<guide::Tour>,
@@ -764,10 +795,11 @@ pub(super) fn update(
             Option<Res<WorldSet>>,
             MessageReader<KeyboardInput>,
             Option<Res<canvas::Canvas>>,
+            Option<ResMut<connections::Connections>>,
         ),
     ),
 ) {
-    if canvas::active(canvas_state) {
+    if canvas_state.as_deref().is_some_and(canvas::Canvas::is_open) {
         review.blocked = true;
         review.tablet_open = tablet.is_open();
         return;
@@ -783,6 +815,18 @@ pub(super) fn update(
     let terminal_page = tablet.is_open()
         && (tablet.view == Page::Terminal || tablet.view == Page::Agent && tablet.agy_chat);
     let terminal_escape = terminal_page && keys.just_pressed(KeyCode::Escape) && unmodified(&keys);
+    let cycle_tab = tablet.is_open()
+        && keys.just_pressed(KeyCode::Tab)
+        && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
+        && !keys.any_pressed([
+            KeyCode::AltLeft,
+            KeyCode::AltRight,
+            KeyCode::SuperLeft,
+            KeyCode::SuperRight,
+        ]);
+    if cycle_tab {
+        keys.clear_just_pressed(KeyCode::Tab);
+    }
     let previous_page = tablet.view;
     if reading.is_changed() {
         tablet.frost = reading.frost;
@@ -806,7 +850,20 @@ pub(super) fn update(
     let action = tablet
         .action
         .take()
+        .or_else(|| {
+            connections
+                .as_deref_mut()
+                .is_some_and(connections::Connections::take_city_request)
+                .then_some(Action::ConnectionCity)
+        })
         .or_else(|| find_file.then_some(Action::Switch(Page::Search)))
+        .or_else(|| {
+            cycle_tab.then(|| {
+                Action::Switch(
+                    tablet.cycle(keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])),
+                )
+            })
+        })
         .or_else(|| {
             if !tablet.is_open()
                 || terminal_page
@@ -826,7 +883,8 @@ pub(super) fn update(
             ]
             .iter()
             .position(|key| keys.just_pressed(*key))
-            .map(|index| Action::Switch(Page::NAVIGATION[index].0))
+            .and_then(|index| Page::NAVIGATION.get(index))
+            .map(|(page, _)| Action::Switch(*page))
         })
         .or_else(|| {
             help.then_some(if tablet.view == Page::Help {
@@ -869,7 +927,14 @@ pub(super) fn update(
             warn!("Could not save sound preferences: {}", tablet.status);
         }
     }
+    let canvas_tab = canvas_state
+        .as_deref()
+        .and_then(|canvas| canvas.tab_name(&repo.0));
     let mut redraw = !was_open || toggle_frost || toggle_sound;
+    if tablet.canvas_tab.as_deref() != canvas_tab {
+        tablet.canvas_tab = canvas_tab.map(str::to_owned);
+        redraw = true;
+    }
     if tablet.chat_room.as_deref() != chat_room {
         tablet.chat_room = chat_room.map(str::to_owned);
         redraw |= tablet.view == Page::Agent;
@@ -964,6 +1029,18 @@ pub(super) fn update(
             Some(Action::Connection(index)) => {
                 links.as_deref_mut().is_some_and(|links| links.visit(index))
             }
+            Some(Action::SavedConnection(index)) => connections
+                .as_deref_mut()
+                .is_some_and(|connections| connections.visit(&repo.0, index)),
+            Some(Action::ConnectionCity) => {
+                if let Some(connections) = connections.as_deref_mut() {
+                    if !connections.city {
+                        connections.show_city();
+                    }
+                    connections.take_city_request();
+                }
+                true
+            }
             _ => false,
         };
         let follow_trace = matches!(action, Some(Action::TraceFollow))
@@ -996,9 +1073,6 @@ pub(super) fn update(
             || terminal_escape
             || (!terminal_page && keys.just_pressed(KeyCode::Escape))
             || (!terminal_page && plain_tab(&keys))
-            || (terminal_page
-                && keys.just_pressed(KeyCode::Tab)
-                && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]))
             || (help && tablet.view == Page::Help)
             || !same_comparison
         {
@@ -1006,7 +1080,24 @@ pub(super) fn update(
                 keys.clear_just_pressed(KeyCode::Escape);
             }
             native_panel::close(&mut commands, panel, &mut focus, &parents);
-            *tablet = Tablet::default();
+            if same_comparison {
+                if tablet.view == Page::Files {
+                    tablet.files_scroll = rows.single().map_or(0., |(scroll, _)| scroll.y);
+                }
+                tablet.retain_document(
+                    rows.single().map_or(0., |(scroll, _)| scroll.y),
+                    editors.single().ok(),
+                );
+                tablet.panel = None;
+                if matches!(
+                    tablet.view,
+                    Page::Help | Page::Image | Page::Video | Page::Trace
+                ) {
+                    tablet.view = Page::Files;
+                }
+            } else {
+                *tablet = Tablet::default();
+            }
             picker.destination = destination;
             review.blocked |=
                 destination.is_none() && !match_destination && !connection && !follow_trace;
@@ -1014,13 +1105,41 @@ pub(super) fn update(
         }
         match action {
             Some(Action::OpenCanvas) => canvas::open(&mut commands, canvas::Open::Changed),
+            Some(Action::ResumeCanvas) => canvas::open(&mut commands, canvas::Open::Resume),
+            Some(Action::CloseCanvasTab) => canvas::open(&mut commands, canvas::Open::CloseTab),
             Some(Action::ChooseCanvasFiles) => canvas::open(&mut commands, canvas::Open::Choose),
+            Some(Action::ConnectionCanvas) => {
+                canvas::open(&mut commands, canvas::Open::Connections)
+            }
+            Some(Action::ToggleConnection(index)) => {
+                if let Some(connections) = connections.as_deref_mut()
+                    && let Some(edge) = links.as_deref().and_then(|links| links.edge(index))
+                {
+                    let saved = !connections.saved().contains(&edge);
+                    redraw |= connections.set(vec![edge], saved);
+                }
+            }
+            Some(Action::RemoveConnection(index)) => {
+                if let Some(connections) = connections.as_deref_mut()
+                    && let Some(edge) = connections.saved().edges().get(index).cloned()
+                {
+                    redraw |= connections.set(vec![edge], false);
+                }
+            }
             Some(Action::DocumentLink(index)) => {
                 let offset = rows.single().map_or(0., |(scroll, _)| scroll.y);
                 redraw |=
                     tablet.open_document_link(&repo.0, index, reading.block_lines as usize, offset);
             }
             Some(Action::DocumentBack) => redraw |= tablet.back_to_document(),
+            Some(Action::CloseDocument) => {
+                tablet.document = None;
+                tablet.document_trail.clear();
+                if tablet.view == Page::Document {
+                    tablet.view = Page::Files;
+                }
+                redraw = true;
+            }
             Some(Action::DocumentPage(page)) => {
                 if let Some(document) = tablet.document.as_mut() {
                     document.page = page;
@@ -1068,8 +1187,12 @@ pub(super) fn update(
                 redraw = true;
             }
             Some(Action::Switch(page)) if page != tablet.view => {
+                tablet.retain_document(
+                    rows.single().map_or(0., |(scroll, _)| scroll.y),
+                    editors.single().ok(),
+                );
                 tablet.switch(page, &reading);
-                if page == Page::Git {
+                if page == Page::Git && tablet.history.is_none() {
                     tablet.history = Some(History::open(&repo.0, 0));
                 }
                 redraw = true;
@@ -1240,6 +1363,15 @@ pub(super) fn update(
             }
         }
     } else {
+        if tablet
+            .scope
+            .as_ref()
+            .is_some_and(|(root, revision, baseline)| {
+                root != &repo.0.root || revision != &repo.0.revision || baseline != &repo.0.baseline
+            })
+        {
+            *tablet = Tablet::default();
+        }
         let page = match action {
             Some(Action::Switch(page)) => page,
             _ if markdown.as_ref().is_some_and(|(index, _, _, _)| {
@@ -1254,7 +1386,7 @@ pub(super) fn update(
             _ if markdown.is_some() => Page::Document,
             _ if image.is_some() => Page::Image,
             _ if plain_tab(&keys) && agy_chat => Page::Agent,
-            _ if plain_tab(&keys) => Page::Files,
+            _ if plain_tab(&keys) => tablet.view,
             _ => return,
         };
         if editing
@@ -1272,12 +1404,13 @@ pub(super) fn update(
             repo.0.baseline.clone(),
         ));
         tablet.switch(page, &reading);
-        if page == Page::Git {
+        if page == Page::Git && tablet.history.is_none() {
             tablet.history = Some(History::open(&repo.0, 0));
         }
         if page == Page::Document
             && let Some((index, before, range, edit)) = markdown.as_ref()
         {
+            tablet.document_trail.clear();
             tablet.document = Document::open(&repo.0, *index, *before, range.clone());
             if let Some(document) = tablet.document.as_mut() {
                 document.editing = *edit;
@@ -1411,6 +1544,9 @@ pub(super) fn update(
             && let Some(links) = &links
         {
             redraw = tablet.links_version != links.version();
+            redraw |= connections.as_deref().is_some_and(|connections| {
+                tablet.saved_connections_version != connections.version()
+            });
         }
     }
     if !redraw {
@@ -1428,11 +1564,13 @@ pub(super) fn update(
     } else {
         None
     };
-    tablet.files_scroll = if preserve_file_list {
-        rows.single().map_or(0., |(scroll, _)| scroll.y)
-    } else {
-        0.
-    };
+    if was_open && previous_page == Page::Files {
+        tablet.files_scroll = if matches!(action, Some(Action::Filter(_) | Action::Page(_))) {
+            0.
+        } else {
+            rows.single().map_or(0., |(scroll, _)| scroll.y)
+        };
+    }
     let files = if tablet.view == Page::Files {
         file_rows(
             &repo.0,
@@ -1454,6 +1592,7 @@ pub(super) fn update(
         &files,
         time.elapsed_secs_f64(),
         links.as_deref(),
+        connections.as_deref(),
         audio.as_deref(),
         terminal.as_deref_mut(),
         &repo.0,
@@ -1587,6 +1726,7 @@ fn draw(
     files: &[FileRow<'_>],
     elapsed: f64,
     links: Option<&file_links::Links>,
+    connections: Option<&connections::Connections>,
     audio: Option<&city_audio::Settings>,
     mut terminal: Option<&mut terminal::Terminal>,
     repository: &Repository,
@@ -1600,7 +1740,7 @@ fn draw(
         Page::Files => "Changed files",
         Page::Help => "Help",
         Page::Settings => "Settings",
-        Page::Connections => "File connections",
+        Page::Connections => "Connections",
         Page::Image => tablet
             .image
             .as_ref()
@@ -1671,6 +1811,20 @@ fn draw(
                             .entity(entity)
                             .insert((BackgroundColor(Color::NONE), BorderColor::all(Color::NONE)));
                     }
+                }
+                if let Some(document) = &tablet.document {
+                    let label = document.path.rsplit('/').next().unwrap_or(&document.path);
+                    let entity = add_button(bar, label, Action::Switch(Page::Document), &mut tab);
+                    if tablet.view == Page::Document {
+                        bar.commands()
+                            .entity(entity)
+                            .insert(BackgroundColor(Color::srgb_u8(19, 60, 68)));
+                    }
+                    add_button(bar, "×", Action::CloseDocument, &mut tab);
+                }
+                if let Some(title) = &tablet.canvas_tab {
+                    add_button(bar, title, Action::ResumeCanvas, &mut tab);
+                    add_button(bar, "×", Action::CloseCanvasTab, &mut tab);
                 }
                 let mut font = native_panel::panel_font();
                 font.font_size = bevy::text::FontSize::Px(27.);
@@ -1762,7 +1916,9 @@ fn draw(
             }
             Page::Connections => {
                 tablet.links_version = links.map_or(0, file_links::Links::version);
-                draw_connections(parent, links, &mut tab);
+                tablet.saved_connections_version =
+                    connections.map_or(0, connections::Connections::version);
+                draw_connections(parent, links, connections, &mut tab);
                 return;
             }
             Page::Image => {
@@ -1869,6 +2025,7 @@ fn draw(
                 ..default()
             },))
             .with_children(|bar| {
+                add_button(bar, "Find files", Action::Switch(Page::Search), &mut tab);
                 for (label, filter) in [
                     ("All changes", FileFilter::Changes),
                     ("Viewed", FileFilter::Viewed),
@@ -2384,6 +2541,7 @@ fn draw_settings(
 fn draw_connections(
     parent: &mut ChildSpawnerCommands,
     links: Option<&file_links::Links>,
+    connections: Option<&connections::Connections>,
     tab: &mut i32,
 ) {
     parent
@@ -2400,17 +2558,56 @@ fn draw_connections(
             },
         ))
         .with_children(|list| {
+            list.spawn(Node {
+                column_gap: px(8.),
+                ..default()
+            })
+            .with_children(|bar| {
+                add_button(bar, "Canvas", Action::ConnectionCanvas, tab);
+                add_button(bar, "City", Action::ConnectionCity, tab);
+                add_button(bar, "Import trace…", Action::Switch(Page::Trace), tab);
+            });
+            if let Some(connections) = connections {
+                if let Some(status) = connections.status() {
+                    native_panel::text(list, status, native_panel::INK);
+                }
+                if !connections.saved().edges().is_empty() {
+                    native_panel::text(list, "Saved", native_panel::INK);
+                }
+                for (index, edge) in connections.saved().edges().iter().enumerate() {
+                    list.spawn(Node {
+                        column_gap: px(8.),
+                        flex_wrap: FlexWrap::Wrap,
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        let destination = if edge.exact {
+                            format!("{}:{}", edge.to.path, edge.to.line)
+                        } else {
+                            format!("{} · module start", edge.to.path)
+                        };
+                        let label =
+                            format!("{}:{} → {destination}", edge.from.path, edge.from.line);
+                        add_button(row, &label, Action::SavedConnection(index), tab);
+                        add_button(row, "Remove", Action::RemoveConnection(index), tab);
+                    });
+                }
+            }
             let Some(links) = links else { return };
-            native_panel::text(list, links.status(), native_panel::INK);
+            if !links.status().is_empty() {
+                native_panel::text(list, links.status(), native_panel::INK);
+            }
             if let Some(file) = links.file() {
                 native_panel::text(list, &file.path, native_panel::INK);
-                native_panel::text(list, "Tree-sitter resolves static imports and modules. Roads show these file links; they do not imply function calls.", native_panel::INK);
                 for (index, link) in file.links.iter().enumerate() {
                     let symbol = link
                         .symbol
                         .as_ref()
                         .map_or(String::new(), |name| format!(" · {name}"));
-                    let label = format!("Import/module at line {} · {}{symbol}", link.line, link.import);
+                    let label = format!(
+                        "Import/module at line {} · {}{symbol}",
+                        link.line, link.import
+                    );
                     native_panel::text(list, &label, native_panel::INK);
                     if let Some(target) = &link.destination {
                         let label = if target.exact {
@@ -2419,6 +2616,23 @@ fn draw_connections(
                             format!("{} · module start", target.path)
                         };
                         add_button(list, &label, Action::Connection(index), tab);
+                        if let Some(reason) = &link.reason {
+                            native_panel::text(list, reason, Color::srgb_u8(157, 193, 196));
+                        }
+                        if let Some(edge) = links.edge(index) {
+                            let saved = connections
+                                .is_some_and(|connections| connections.saved().contains(&edge));
+                            add_button(
+                                list,
+                                if saved {
+                                    "Remove connection"
+                                } else {
+                                    "Save connection"
+                                },
+                                Action::ToggleConnection(index),
+                                tab,
+                            );
+                        }
                     } else {
                         native_panel::text(
                             list,

@@ -72,7 +72,7 @@ test("GPU tablet renders help and autosaved settings, then finds a file with key
   await expect.poll(async () => text(await state(page))).toContain("Saved automatically.");
   await renderedHeading(page, "Settings");
   await page.screenshot({ path: testInfo.outputPath("gpu-settings.png") });
-  await page.keyboard.press("Alt+2", { delay: 180 });
+  await page.keyboard.press("ControlOrMeta+p", { delay: 180 });
   await expect.poll(async () => (await state(page))?.title).toBe("Find a file");
   await page.keyboard.type("second", { delay: 90 });
   await expect.poll(async () => text(await state(page))).toContain('"value":"second"');
