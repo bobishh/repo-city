@@ -31,6 +31,12 @@ under the MIT license. See `licenses/tree-sitter-tlaplus-MIT.txt`.
 Native Go syntax colors use [tree-sitter-go 0.25.0](https://github.com/tree-sitter/tree-sitter-go/tree/1547678a9da59885853f5f5cc8a99cc203fa2e2c)
 under the MIT license. See `licenses/tree-sitter-go-MIT.txt`.
 
+On macOS, Swift syntax colors use the unmodified
+[tree-sitter-swift 0.7.3 WASM release](https://github.com/alex-pinkus/tree-sitter-swift/releases/tag/0.7.3)
+from revision `b8b22bffbb3441780e6471665bacfb263741c86a` under the
+[MIT license](licenses/tree-sitter-swift-MIT.txt).
+The desktop grammar catalog uses a smaller query for the app's six syntax colors.
+
 Caveat is licensed under the SIL Open Font License 1.1. Copyright 2014 The
 Caveat Project Authors. The desktop font (`assets/fonts/Caveat-Latin.ttf`) is
 the TrueType form of the web font (`web/assets/caveat-latin-wght.woff2`). See

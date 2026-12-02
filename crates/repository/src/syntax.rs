@@ -3,6 +3,19 @@ use std::ops::Range;
 #[cfg(not(target_arch = "wasm32"))]
 use tree_sitter::{Language, Node, Parser};
 
+#[cfg(target_os = "macos")]
+mod grammars;
+
+#[cfg(target_os = "macos")]
+pub fn configure_downloads(cache: std::path::PathBuf) {
+    grammars::configure(cache);
+}
+
+#[cfg(target_os = "macos")]
+pub fn generation(path: &str) -> u32 {
+    grammars::generation(path)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Plain,
@@ -137,6 +150,11 @@ pub fn highlight(path: &str, source: &str) -> Vec<Line> {
             if let Some(tree) = parser.parse(source, None) {
                 walk(tree.root_node(), source, &mut spans);
             }
+        }
+    } else {
+        #[cfg(target_os = "macos")]
+        if let Some(downloaded) = grammars::highlight(path, source) {
+            spans = downloaded;
         }
     }
     spans.sort_by_key(|s| s.bytes.start);
