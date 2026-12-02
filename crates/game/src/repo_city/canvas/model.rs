@@ -1,11 +1,11 @@
 //! Private canvas membership and viewports for a repository comparison.
 use std::collections::{HashMap, HashSet};
 
+use crate::private_storage as storage;
 use repo_world::{Change, File, Repository};
 use serde::{Deserialize, Serialize};
 
 mod placement;
-mod storage;
 
 pub(super) use placement::{Axis, GAP, Rect};
 #[cfg(test)]
@@ -28,6 +28,14 @@ impl Scope {
 
     fn key(&self) -> String {
         format!("repo-city-canvas-v1:{}", self.0)
+    }
+
+    pub fn connections(repo: &Repository) -> Self {
+        Self(format!("connections:{}", Self::for_repository(repo).0))
+    }
+
+    fn projects_connections(&self) -> bool {
+        self.0.starts_with("connections:")
     }
 }
 
@@ -132,7 +140,7 @@ impl Book {
     }
 
     pub fn open(scope: Scope, repo: &Repository) -> (Self, Option<String>) {
-        match storage::read(&scope.key()) {
+        match storage::read("canvas-layouts", &scope.key()) {
             Ok(Some(value)) => match Self::decode(&scope, &value) {
                 Ok(mut book) => {
                     book.refresh(repo);
@@ -215,6 +223,9 @@ impl Book {
     }
 
     pub fn refresh(&mut self, repo: &Repository) -> bool {
+        if self.scope.projects_connections() {
+            return false;
+        }
         let tiles = &mut self.canvases[0].tiles;
         let mut changed = false;
         tiles.retain(|tile| {
@@ -237,11 +248,27 @@ impl Book {
         changed
     }
 
+    pub fn project_connections(
+        &mut self,
+        repo: &Repository,
+        edges: &[repo_world::links::connection::Edge],
+    ) -> bool {
+        let paths = edges
+            .iter()
+            .flat_map(|edge| [edge.from.path.as_str(), edge.to.path.as_str()]);
+        let keep: HashSet<_> = paths.clone().collect();
+        let tiles = &mut self.active_mut().tiles;
+        let previous = tiles.len();
+        tiles.retain(|tile| keep.contains(tile.path.as_str()));
+        let changed = tiles.len() != previous;
+        self.add_paths(repo, paths) || changed
+    }
+
     pub fn save(&self) -> Result<(), String> {
         if self.protect_saved {
             return Err("Saved canvas layout could not be read and was kept for recovery.".into());
         }
-        storage::write(&self.scope.key(), &self.encode()?)
+        storage::write("canvas-layouts", &self.scope.key(), &self.encode()?)
     }
 
     fn encode(&self) -> Result<String, String> {

@@ -26,7 +26,8 @@ for (const pull of [false, true]) test(`pasted trace opens a route without write
   await page.locator("canvas").focus();
   await page.keyboard.press("Tab", { delay: 120 });
   const pad = page.locator("#review-dialog");
-  await gpuClick(page, pad.getByRole("button", { includeHidden: true, name: "Trace", exact: true }));
+  await gpuClick(page, pad.getByRole("button", { includeHidden: true, name: "Connections", exact: true }));
+  await gpuClick(page, pad.getByRole("button", { includeHidden: true, name: "Import trace…", exact: true }));
   await expectOpen(page, "Paste a trace");
   const input = pad.getByRole("textbox", { includeHidden: true, name: "Stack trace" });
   await gpuFill(page, input, "vendor/not-here.rb:20");

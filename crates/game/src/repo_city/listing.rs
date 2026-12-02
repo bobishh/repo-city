@@ -530,6 +530,48 @@ fn projected_row(explorer: &Explorer, row: usize, to_diff: bool) -> usize {
 }
 
 impl Listing {
+    pub(super) fn connection_target(
+        &self,
+        explorer: &Explorer,
+        file: &repo_world::File,
+        ray: &Transform,
+    ) -> Option<(usize, bool, [Vec3; 2])> {
+        let face = self.viewing?;
+        if self.rendered
+            != Some((
+                explorer.selected,
+                explorer.before,
+                explorer.highlighted.len(),
+            ))
+            || explorer.comparison_mode != 0
+        {
+            return None;
+        }
+        let count = match face {
+            Face::Source => explorer.source_layout.len(),
+            Face::Diff => explorer.diff_layout.rows.len(),
+            Face::Blame => return None,
+        };
+        if count == 0 {
+            return None;
+        }
+        let side = WallSide::new(file, count, face, block_size(file));
+        let (hit, _) = side.ray_hit(ray, 0.04, side.detail_range(self.frame))?;
+        if hit.y > side.wall.top || hit.y < side.wall.y(count as f32) {
+            return None;
+        }
+        let row = side.wall.row(hit.y, count);
+        let (line, before) = if face == Face::Source {
+            (explorer.source_layout.rows.get(row)?, explorer.before)
+        } else {
+            let (line, mark) = explorer.diff_layout.rows.get(row)?;
+            (line.as_ref()?, *mark == Mark::Removed)
+        };
+        let center = side.top.with_y(side.wall.y(row as f32 + 0.96)) + side.normal() * 0.015;
+        let width = Vec3::Y.cross(side.normal()) * (side.width * 0.47);
+        Some((line.number, before, [center - width, center + width]))
+    }
+
     pub(super) fn building_loaded(&mut self, index: usize) {
         self.overview_dirty.insert(index);
     }

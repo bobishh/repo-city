@@ -22,6 +22,8 @@ pub(super) struct Touch {
     pub r#move: [f32; 2],
     pub look: [f32; 2],
     pub board: Option<(usize, f32)>,
+    pub context: Option<[f32; 2]>,
+    pub tap: Option<[f32; 2]>,
     aim: [f32; 2],
     held: Vec<String>,
     pulses: Vec<String>,
@@ -44,6 +46,8 @@ fn key(name: &str) -> Option<KeyCode> {
         "KeyN" => KeyCode::KeyN,
         "KeyK" => KeyCode::KeyK,
         "KeyO" => KeyCode::KeyO,
+        "Comma" => KeyCode::Comma,
+        "Period" => KeyCode::Period,
         "Space" => KeyCode::Space,
         "ControlLeft" => KeyCode::ControlLeft,
         "ShiftLeft" => KeyCode::ShiftLeft,
@@ -102,6 +106,8 @@ fn sample() -> Touch {
         next.look = [0.; 2];
         next.aim = [0.; 2];
         next.board = None;
+        next.context = None;
+        next.tap = None;
         next.held.clear();
         next.pulses.clear();
     }

@@ -27,13 +27,13 @@ mod city_navigation;
 mod city_stream;
 mod code_texture;
 mod comparison_scene;
+mod connections;
 #[cfg(not(target_arch = "wasm32"))]
 mod demolition;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop_splash;
 mod district;
 mod file_facade;
-#[cfg(not(target_arch = "wasm32"))]
 mod file_links;
 mod file_picker;
 mod file_preview;
@@ -51,6 +51,7 @@ mod native_panel;
 #[cfg(target_os = "macos")]
 mod native_syntax;
 mod physics;
+mod private_storage;
 mod progress;
 mod reading;
 #[cfg(not(target_arch = "wasm32"))]
@@ -735,9 +736,6 @@ fn install_city(app: &mut App, args: &[String]) {
     app.add_plugins(city_audio::Plugin)
         .add_systems(PostUpdate, synchronize_cursor)
         .add_plugins(focus_context::Plugin)
-        .init_resource::<file_links::Links>()
-        .add_systems(Update, file_links::update.before(review_tablet::update))
-        .add_systems(Update, file_links::draw.after(file_links::update))
         .init_resource::<review_notes::ReviewUi>()
         .init_resource::<review_tablet::Tablet>()
         .add_plugins(desktop_splash::Plugin)
@@ -754,6 +752,54 @@ fn install_city(app: &mut App, args: &[String]) {
                 .before(listing::draw),
         )
         .add_systems(Update, live_worktree::highlight.after(animate));
+    app.init_resource::<file_links::Links>()
+        .init_resource::<connections::Connections>()
+        .add_systems(
+            Update,
+            file_links::update.after(spawn_city).before(targeting),
+        )
+        .add_systems(
+            Update,
+            connections::sync
+                .after(file_links::update)
+                .before(targeting),
+        )
+        .add_systems(
+            Update,
+            connections::target
+                .after(targeting)
+                .before(city_menu::update)
+                .run_if(not(canvas::active)),
+        )
+        .add_systems(
+            Update,
+            connections::highlight
+                .after(city_navigation::draw)
+                .run_if(not(canvas::active)),
+        )
+        .add_systems(
+            Update,
+            connections::shortcuts
+                .after(city_menu::update)
+                .before(city_navigation::navigate)
+                .run_if(city_accepts_input)
+                .run_if(city_menu::gameplay_enabled)
+                .run_if(listing::find::movement_enabled),
+        )
+        .add_systems(
+            Update,
+            connections::show_saved
+                .after(targeting)
+                .before(file_links::draw),
+        )
+        .add_systems(Update, file_links::draw.after(connections::sync));
+    #[cfg(target_arch = "wasm32")]
+    app.add_systems(
+        Update,
+        connections::browser
+            .after(connections::sync)
+            .before(city_navigation::navigate),
+    );
     markdown_preview::register(app);
     source_editor::register(app);
     app.add_plugins(review_party::Plugin);
@@ -782,6 +828,7 @@ fn install_city(app: &mut App, args: &[String]) {
             Update,
             browser_touch::update
                 .before(file_facade::lower_unchanged)
+                .before(targeting)
                 .before(city_boards::ScrollInput)
                 .before(tablet_display::resize),
         )
@@ -2069,6 +2116,7 @@ fn targeting(
     listing: Res<listing::Listing>,
     mut map_hover: Local<Option<(Vec3, Vec3, Option<usize>)>>,
     #[cfg(not(target_arch = "wasm32"))] folders: Option<Res<city_folders::Folders>>,
+    #[cfg(target_arch = "wasm32")] touch: Res<browser_touch::Touch>,
 ) {
     nearest.lamp_file = None;
     let Ok((projection, camera, pilot)) = camera.single() else {
@@ -2077,17 +2125,21 @@ fn targeting(
     };
     nearest.screen = None;
     let window = windows.single().ok();
+    #[cfg(target_arch = "wasm32")]
+    let touch_point = touch.context.map(Vec2::from_array);
+    #[cfg(not(target_arch = "wasm32"))]
+    let touch_point: Option<Vec2> = None;
+    let cursor = touch_point.or_else(|| window.and_then(Window::cursor_position));
     if let Some(window) = window.filter(|window| window.focused || pilot.captured) {
         let size = Vec2::new(window.width(), window.height());
-        nearest.screen = if pilot.captured {
+        nearest.screen = if pilot.captured && touch_point.is_none() {
             Some((size * 0.5, size))
         } else {
-            window.cursor_position().map(|point| (point, size))
+            cursor.map(|point| (point, size))
         };
     }
-    let (origin, direction) = if !pilot.captured
-        && let Some(window) = window
-        && let Some(cursor) = window.cursor_position()
+    let (origin, direction) = if (!pilot.captured || touch_point.is_some())
+        && let Some(cursor) = cursor
         && let Ok(ray) = projection.viewport_to_world(&GlobalTransform::from(*camera), cursor)
     {
         (ray.origin, ray.direction.as_vec3())
@@ -2659,6 +2711,7 @@ fn hud(
     explorer: Res<Explorer>,
     nearest: Res<Nearest>,
     navigation: Res<city_navigation::Navigation>,
+    connections: Option<Res<connections::Connections>>,
     progress: Res<progress::Progress>,
     time: Res<Time>,
     #[cfg(target_arch = "wasm32")] windows: Query<&Window, With<PrimaryWindow>>,
@@ -2753,6 +2806,7 @@ fn hud(
     let city = progress.visited_counts().0;
     let total = repo.0.files.len();
     let filename = file.path.rsplit('/').next().unwrap_or(&file.path);
+    let connection_hint = connections.as_deref().and_then(connections::hint);
     let walk_hint = pilot.single().ok().and_then(|pilot| {
         if pilot.walk.is_some() {
             Some("Walking · O or Space to fly")
@@ -2765,6 +2819,8 @@ fn hud(
     {
         let hint = if let Some(hint) = navigation.wall_arrival_hint() {
             hint.into()
+        } else if let Some(hint) = connection_hint {
+            hint
         } else if navigation.overview() {
             navigation.prompt(&explorer)
         } else {
@@ -2822,7 +2878,9 @@ fn hud(
                 .or_else(|| review.auto_publish.then(|| "Auto-publish on".into()))
                 .unwrap_or_default()
         } else if bottom {
-            if navigation.overview() {
+            if let Some(hint) = &connection_hint {
+                hint.clone()
+            } else if navigation.overview() {
                 let mut hint = navigation.prompt(&explorer);
                 if navigation.overview_level() == Some(city_navigation::Overview::Project)
                     && !navigation.folder_scope().is_empty()

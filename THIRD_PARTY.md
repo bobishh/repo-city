@@ -25,6 +25,11 @@ comes from GitHub Linguist revision `14ac04abe3e3722e42c52489b377d9d4118fc8b6`.
 The local projection keeps only names, scopes, extensions, filenames and interpreters;
 see `licenses/linguist-MIT.txt`.
 
+The browser's import worker uses [web-tree-sitter 0.25.10](https://www.npmjs.com/package/web-tree-sitter/v/0.25.10)
+and the JavaScript, TypeScript, TSX, and Rust grammars bundled with
+[@vscode/tree-sitter-wasm 0.3.1](https://www.npmjs.com/package/@vscode/tree-sitter-wasm/v/0.3.1).
+The web build copies the MIT licenses into `licenses/`.
+
 Native TLA⁺ syntax colors use [tree-sitter-tlaplus 1.5.0](https://github.com/tlaplus-community/tree-sitter-tlaplus/tree/8a8413f1d08e7ee40b347206d26eac4324db9fd9)
 under the MIT license. See `licenses/tree-sitter-tlaplus-MIT.txt`.
 

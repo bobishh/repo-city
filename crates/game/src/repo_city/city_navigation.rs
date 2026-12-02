@@ -770,7 +770,11 @@ pub(super) fn navigate(
     mut listing: ResMut<listing::Listing>,
     mut menu: ResMut<city_menu::Menu>,
     mut saved_progress: ResMut<progress::Progress>,
-    (search, prepared): (Res<listing::find::Search>, Res<listing::PreparedTiles>),
+    (search, prepared, mut connections): (
+        Res<listing::find::Search>,
+        Res<listing::PreparedTiles>,
+        Option<ResMut<connections::Connections>>,
+    ),
     mut review: Option<ResMut<review_notes::Review>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut camera: Query<(&mut Transform, &Pilot), PlayerCamera>,
@@ -819,6 +823,16 @@ pub(super) fn navigate(
     let destination = review_notes::take_destination(review.as_deref_mut());
     #[allow(unused_mut)]
     let mut guided = destination.is_some();
+    let destination = destination.or_else(|| {
+        let destination = connections
+            .as_deref_mut()
+            .and_then(connections::Connections::take_destination);
+        if destination.is_some() {
+            focus.enabled = false;
+            guided = true;
+        }
+        destination
+    });
     if guided {
         focus.enabled = false;
     }

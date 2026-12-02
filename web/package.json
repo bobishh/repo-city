@@ -9,7 +9,9 @@
   },
   "devDependencies": {
     "@playwright/test": "1.65.1",
+    "@vscode/tree-sitter-wasm": "0.3.1",
     "@wooorm/starry-night": "3.11.0",
-    "esbuild": "0.28.2"
+    "esbuild": "0.28.2",
+    "web-tree-sitter": "0.25.10"
   }
 }

@@ -13,6 +13,7 @@ pub(super) struct Menu {
     anchor: Option<Vec2>,
     aim: Option<file_facade::Aim>,
     canvas_path: Option<String>,
+    connection_edges: Vec<repo_world::links::connection::Edge>,
     pub(super) destination: Option<file_facade::Aim>,
     dismissed: bool,
     selected: usize,
@@ -45,8 +46,24 @@ impl Menu {
         self.anchor = None;
         self.aim = None;
         self.canvas_path = None;
+        self.connection_edges.clear();
         self.selected = 0;
         self.scroll = 0.;
+    }
+
+    fn connection_action(&self, state: Option<&connections::Connections>) -> Option<Action> {
+        let state = state?;
+        (!self.connection_edges.is_empty()).then(|| {
+            if self
+                .connection_edges
+                .iter()
+                .all(|edge| state.saved().contains(edge))
+            {
+                Action::RemoveConnection
+            } else {
+                Action::SaveConnection
+            }
+        })
     }
 
     pub(super) fn select(
@@ -127,6 +144,8 @@ pub(super) enum Action {
     Folder,
     Preview,
     AddToCanvas,
+    SaveConnection,
+    RemoveConnection,
     #[cfg(not(target_arch = "wasm32"))]
     Demolition,
 }
@@ -149,6 +168,8 @@ impl Action {
             Self::Folder => "Folder map     M".into(),
             Self::Preview => "Preview        P".into(),
             Self::AddToCanvas => "Add to canvas…".into(),
+            Self::SaveConnection => "Save connection".into(),
+            Self::RemoveConnection => "Remove connection".into(),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Demolition => "Demolition mode".into(),
             Self::Approach if stone => "Open scroll    E".into(),
@@ -218,7 +239,12 @@ impl Action {
             Self::ChangesOnly => focus.toggle(),
             #[cfg(not(target_arch = "wasm32"))]
             Self::Demolition => return,
-            Self::Folder | Self::Preview | Self::AddToCanvas | Self::Diff => return,
+            Self::Folder
+            | Self::Preview
+            | Self::AddToCanvas
+            | Self::Diff
+            | Self::SaveConnection
+            | Self::RemoveConnection => return,
         }
         menu.close();
     }
@@ -300,12 +326,7 @@ impl MenuView<'_, '_> {
         let Some(anchor) = menu.anchor else {
             return;
         };
-        let count = (available.len() + 1) as f32;
-        let height = ROW_HEIGHT * count + GAP * (count - 1.) + 2. * PADDING;
-        let point = (anchor + Vec2::splat(12.)).clamp(
-            Vec2::ZERO,
-            (viewport - Vec2::new(WIDTH, height)).max(Vec2::ZERO),
-        );
+        let point = panel_position(anchor, viewport, available.len());
         if panel.left != px(point.x) || panel.top != px(point.y) {
             panel.left = px(point.x);
             panel.top = px(point.y);
@@ -336,6 +357,15 @@ impl MenuView<'_, '_> {
             background.set_if_neq(BackgroundColor(tint));
         }
     }
+}
+
+fn panel_position(anchor: Vec2, viewport: Vec2, actions: usize) -> Vec2 {
+    let count = (actions + 1) as f32;
+    let height = ROW_HEIGHT * count + GAP * (count - 1.) + 2. * PADDING;
+    (anchor + Vec2::splat(12.)).clamp(
+        Vec2::ZERO,
+        (viewport - Vec2::new(WIDTH, height)).max(Vec2::ZERO),
+    )
 }
 
 pub(super) fn keyboard_menu(keys: &ButtonInput<KeyCode>) -> bool {
@@ -390,6 +420,11 @@ fn spawn_menu(commands: &mut Commands, font: &TextFont, ink: Color, stone: bool)
                 );
                 #[cfg(not(target_arch = "wasm32"))]
                 let actions = actions.chain((!stone).then_some(Action::Demolition));
+                let actions = actions.chain(
+                    [Action::SaveConnection, Action::RemoveConnection]
+                        .into_iter()
+                        .filter(|_| !stone),
+                );
                 for action in actions {
                     panel.spawn((
                         action,
@@ -444,16 +479,32 @@ pub(super) fn update(
     mut search: ResMut<listing::find::Search>,
     mut focus: ResMut<file_facade::ChangesOnly>,
     mut view: MenuView,
-    (repo, canvas_state): (Res<Repo>, Option<Res<canvas::Canvas>>),
+    (repo, canvas_state, mut connections): (
+        Res<Repo>,
+        Option<Res<canvas::Canvas>>,
+        Option<ResMut<connections::Connections>>,
+    ),
     #[cfg(not(target_arch = "wasm32"))] mut demolition: Option<ResMut<demolition::Demolition>>,
+    #[cfg(target_arch = "wasm32")] (touch, windows): (
+        Res<browser_touch::Touch>,
+        Query<&Window, With<PrimaryWindow>>,
+    ),
 ) {
     menu.begin_frame();
+    #[cfg(target_arch = "wasm32")]
+    let viewport = windows.single().map_or(Vec2::ZERO, |window| {
+        Vec2::new(window.width(), window.height())
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    let viewport = nearest.screen.map_or(Vec2::ZERO, |(_, viewport)| viewport);
     #[cfg(not(target_arch = "wasm32"))]
     let demolition_action =
         (demolition.is_some() && repo.0.is_worktree()).then_some(Action::Demolition);
     #[cfg(target_arch = "wasm32")]
     let demolition_action = None;
     let right_click = mouse.just_pressed(MouseButton::Right) || keyboard_menu(&keys);
+    #[cfg(target_arch = "wasm32")]
+    let right_click = right_click || touch.context.is_some();
     if review.blocked
         || search.blocks_controls()
         || picker.is_open()
@@ -476,16 +527,34 @@ pub(super) fn update(
         .into_iter()
         .find_map(|(key, action)| keys.just_pressed(key).then_some(action));
         let aimed = menu.aim.is_some();
+        let connection_action = menu.connection_action(connections.as_deref());
         let available = Action::ALL
             .into_iter()
             .filter(|action| action.available(aimed, &search, review.can_paint, focus.available))
-            .chain(demolition_action);
+            .chain(demolition_action)
+            .chain(connection_action);
         menu.select(&wheel, &keys, available.clone().count());
         let click = mouse.just_pressed(MouseButton::Left);
         let confirm = click || keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]);
         let choice = shortcut.or_else(|| {
+            #[cfg(target_arch = "wasm32")]
+            if let Some(tap) = touch.tap {
+                let point = Vec2::from_array(tap)
+                    - panel_position(menu.anchor?, viewport, available.clone().count())
+                    - Vec2::splat(PADDING);
+                let stride = ROW_HEIGHT + GAP;
+                if point.x >= 0.
+                    && point.x < WIDTH - 2. * PADDING
+                    && point.y >= 0.
+                    && point.y % stride < ROW_HEIGHT
+                {
+                    return available.clone().nth((point.y / stride) as usize);
+                }
+                return None;
+            }
             let hovered = click.then(|| view.hovered()).flatten();
             if hovered == Some(Action::AddToCanvas)
+                || hovered.is_some() && hovered == connection_action
                 || hovered.is_some() && hovered == demolition_action
             {
                 hovered
@@ -495,6 +564,10 @@ pub(super) fn update(
                 None
             }
         });
+        #[cfg(target_arch = "wasm32")]
+        if touch.tap.is_some() && choice.is_none() {
+            menu.close();
+        }
         if let Some(action) = choice {
             match action {
                 Action::Diff => {
@@ -508,6 +581,15 @@ pub(super) fn update(
                 Action::AddToCanvas => {
                     if let Some(path) = menu.canvas_path.take() {
                         canvas::open(&mut commands, canvas::Open::Files(vec![path]));
+                    }
+                    menu.close();
+                }
+                Action::SaveConnection | Action::RemoveConnection => {
+                    if let Some(connections) = connections.as_deref_mut() {
+                        connections.set(
+                            std::mem::take(&mut menu.connection_edges),
+                            action == Action::SaveConnection,
+                        );
                     }
                     menu.close();
                 }
@@ -526,6 +608,9 @@ pub(super) fn update(
     } else if right_click && let Some((point, _)) = nearest.screen {
         menu.anchor = Some(point);
         menu.aim = nearest.file;
+        menu.connection_edges = connections
+            .as_deref()
+            .map_or_else(Vec::new, |connections| connections.aimed.clone());
         menu.canvas_path = menu
             .aim
             .and_then(|aim| repo.0.files.get(aim.index))
@@ -542,13 +627,9 @@ pub(super) fn update(
             )
         })
         .chain(demolition_action)
+        .chain(menu.connection_action(connections.as_deref()))
         .collect::<Vec<_>>();
-    view.draw(
-        &menu,
-        &available,
-        nearest.screen.map_or(Vec2::ZERO, |(_, viewport)| viewport),
-        focus.enabled,
-    );
+    view.draw(&menu, &available, viewport, focus.enabled);
 }
 
 #[cfg(test)]

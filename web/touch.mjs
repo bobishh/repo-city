@@ -35,8 +35,28 @@ export function createTouchControls({ canvas, document = globalThis.document, br
   }
   const tools = document.createElement("div"); tools.className = "touch-actions"; panel.append(tools);
   const utility = document.createElement("div"); utility.className = "touch-utility"; panel.append(utility);
+  const route = document.createElement("div");
+  route.className = "touch-connection-route";
+  route.setAttribute("role", "group");
+  route.setAttribute("aria-label", "Connections");
+  route.hidden = true;
+  panel.append(route);
+  const routeStatus = document.createElement("span");
+  const routeButton = (text, label, key) => {
+    const element = document.createElement("button");
+    element.type = "button";
+    element.textContent = text;
+    element.setAttribute("aria-label", label);
+    element.addEventListener("click", () => pulses.push(key));
+    route.append(element);
+    return element;
+  };
+  const previous = routeButton("‹", "Previous connection", "Comma");
+  route.append(routeStatus);
+  const next = routeButton("›", "Next connection", "Period");
   let move = [0, 0], look = [0, 0], gaze = [0, 0], looking, last, lookOrigin, swipe = 0, turned = false;
   let readingBoard, board;
+  let contextTimer, context, tap, openingMenu, touchMenu;
   let sampled = browser.performance.now();
   const held = new Set(), pulses = [];
   const pulse = (label, name, key) => {
@@ -93,15 +113,31 @@ export function createTouchControls({ canvas, document = globalThis.document, br
   function reset() {
     clearMove(); clearLook(); look = [0, 0]; looking = undefined;
     readingBoard = undefined; board = undefined;
+    browser.clearTimeout(contextTimer);
+    context = tap = undefined;
     held.clear(); pulses.length = 0; sampled = browser.performance.now();
   }
   canvas.addEventListener("pointerdown", event => {
     if (event.pointerType === "mouse" || looking !== undefined || panel.hidden) return;
     event.preventDefault(); looking = event.pointerId; lookOrigin = [event.clientX, event.clientY]; swipe = 0; turned = false; last = [event.clientX, event.clientY]; canvas.setPointerCapture(looking);
     readingBoard = boardAt(event, canvas);
+    openingMenu = false;
+    touchMenu = !diving() && !walking() && canvas.hasAttribute("data-action-menu");
+    if (!touchMenu && !diving() && !walking() && readingBoard === undefined) {
+      const rect = canvas.getBoundingClientRect();
+      const point = [event.clientX - rect.left, event.clientY - rect.top];
+      contextTimer = browser.setTimeout(() => {
+        openingMenu = true;
+        context = point;
+      }, 450);
+    }
   });
   canvas.addEventListener("pointermove", event => {
     if (event.pointerId !== looking) return;
+    if (openingMenu || touchMenu) return;
+    if (Math.hypot(event.clientX - lookOrigin[0], event.clientY - lookOrigin[1]) > 8) {
+      browser.clearTimeout(contextTimer);
+    }
     const x = event.clientX - last[0], y = event.clientY - last[1];
     if (readingBoard !== undefined) {
       board = [readingBoard, (board?.[0] === readingBoard ? board[1] : 0) - y];
@@ -115,7 +151,13 @@ export function createTouchControls({ canvas, document = globalThis.document, br
     last = [event.clientX, event.clientY];
   });
   for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) canvas.addEventListener(type, event => {
-    if (event.pointerId === looking) looking = undefined;
+    if (event.pointerId !== looking) return;
+    browser.clearTimeout(contextTimer);
+    looking = undefined;
+    if (touchMenu && type === "pointerup") {
+      const rect = canvas.getBoundingClientRect();
+      tap = [event.clientX - rect.left, event.clientY - rect.top];
+    }
   });
   function refresh() {
     const hidden = !enabled() ||
@@ -156,8 +198,14 @@ export function createTouchControls({ canvas, document = globalThis.document, br
     take() {
       const now = browser.performance.now(), seconds = Math.min(0.05, Math.max(0, (now - sampled) / 1000));
       sampled = now;
-      const value = { enabled: !panel.hidden, move, look, board, aim: gaze.map(axis => axis * 800 * seconds), held: [...held], pulses: pulses.splice(0) };
-      look = [0, 0]; board = undefined; return JSON.stringify(value);
+      const value = { enabled: !panel.hidden, move, look, board, context, tap, aim: gaze.map(axis => axis * 800 * seconds), held: [...held], pulses: pulses.splice(0) };
+      look = [0, 0]; board = context = tap = undefined; return JSON.stringify(value);
+    },
+    connectionRoute(total, position) {
+      route.hidden = total === 0;
+      routeStatus.textContent = position ? position.join("/") : "Connections";
+      previous.disabled = position?.[0] === 1;
+      next.disabled = Boolean(position && position[0] === position[1]);
     },
     reset,
   };

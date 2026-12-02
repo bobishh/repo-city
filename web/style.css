@@ -384,6 +384,14 @@ form button:focus-visible, form summary:focus-visible, form a:focus-visible { ou
 .touch-actions, .touch-utility { right: var(--edge); grid-template-columns: repeat(3, var(--control-size)); }
 .touch-actions { bottom: var(--action-bottom); }
 .touch-utility { bottom: calc(var(--action-bottom) + var(--control-size) + var(--control-gap)); }
+.touch-connection-route {
+  position: absolute; left: var(--edge);
+  bottom: calc(var(--action-bottom) + 2 * (var(--control-size) + var(--control-gap)));
+  display: flex; align-items: center; gap: 5px;
+  background: #102a2ae8; font-size: .75rem;
+}
+.touch-connection-route[hidden], #touch-controls[data-reef] .touch-connection-route { display: none; }
+#touch-controls .touch-connection-route button:disabled { opacity: .4; }
 .touch-altitude { left: var(--edge); bottom: var(--action-bottom); grid-template: repeat(2, var(--control-size)) / repeat(2, var(--control-size)); }
 .touch-altitude button:is([data-action="ShiftLeft"], [data-action="Fire"]) { grid-row: 2; }
 @media (orientation: landscape) and (max-height: 470px) and (min-width: 570px) {

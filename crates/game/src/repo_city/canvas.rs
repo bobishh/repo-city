@@ -36,6 +36,9 @@ pub(super) enum Open {
     Diff(String, Option<usize>, bool),
     Files(Vec<String>),
     Choose,
+    Connections,
+    Resume,
+    CloseTab,
 }
 
 #[derive(Default)]
@@ -45,6 +48,7 @@ enum Dialog {
     Canvases(Option<Vec<String>>),
     New(Vec<String>),
     Document(Document),
+    Connection(usize),
     Paths {
         query: String,
         selected: HashSet<String>,
@@ -76,6 +80,9 @@ enum Action {
     SaveComment,
     EditLines,
     Overview,
+    Connection(usize),
+    ConnectionCity,
+    RemoveConnection(usize),
 }
 
 #[derive(Resource, Default)]
@@ -87,8 +94,11 @@ pub(super) struct Canvas {
     reading: focus::Reading,
     tile_dragged: bool,
     divider_cursor: bool,
-    #[cfg(not(target_arch = "wasm32"))]
     related: Vec<String>,
+    connection_mode: bool,
+    tab_open: bool,
+    connection_edges: Vec<repo_world::links::connection::Edge>,
+    connection_version: Option<u64>,
     selection: Option<Selection>,
     document_rendered: bool,
     document_input: Option<Entity>,
@@ -119,7 +129,11 @@ pub(super) struct Canvas {
 pub(super) fn open(commands: &mut Commands, request: Open) {
     commands.queue(move |world: &mut World| {
         if let Some(mut canvas) = world.get_resource_mut::<Canvas>() {
-            canvas.request = Some(request);
+            match request {
+                Open::CloseTab => canvas.tab_open = false,
+                Open::Resume if !canvas.tab_open => {}
+                request => canvas.request = Some(request),
+            }
         }
     });
 }
@@ -137,7 +151,30 @@ pub(super) fn active(canvas: Option<Res<Canvas>>) -> bool {
     canvas.is_some_and(|canvas| canvas.is_open())
 }
 
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = repoCity, js_name = canvasTab)]
+    fn publish_canvas_tab(title: &str);
+}
+
 impl Canvas {
+    pub(super) fn tab_name(&self, repo: &Repository) -> Option<&str> {
+        let book = self.book.as_ref().filter(|_| self.tab_open)?;
+        let scope = if self.connection_mode {
+            Scope::connections(repo)
+        } else {
+            Scope::for_repository(repo)
+        };
+        (book.scope() == &scope).then(|| {
+            if self.connection_mode {
+                "Connections canvas"
+            } else {
+                book.active().name.as_str()
+            }
+        })
+    }
+
     pub(super) fn is_open(&self) -> bool {
         self.request.is_some() || self.target || self.elapsed > 0.
     }
@@ -167,7 +204,6 @@ impl Canvas {
         self.camera.filter(|_| self.hides_tablet())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn reading_path(&self) -> Option<&str> {
         if self.target {
             self.focus.as_deref()
@@ -363,8 +399,18 @@ fn update(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut pilots: Query<&mut Pilot, PlayerCamera>,
     mut progress: Option<ResMut<progress::Progress>>,
+    connections: Option<Res<connections::Connections>>,
     #[cfg(target_arch = "wasm32")] mut source_version: Local<u32>,
+    #[cfg(target_arch = "wasm32")] mut browser_tab: Local<Option<String>>,
 ) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let title = canvas.tab_name(&repo.0);
+        if browser_tab.as_deref() != title {
+            publish_canvas_tab(title.unwrap_or_default());
+            *browser_tab = title.map(str::to_owned);
+        }
+    }
     if !canvas.is_open() {
         return;
     }
@@ -387,7 +433,16 @@ fn update(
                     )
             });
         }
-        let scope = Scope::for_repository(&repo.0);
+        if let Some(request) = &canvas.request
+            && !matches!(request, Open::Resume)
+        {
+            canvas.connection_mode = matches!(request, Open::Connections);
+        }
+        let scope = if canvas.connection_mode {
+            Scope::connections(&repo.0)
+        } else {
+            Scope::for_repository(&repo.0)
+        };
         if canvas
             .book
             .as_ref()
@@ -399,6 +454,7 @@ fn update(
             let (book, error) = Book::open(scope, &repo.0);
             canvas.book = Some(book);
             canvas.status = error.unwrap_or_default();
+            canvas.connection_version = None;
             canvas.contents.clear();
             canvas.pending_reveal = None;
             canvas.focus = None;
@@ -420,6 +476,25 @@ fn update(
             canvas.dirty = true;
         }
     }
+    if canvas.connection_mode
+        && let Some(connections) = connections.as_deref()
+    {
+        let version = connections.version();
+        if canvas.connection_version != Some(version) {
+            let edges = connections.saved().edges().to_vec();
+            if matches!(canvas.dialog, Dialog::Connection(_)) && canvas.connection_edges != edges {
+                canvas.dialog = Dialog::None;
+            }
+            if let Some(book) = canvas.book.as_mut()
+                && book.project_connections(&repo.0, &edges)
+            {
+                canvas.edit();
+            }
+            canvas.connection_edges = edges;
+            canvas.connection_version = Some(version);
+            canvas.dirty = true;
+        }
+    }
     #[cfg(target_arch = "wasm32")]
     {
         let current = repo_world::browser_source_version();
@@ -437,6 +512,7 @@ fn update(
     }
     let mut opening = false;
     if let Some(request) = canvas.request.take() {
+        let resume = matches!(request, Open::Resume);
         opening = !canvas.target;
         if !canvas.target {
             canvas.shown_in_tablet = review.tablet_open;
@@ -453,8 +529,11 @@ fn update(
             browser_open(true);
         }
         canvas.target = true;
-        canvas.overview = false;
-        canvas.reading = default();
+        canvas.tab_open = true;
+        if !resume {
+            canvas.overview = false;
+            canvas.reading = default();
+        }
         canvas.tile_dragged = false;
         canvas.selection = None;
         canvas.dialog = Dialog::None;
@@ -478,6 +557,9 @@ fn update(
             }
             Open::Files(paths) => canvas.dialog = Dialog::Canvases(Some(paths)),
             Open::Choose => canvas.dialog = path_dialog(),
+            Open::Connections => canvas.focus = None,
+            Open::Resume => opening = false,
+            Open::CloseTab => unreachable!(),
         }
         canvas.dirty = true;
     }
@@ -672,6 +754,7 @@ fn input(
     mut touches: MessageReader<bevy::input::touch::TouchInput>,
     mut touch_drag: Local<Option<TouchDrag>>,
     #[cfg(not(target_arch = "wasm32"))] mut session: Option<ResMut<agent_session::Session>>,
+    mut connections: Option<ResMut<connections::Connections>>,
 ) {
     let Ok((window_entity, window, current_icon)) = window.single() else {
         return;
@@ -958,6 +1041,25 @@ fn input(
         canvas.clear_divider_cursor(&mut commands, window_entity);
     }
     for action in actions {
+        if matches!(action, Action::ConnectionCity | Action::RemoveConnection(_)) {
+            if let Some(connections) = connections.as_deref_mut() {
+                match action {
+                    Action::ConnectionCity => {
+                        connections.show_city();
+                        apply(&mut canvas, &repo.0, size, Action::Close);
+                    }
+                    Action::RemoveConnection(index) => {
+                        if let Some(edge) = canvas.connection_edges.get(index) {
+                            connections.set(vec![edge.clone()], false);
+                        }
+                        canvas.dialog = Dialog::None;
+                        canvas.dirty = true;
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            continue;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(
             action,
@@ -1011,7 +1113,21 @@ fn apply(canvas: &mut Canvas, repo: &Repository, size: Vec2, action: Action) {
     }
     canvas.dirty |= !matches!(action, Action::Pan(_));
     match action {
-        Action::Comment | Action::EditLines | Action::SaveComment => unreachable!(),
+        Action::Comment
+        | Action::EditLines
+        | Action::SaveComment
+        | Action::ConnectionCity
+        | Action::RemoveConnection(_) => unreachable!(),
+        Action::Connection(index) => {
+            if let Some(edge) = canvas.connection_edges.get(index) {
+                let anchor = SourceAnchor {
+                    path: edge.to.path.clone(),
+                    line: Some(edge.to.line),
+                    before: edge.before,
+                };
+                canvas.reveal = Some(anchor);
+            }
+        }
         Action::Close => {
             canvas.target = false;
             if canvas.save_pending {

@@ -10,6 +10,14 @@ cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY.md licenses/stb-textedit-MIT.txt licen
 cp assets/fonts/*-LICENSE web/assets/OFL-Caveat.txt "$output/licenses/"
 cp web/index.html web/style.css web/app.mjs web/github.mjs web/syntax.mjs web/github-picker.mjs web/pointer.mjs web/touch.mjs web/progress.mjs web/review.mjs web/pr-review.mjs web/tablet.mjs web/tablet-view.mjs web/audio.mjs web/audio-worklet.mjs "$output/"
 cp web/review-party-client.mjs web/review-party-ui.mjs "$output/"
+cp web/connection-syntax.mjs web/connection-worker.js "$output/"
+mkdir -p "$output/connections"
+connection_grammars=web/node_modules/@vscode/tree-sitter-wasm
+connection_parser=web/node_modules/web-tree-sitter
+cp "$connection_parser"/tree-sitter{.js,.wasm} "$output/connections/"
+cp "$connection_grammars"/wasm/tree-sitter-{javascript,typescript,tsx,rust}.wasm "$output/connections/"
+cp "$connection_parser"/LICENSE "$output/licenses/web-tree-sitter-MIT.txt"
+cp "$connection_grammars"/LICENSE "$output/licenses/tree-sitter-wasm-MIT.txt"
 rm -f "$output/analytics.mjs" "$output/analytics-config.mjs"
 rm -f "$output/github-markdown.css" "$output/github-markdown-LICENSE.txt"
 # Keep the worker and each language out of the initial game download.

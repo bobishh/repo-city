@@ -185,9 +185,13 @@ const NAVIGATION: &[(&str, &str)] = &[
     ("Cmd+P", "Find a file"),
     ("P", "Preview aimed text or image"),
     ("Tab", "Open or put away VibePad"),
-    ("Alt+1–8", "Select a VibePad tab"),
+    (
+        "Alt+1–5 / Ctrl+Tab / Ctrl+Shift+Tab",
+        "Select or cycle VibePad tabs",
+    ),
     ("Arrows / Enter", "Move through controls and activate"),
     ("Ctrl+O / Ctrl+I", "Previous or next building"),
+    (", / .", "Previous or next saved connection"),
     ("L", "Fly to the last changed file"),
 ];
 
@@ -253,10 +257,7 @@ const WORKBENCH: &[(&str, &str)] = &[
         "F6",
         "Switch between shell/editor input and tablet controls",
     ),
-    (
-        "Esc / Ctrl+Tab",
-        "Put away the tablet while the terminal has focus",
-    ),
+    ("Esc", "Put away the tablet while the terminal has focus"),
     (
         "Tab / Shift+Esc / Ctrl+C",
         "Send Tab, Escape or interrupt to the focused shell",

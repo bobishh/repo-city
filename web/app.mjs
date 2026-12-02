@@ -1,5 +1,6 @@
 import { loadGitHub, parsePullRequest } from "./github.mjs";
 import { createSyntaxCache } from "./syntax.mjs";
+import { createConnectionSyntax } from "./connection-syntax.mjs";
 import { createCityAudio } from "./audio.mjs";
 import { focusRepositoryPicker, githubAccount, githubRequest, refreshRepositoryPicker } from "./github-picker.mjs";
 import { setupPointer } from "./pointer.mjs";
@@ -40,6 +41,7 @@ const progressWarning = document.querySelector("#progress-warning");
 progressWarning.querySelector("button").addEventListener("click", () => { progressWarning.hidden = true; });
 const submit = document.querySelector("#open-city");
 const syntax = createSyntaxCache();
+const connectionSyntax = createConnectionSyntax();
 let active;
 let running = false;
 let canvasRequest = "";
@@ -48,7 +50,7 @@ const library = () => world === "repo-polis";
 const diving = () => world === "repo-reef";
 const audio = createCityAudio({ active: () => running && !dialog.open && !canvas.hidden });
 const releasePointer = setupPointer(canvas, dialog);
-const touch = createTouchControls({ canvas, onPad: () => review.changedFiles(), walking: library, diving });
+const touch = createTouchControls({ canvas, onPad: () => review.openTablet(), walking: library, diving });
 const review = createReview({
   audio, canvas, release: releasePointer, onClose: focusCanvas, library, diving,
   onCanvas: request => { canvasRequest = request; },
@@ -184,6 +186,10 @@ window.addEventListener("keydown", event => {
   if (event.altKey && !event.ctrlKey && !event.metaKey && /^Digit[1-9]$/.test(event.code) && review.selectTab(Number(event.code.slice(-1)) - 1)) {
     event.preventDefault(); event.stopPropagation(); return;
   }
+  if (event.code === "Tab" && event.ctrlKey && !event.altKey && !event.metaKey &&
+      review.cycleTab(event.shiftKey ? -1 : 1)) {
+    event.preventDefault(); event.stopPropagation(); return;
+  }
   if (event.code === "KeyP" && (event.metaKey || event.ctrlKey) && !event.altKey && running && (!dialog.open || review.tabletVisible())) {
     event.preventDefault(); event.stopPropagation(); if (!event.repeat) review.fileSearch(); return;
   }
@@ -209,7 +215,7 @@ window.addEventListener("keydown", event => {
     event.stopPropagation();
     if (!event.repeat) {
       if (event.code === "KeyH") review.help();
-      else review.changedFiles();
+      else review.openTablet();
     }
     return;
   }
@@ -343,6 +349,16 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
       world = nextWorld;
       canvas.dataset.world = world;
       globalThis.repoCity = {
+        connectionSyntax: connectionSyntax.read,
+        connectionSyntaxVersion: connectionSyntax.version,
+        takeConnectionAction: review.takeConnectionAction,
+        connectionsPanel(value) {
+          const state = JSON.parse(value);
+          review.updateConnections(state);
+          touch.connectionRoute(state.saved.length, state.position);
+        },
+        closeConnectionsTablet: review.dismissTablet,
+        canvasTab: review.canvasTab,
         worldSet: () => world,
         mobileScene: () => matchMedia("(pointer: coarse)").matches,
         libraryReading(path, first, last, status, face) {

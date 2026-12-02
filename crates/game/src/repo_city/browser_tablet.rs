@@ -457,6 +457,8 @@ pub(super) fn update(
     let canvas_request = match take_canvas_request().as_str() {
         "changed" => Some(canvas::Open::Changed),
         "choose" => Some(canvas::Open::Choose),
+        "resume" => Some(canvas::Open::Resume),
+        "close_tab" => Some(canvas::Open::CloseTab),
         _ => None,
     };
     if let Some(request) = canvas_request {

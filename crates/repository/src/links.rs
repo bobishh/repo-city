@@ -1,6 +1,10 @@
 //! Resolve syntax-level imports against files in one repository snapshot.
+pub mod connection;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+#[cfg(not(target_arch = "wasm32"))]
 use tree_sitter::{Node, Parser};
 
 pub const MAX_LINKS: usize = 64;
@@ -17,13 +21,14 @@ pub struct Destination {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
     pub line: usize,
+    pub last_line: usize,
     pub import: String,
     pub symbol: Option<String>,
     pub destination: Option<Destination>,
     pub reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileLinks {
     pub path: String,
     pub links: Vec<Link>,
@@ -33,6 +38,7 @@ pub struct FileLinks {
 }
 
 #[derive(Clone, Default)]
+#[cfg_attr(target_arch = "wasm32", derive(serde::Deserialize))]
 struct Parsed {
     imports: Vec<Import>,
     definitions: HashMap<String, Vec<usize>>,
@@ -40,8 +46,10 @@ struct Parsed {
 }
 
 #[derive(Clone)]
+#[cfg_attr(target_arch = "wasm32", derive(serde::Deserialize))]
 struct Import {
     line: usize,
+    last_line: usize,
     path: String,
     symbol: Option<String>,
     module: bool,
@@ -49,7 +57,7 @@ struct Import {
 
 #[derive(Default)]
 pub struct Index {
-    parsed: HashMap<(String, [u8; 32]), Parsed>,
+    parsed: HashMap<(String, String), Parsed>,
 }
 
 impl Index {
@@ -61,52 +69,57 @@ impl Index {
         before: bool,
     ) -> Result<FileLinks, String> {
         let path = &repo.files.get(index).ok_or("Unknown file")?.path;
-        let paths = repo
-            .files
-            .iter()
-            .enumerate()
-            .filter(|(_, file)| {
-                if before {
-                    file.before.is_some()
-                } else {
-                    file.after.is_some()
-                }
-            })
-            .map(|(index, file)| (file.path.clone(), index))
-            .collect::<HashMap<_, _>>();
-        self.resolve(path, &paths.keys().cloned().collect(), |path| {
-            repo.source(paths[path], before)
+        let find = |path: &str| {
+            let index = repo
+                .files
+                .binary_search_by(|file| file.path.as_str().cmp(path))
+                .ok()?;
+            let file = &repo.files[index];
+            let blob = (if before { &file.before } else { &file.after }).as_ref()?;
+            Some((index, blob))
+        };
+        Self::resolve(path, &|path| find(path).is_some(), |path| {
+            let (index, blob) = find(path).ok_or("File does not exist in this snapshot")?;
+            self.parse(path, &blob.id, || repo.source(index, before))
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     fn inspect_with(&mut self, path: &str, sources: &HashMap<String, String>) -> Vec<Link> {
-        self.resolve(path, &sources.keys().cloned().collect(), |path| {
-            Ok(sources[path].clone())
+        Self::resolve(path, &|path| sources.contains_key(path), |path| {
+            let source = &sources[path];
+            self.parse(
+                path,
+                &format!("{:x}", Sha256::digest(source.as_bytes())),
+                || Ok(source.clone()),
+            )
         })
         .unwrap()
         .links
     }
 
-    fn parse(&mut self, path: &str, source: &str) -> Parsed {
-        let language = extension(path).to_owned();
-        let key = (language, Sha256::digest(source.as_bytes()).into());
+    fn parse(
+        &mut self,
+        path: &str,
+        identity: &str,
+        load: impl FnOnce() -> Result<String, String>,
+    ) -> Result<Parsed, String> {
+        let key = (extension(path).to_owned(), identity.to_owned());
         if let Some(parsed) = self.parsed.get(&key) {
-            return parsed.clone();
+            return Ok(parsed.clone());
         }
-        let parsed = parse(path, source);
+        let parsed = parse(path, &load()?)?;
         if self.parsed.len() >= CACHE_ENTRIES {
             self.parsed.clear();
         }
         self.parsed.insert(key, parsed.clone());
-        parsed
+        Ok(parsed)
     }
 
     fn resolve(
-        &mut self,
         path: &str,
-        files: &HashSet<String>,
-        mut load: impl FnMut(&str) -> Result<String, String>,
+        exists: &impl Fn(&str) -> bool,
+        mut inspect: impl FnMut(&str) -> Result<Parsed, String>,
     ) -> Result<FileLinks, String> {
         let supported = matches!(
             extension(path),
@@ -120,20 +133,20 @@ impl Index {
         if !supported {
             return Ok(result);
         }
-        let source = load(path)?;
-        let parsed = self.parse(path, &source);
+        let parsed = inspect(path)?;
         result.partial = parsed.partial;
         result.truncated = parsed.imports.len() > MAX_LINKS;
         let mut targets = HashMap::<String, Result<Parsed, String>>::new();
         for import in parsed.imports.into_iter().take(MAX_LINKS) {
             let resolution = if extension(path) == "rs" {
-                rust_target(path, &import, files)
+                rust_target(path, &import, exists)
             } else {
-                javascript_target(path, &import.path, files)
+                javascript_target(path, &import.path, exists)
                     .map(|target| (target, import.symbol.clone()))
             };
             let mut link = Link {
                 line: import.line,
+                last_line: import.last_line,
                 import: import.path.clone(),
                 symbol: import.symbol.clone(),
                 destination: None,
@@ -152,7 +165,7 @@ impl Index {
                             result.links.push(link);
                             continue;
                         }
-                        let parsed = load(&target).map(|source| self.parse(&target, &source));
+                        let parsed = inspect(&target);
                         targets.insert(target.clone(), parsed);
                     }
                     match &targets[&target] {
@@ -215,11 +228,11 @@ fn relative(base: &str, path: &str) -> Option<String> {
 
 fn unique(
     candidates: impl IntoIterator<Item = String>,
-    files: &HashSet<String>,
+    exists: &impl Fn(&str) -> bool,
 ) -> Result<String, String> {
     let candidates = candidates
         .into_iter()
-        .filter(|path| files.contains(path))
+        .filter(|path| exists(path))
         .collect::<HashSet<_>>();
     match candidates.len() {
         1 => Ok(candidates.into_iter().next().unwrap()),
@@ -228,12 +241,16 @@ fn unique(
     }
 }
 
-fn javascript_target(path: &str, import: &str, files: &HashSet<String>) -> Result<String, String> {
+fn javascript_target(
+    path: &str,
+    import: &str,
+    exists: &impl Fn(&str) -> bool,
+) -> Result<String, String> {
     if !import.starts_with("./") && !import.starts_with("../") {
         return Err("External package or alias; local resolution is unavailable.".into());
     }
     let base = relative(parent(path), import).ok_or("Import escapes the repository.")?;
-    if files.contains(&base) {
+    if exists(&base) {
         return Ok(base);
     }
     let mut candidates = ["js", "mjs", "cjs", "jsx", "ts", "tsx"]
@@ -251,7 +268,7 @@ fn javascript_target(path: &str, import: &str, files: &HashSet<String>) -> Resul
         let stem = base.rsplit_once('.').unwrap().0;
         candidates.extend([format!("{stem}.ts"), format!("{stem}.tsx")]);
     }
-    unique(candidates, files)
+    unique(candidates, exists)
 }
 
 fn module_base(path: &str) -> String {
@@ -263,11 +280,10 @@ fn module_base(path: &str) -> String {
     }
 }
 
-fn crate_root(path: &str, files: &HashSet<String>) -> String {
+fn crate_root(path: &str, exists: &impl Fn(&str) -> bool) -> String {
     let mut directory = parent(path);
     loop {
-        if files.contains(&join(directory, "lib.rs")) || files.contains(&join(directory, "main.rs"))
-        {
+        if exists(&join(directory, "lib.rs")) || exists(&join(directory, "main.rs")) {
             return directory.into();
         }
         if directory.is_empty() {
@@ -280,7 +296,7 @@ fn crate_root(path: &str, files: &HashSet<String>) -> String {
 fn rust_target(
     path: &str,
     import: &Import,
-    files: &HashSet<String>,
+    exists: &impl Fn(&str) -> bool,
 ) -> Result<(String, Option<String>), String> {
     if import.path.starts_with("#[path]") {
         return Err("Custom module path is not resolved.".into());
@@ -292,7 +308,7 @@ fn rust_target(
         match parts.first().copied() {
             Some("crate") => {
                 parts.remove(0);
-                crate_root(path, files)
+                crate_root(path, exists)
             }
             Some("self") => {
                 parts.remove(0);
@@ -315,7 +331,7 @@ fn rust_target(
     };
     if import.module {
         base = join(&base, &parts.join("/"));
-        return unique([format!("{base}.rs"), format!("{base}/mod.rs")], files)
+        return unique([format!("{base}.rs"), format!("{base}/mod.rs")], exists)
             .map(|path| (path, None));
     }
     for split in (0..=parts.len()).rev() {
@@ -330,7 +346,7 @@ fn rust_target(
         } else {
             vec![format!("{module}.rs"), format!("{module}/mod.rs")]
         };
-        match unique(candidates, files) {
+        match unique(candidates, exists) {
             Ok(path) => {
                 return Ok((
                     path,
@@ -344,12 +360,15 @@ fn rust_target(
     Err("No local Rust module resolved in this snapshot.".into())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
     node.utf8_text(source.as_bytes()).unwrap_or("")
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn named<'a>(node: Node<'a>) -> Vec<Node<'a>> {
     node.named_children(&mut node.walk()).collect()
 }
+#[cfg(not(target_arch = "wasm32"))]
 fn descendants<'a>(node: Node<'a>, kind: &str, result: &mut Vec<Node<'a>>) {
     if node.kind() == kind {
         result.push(node);
@@ -360,7 +379,29 @@ fn descendants<'a>(node: Node<'a>, kind: &str, result: &mut Vec<Node<'a>>) {
     }
 }
 
-fn parse(path: &str, source: &str) -> Parsed {
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = repoCity, js_name = connectionSyntax)]
+    fn browser_syntax(path: &str, source: &str) -> String;
+    #[wasm_bindgen(js_namespace = repoCity, js_name = connectionSyntaxVersion)]
+    pub fn browser_version() -> u32;
+}
+
+#[cfg(target_arch = "wasm32")]
+fn parse(path: &str, source: &str) -> Result<Parsed, String> {
+    let response = browser_syntax(path, source);
+    if let Some(error) = response.strip_prefix('!') {
+        return Err(error.into());
+    }
+    if response.is_empty() {
+        return Err("Loading file connections…".into());
+    }
+    serde_json::from_str(&response).map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse(path: &str, source: &str) -> Result<Parsed, String> {
     let language = match extension(path) {
         "rs" => tree_sitter_rust::LANGUAGE.into(),
         "ts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
@@ -369,10 +410,10 @@ fn parse(path: &str, source: &str) -> Parsed {
     };
     let mut parser = Parser::new();
     if parser.set_language(&language).is_err() {
-        return Parsed::default();
+        return Ok(Parsed::default());
     }
     let Some(tree) = parser.parse(source, None) else {
-        return Parsed::default();
+        return Ok(Parsed::default());
     };
     let mut parsed = Parsed {
         partial: tree.root_node().has_error(),
@@ -388,9 +429,10 @@ fn parse(path: &str, source: &str) -> Parsed {
             javascript_item(item, source, &mut parsed);
         }
     }
-    parsed
+    Ok(parsed)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn declaration(node: Node<'_>, source: &str, parsed: &mut Parsed) {
     let kind = node.kind();
     if matches!(kind, "lexical_declaration" | "variable_declaration") {
@@ -435,6 +477,7 @@ fn declaration(node: Node<'_>, source: &str, parsed: &mut Parsed) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn javascript_item(node: Node<'_>, source: &str, parsed: &mut Parsed) {
     if matches!(node.kind(), "import_statement" | "export_statement")
         && let Some(value) = node.child_by_field_name("source")
@@ -462,6 +505,7 @@ fn javascript_item(node: Node<'_>, source: &str, parsed: &mut Parsed) {
                 .map(|name| text(name, source).into());
             parsed.imports.push(Import {
                 line: node.start_position().row + 1,
+                last_line: node.end_position().row + 1,
                 path: import.into(),
                 symbol,
                 module: false,
@@ -478,6 +522,7 @@ fn javascript_item(node: Node<'_>, source: &str, parsed: &mut Parsed) {
         if default_import || specifiers.is_empty() {
             parsed.imports.push(Import {
                 line: node.start_position().row + 1,
+                last_line: node.end_position().row + 1,
                 path: import.into(),
                 symbol: default_import.then(|| "default".into()),
                 module: false,
@@ -501,6 +546,7 @@ fn javascript_item(node: Node<'_>, source: &str, parsed: &mut Parsed) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn rust_item(node: Node<'_>, source: &str, parsed: &mut Parsed) {
     declaration(node, source, parsed);
     if node.kind() == "mod_item"
@@ -512,6 +558,7 @@ fn rust_item(node: Node<'_>, source: &str, parsed: &mut Parsed) {
         });
         parsed.imports.push(Import {
             line: node.start_position().row + 1,
+            last_line: node.end_position().row + 1,
             path: format!(
                 "{}{}",
                 if custom { "#[path] " } else { "" },
@@ -529,6 +576,7 @@ fn rust_item(node: Node<'_>, source: &str, parsed: &mut Parsed) {
         for path in paths {
             parsed.imports.push(Import {
                 line: node.start_position().row + 1,
+                last_line: node.end_position().row + 1,
                 path,
                 symbol: None,
                 module: false,
@@ -537,6 +585,7 @@ fn rust_item(node: Node<'_>, source: &str, parsed: &mut Parsed) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn rust_use(node: Node<'_>, prefix: &str, source: &str, paths: &mut Vec<String>) {
     match node.kind() {
         "use_list" => {
@@ -563,7 +612,7 @@ fn rust_use(node: Node<'_>, prefix: &str, source: &str, paths: &mut Vec<String>)
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 
@@ -752,12 +801,11 @@ mod tests {
         }
         sources.insert("app.mjs".into(), source);
         let mut loaded = Vec::new();
-        let result = Index::default()
-            .resolve("app.mjs", &sources.keys().cloned().collect(), |path| {
-                loaded.push(path.to_owned());
-                Ok(sources[path].clone())
-            })
-            .unwrap();
+        let result = Index::resolve("app.mjs", &|path| sources.contains_key(path), |path| {
+            loaded.push(path.to_owned());
+            parse(path, &sources[path])
+        })
+        .unwrap();
         assert_eq!(loaded.len(), 1 + MAX_TARGET_FILES);
         assert_eq!(
             result
@@ -776,11 +824,10 @@ mod tests {
             ("app.mjs", "import './a.mjs';\nconst broken = ;"),
             ("a.mjs", "export default 1;"),
         ]);
-        let result = Index::default()
-            .resolve("app.mjs", &sources.keys().cloned().collect(), |path| {
-                Ok(sources[path].clone())
-            })
-            .unwrap();
+        let result = Index::resolve("app.mjs", &|path| sources.contains_key(path), |path| {
+            parse(path, &sources[path])
+        })
+        .unwrap();
         assert!(result.partial);
         assert_eq!(result.links.len(), 1);
         assert!(result.links[0].destination.is_some());
