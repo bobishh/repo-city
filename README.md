@@ -30,6 +30,18 @@ Right-click or long-press and choose **Save connection**. VibePad's
 them in the **City**. Use **,** and **.** or the mobile connection arrows
 to step through the route with VibePad put away.
 
+Connections supports local Rust, JavaScript, TypeScript, and Go imports. Go
+resolves imports inside the containing module's `go.mod`. Connections lists a
+package when it can identify the folder and offers source jumps for unique
+declarations found through qualified references. The
+[connection grammar catalog](config/connection-grammars.json) identifies
+the parser, extraction query, and resolver for each language. Web and macOS
+download missing parsers on demand and cache verified WASM by SHA-256.
+
+Large public GitHub repositories can load file inventories through Git's
+blobless transport. Individual file contents load when opened. Building sizes
+use a common minimum when the inventory omits blob sizes.
+
 [Watch the 32-second walkthrough](docs/repo-city-demo.mp4).
 
 The [desktop app](#on-your-mac) opens local Git checkouts and worktrees. It

@@ -95,6 +95,7 @@ window.addEventListener("keyup", event => { if (event.code === "F8") { event.pre
 let sourceVersion = 0;
 const loadingSource = "Loading source from GitHub…";
 const canvasBlobConcurrency = 2;
+const sourceBlobConcurrency = 4;
 
 function loadBlob(snapshot, sha) {
   const { repository, blobs } = snapshot;
@@ -336,7 +337,22 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
   submit.disabled = true;
   worldSelect.disabled = true;
   form.setAttribute("aria-busy", "true");
-  status.textContent = running ? "Loading repository…" : "Loading repository and browser engine…";
+  status.textContent = "Reading repository…";
+  let scanned = 0;
+  const settings = { exactBase, pinnedComparison, async publicInventory(name, head, base) {
+    const revisions = new URLSearchParams({ head });
+    if (base) revisions.set("base", base);
+    const response = await fetch(`/github/inventory/${name}?${revisions}`, {
+      credentials: "omit", signal: AbortSignal.timeout(24_000),
+    });
+    if (!response.ok) throw new Error(`The Git file list could not be loaded (HTTP ${response.status}).`);
+    return response.json();
+  }, onInventory(side, count) {
+    if (side === "after" && count > scanned) {
+      scanned = count;
+      status.textContent = `Reading file lists… ${scanned.toLocaleString()} files in current revision`;
+    }
+  } };
   let retryWebGL = false;
   let startupTimer;
   const showWebGLRetry = message => {
@@ -351,12 +367,13 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
     const firstOpen = !running;
     if (firstOpen) {
       const [repository, renderer] = await Promise.all([
-        loadGitHub(repo, pull ? null : ref, pull ? null : base, githubRequest, { exactBase, pinnedComparison }),
+        loadGitHub(repo, pull ? null : ref, pull ? null : base, githubRequest, settings),
         selectRenderer({ available: ["webgpu", "webgl2"], requested: query.get("renderer") }),
       ]);
       const compatibility = renderer.id === "webgl2";
       const directory = compatibility ? "game-gl" : "game";
       const build = compatibility ? engineBuilds.engineGlBuild : engineBuilds.engineBuild;
+      status.textContent = "Starting browser engine…";
       retryWebGL = !compatibility;
       if (retryWebGL) startupTimer = setTimeout(() => showWebGLRetry("The browser engine is still loading."), 30_000);
       const [, engine] = await Promise.all([
@@ -367,6 +384,7 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
       canvas.dataset.world = world;
       canvas.dataset.renderer = renderer.id;
       globalThis.repoCity = {
+        connectionProfile: connectionSyntax.profile,
         connectionSyntax: connectionSyntax.read,
         connectionSyntaxVersion: connectionSyntax.version,
         takeConnectionAction: review.takeConnectionAction,
@@ -552,8 +570,8 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
           return blameFiles.get(key).data;
         },
         blob(sha) {
-          if (canvas.hasAttribute("data-diff-canvas") && !active.blobs.has(sha) &&
-              active.pendingBlobs >= canvasBlobConcurrency) throw loadingSource;
+          const concurrency = canvas.hasAttribute("data-diff-canvas") ? canvasBlobConcurrency : sourceBlobConcurrency;
+          if (!active.blobs.has(sha) && active.pendingBlobs >= concurrency) throw loadingSource;
           const entry = loadBlob(active, sha);
           if (entry.bytes) return entry.bytes;
           throw entry.error;
@@ -572,7 +590,7 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
       startControls.hidden = true;
       help.hidden = false;
     } else {
-      await stageRepository(await loadGitHub(repo, pull ? null : ref, pull ? null : base, githubRequest, { exactBase, pinnedComparison }), ref, base);
+      await stageRepository(await loadGitHub(repo, pull ? null : ref, pull ? null : base, githubRequest, settings), ref, base);
     }
     history.replaceState(null, "", `?${query}`);
     if (exactBase) {

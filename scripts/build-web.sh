@@ -11,6 +11,7 @@ cp web/index.html web/style.css web/app.mjs web/github.mjs web/syntax.mjs web/gi
 cp web/review-party-client.mjs web/review-party-ui.mjs "$output/"
 cp web/browser-graphics.mjs "$output/"
 cp web/connection-syntax.mjs web/connection-worker.js "$output/"
+cp config/connection-grammars.json "$output/"
 mkdir -p "$output/connections"
 connection_grammars=web/node_modules/@vscode/tree-sitter-wasm
 connection_parser=web/node_modules/web-tree-sitter

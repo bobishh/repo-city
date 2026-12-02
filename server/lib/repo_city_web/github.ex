@@ -4,6 +4,34 @@ defmodule RepoCityWeb.GitHub do
   alias RepoCity.GitHub.{Client, Cookie, PublicCache}
 
   @public_path ~r"\A/repos/([\w.-]{1,100})/([\w.-]{1,100})/git/(blobs|trees)/[a-f\d]{40,64}\z"i
+  @name ~r"\A[\w.-]{1,100}\z"
+  @revision ~r"\A(?:[a-f\d]{40}|[a-f\d]{64})\z"i
+
+  def call(%{path_info: ["github", "inventory", owner, repo]} = conn) do
+    conn =
+      conn
+      |> fetch_query_params()
+      |> put_resp_header("cache-control", "no-store")
+      |> put_resp_header("x-content-type-options", "nosniff")
+
+    with "GET" <- conn.method,
+         true <- Regex.match?(@name, owner) && Regex.match?(@name, repo),
+         true <- owner not in [".", ".."] && repo not in [".", ".."],
+         %{"head" => head} <- conn.query_params,
+         true <- is_binary(head) && Regex.match?(@revision, head),
+         base <- conn.query_params["base"],
+         true <- is_nil(base) || (is_binary(base) && Regex.match?(@revision, base)),
+         target =
+           {:inventory, String.downcase(owner), String.downcase(repo), String.downcase(head),
+            base && String.downcase(base)},
+         {:ok, _, body} <- PublicCache.read(target) do
+      conn |> put_resp_content_type("application/json") |> send_resp(200, body)
+    else
+      {:error, status} -> json(conn, status, %{error: "Git inventory unavailable."})
+      _ when conn.method != "GET" -> json(conn, 405, %{error: "Git inventory unavailable."})
+      _ -> json(conn, 400, %{error: "Invalid repository or revision."})
+    end
+  end
 
   def call(%{path_info: ["github", "public" | _]} = conn) do
     conn =

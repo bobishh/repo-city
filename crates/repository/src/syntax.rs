@@ -7,6 +7,9 @@ use tree_sitter::{Language, Node, Parser};
 mod grammars;
 
 #[cfg(target_os = "macos")]
+pub(crate) use grammars::{connection_catalog, connection_language, with_wasm_tree};
+
+#[cfg(target_os = "macos")]
 pub fn configure_downloads(cache: std::path::PathBuf) {
     grammars::configure(cache);
 }

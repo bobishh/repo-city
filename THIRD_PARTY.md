@@ -26,7 +26,7 @@ The local projection keeps only names, scopes, extensions, filenames and interpr
 see `licenses/linguist-MIT.txt`.
 
 The browser's import worker uses [web-tree-sitter 0.25.10](https://www.npmjs.com/package/web-tree-sitter/v/0.25.10)
-and the JavaScript, TypeScript, TSX, and Rust grammars bundled with
+and the JavaScript, TypeScript, TSX, Rust, and Go grammars distributed through
 [@vscode/tree-sitter-wasm 0.3.1](https://www.npmjs.com/package/@vscode/tree-sitter-wasm/v/0.3.1).
 The web build copies the MIT licenses into `licenses/`.
 

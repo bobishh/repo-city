@@ -113,7 +113,9 @@ export async function loadLibrary(login, request) {
   };
 }
 
-export async function loadGitHub(input, ref, base, request = fetch, { exactBase = false, pinnedComparison } = {}) {
+export async function loadGitHub(input, ref, base, request = fetch, {
+  exactBase = false, pinnedComparison, onInventory = () => {}, publicInventory,
+} = {}) {
   const pull = parsePullRequest(input);
   const name = pull?.name ?? parseRepository(input);
   const publicRepositories = new Set();
@@ -126,7 +128,7 @@ export async function loadGitHub(input, ref, base, request = fetch, { exactBase 
     (await readGitHub(request, `/repos/${repository}${path}`, publicObject)).json();
   const readObject = (path, repository) => read(path, repository, publicRepositories.has(repository.toLowerCase()));
 
-  let head, baseline, comparison, comparePath, status = null, headRepository = name;
+  let head, baseline, comparison, comparePath, status = null, headRepository = name, repositorySize;
   async function compare(base, revision) {
     comparePath = `/compare/${encodeURIComponent(base)}...${encodeURIComponent(revision)}`;
     comparison = await read(comparePath);
@@ -152,6 +154,7 @@ export async function loadGitHub(input, ref, base, request = fetch, { exactBase 
     if (!revision) {
       const info = await read("");
       noteVisibility(name, info);
+      repositorySize = info.size;
       revision = info.default_branch;
     }
     if (!revision) throw new Error("This repository has no default branch.");
@@ -161,39 +164,83 @@ export async function loadGitHub(input, ref, base, request = fetch, { exactBase 
       : head.parents[0];
   }
 
-  const subtrees = new Map();
-  function subtree(repository, sha) {
-    const key = `${repository}:${sha}`;
-    if (!subtrees.has(key)) subtrees.set(key, readObject(`/git/trees/${sha}`, repository));
-    return subtrees.get(key);
-  }
-
-  async function inventory(commit, repository) {
-    if (!commit) return {};
-    const tree = await readObject(`/git/trees/${commit.sha}?recursive=1`, repository);
-    const blob = entry => ({ id: entry.sha, mode: entry.mode, size: entry.size });
-    if (!tree.truncated) return Object.fromEntries(tree.tree
-      .filter(entry => entry.type === "blob").map(entry => [entry.path, blob(entry)]));
-    const files = Object.create(null);
-    const folders = [{ path: "", sha: tree.sha || commit.sha }];
-    for (let offset = 0; offset < folders.length;) {
-      const batch = folders.slice(offset, offset + 8);
-      const contents = await Promise.all(batch.map(folder => subtree(repository, folder.sha)));
-      contents.forEach(({ tree, truncated }, index) => {
-        const prefix = batch[index].path;
-        if (truncated) throw new Error(`GitHub truncated the directory ${prefix || "/"}.`);
-        for (const entry of tree) {
-          const path = prefix + entry.path;
-          if (entry.type === "blob") files[path] = blob(entry);
-          if (entry.type === "tree") folders.push({ path: path + "/", sha: entry.sha });
-        }
-      });
-      offset += batch.length;
+  const trees = new Map();
+  function subtree(repository, sha, recursive) {
+    const key = `${repository.toLowerCase()}:${sha}:${recursive}`;
+    if (!trees.has(key)) {
+      trees.set(key, readObject(`/git/trees/${sha}${recursive ? "?recursive=1" : ""}`, repository));
     }
-    return files;
+    return trees.get(key);
   }
 
-  const [before, after] = await Promise.all([inventory(baseline, name), inventory(head, headRepository)]);
+  const before = Object.create(null), after = Object.create(null);
+  const counts = { before: 0, after: 0 };
+  const roots = [
+    { commit: baseline, repository: name, side: "before", files: before },
+    { commit: head, repository: headRepository, side: "after", files: after },
+  ];
+  const folders = roots.filter(root => root.commit).map(({ commit, ...root }) => ({
+    ...root, path: "", sha: commit.commit?.tree?.sha ?? commit.sha,
+  }));
+  async function readPublicInventory(metadata) {
+    if (!publicInventory || headRepository !== name) return false;
+    if (!publicRepositories.has(name.toLowerCase())) {
+      noteVisibility(name, await read(""));
+    }
+    if (!publicRepositories.has(name.toLowerCase())) return false;
+    const inventory = await publicInventory(name, head.sha, baseline?.sha ?? null);
+    if (inventory.head !== head.sha || inventory.base !== (baseline?.sha ?? null)) {
+      throw new Error("Git inventory does not match the requested revisions.");
+    }
+    const sizes = new Map(metadata.flatMap(tree => (tree.tree ?? [])
+      .filter(entry => entry.type === "blob").map(entry => [entry.sha, entry.size])));
+    for (const [path, id, mode] of inventory.after) {
+      after[path] = { id, mode, size: sizes.get(id) ?? 0 };
+    }
+    if (inventory.base) {
+      Object.assign(before, after);
+      for (const path of inventory.absent_from_base) delete before[path];
+      for (const [path, id, mode] of inventory.before_changes) {
+        before[path] = { id, mode, size: sizes.get(id) ?? 0 };
+      }
+    }
+    onInventory("after", inventory.after.length);
+    return true;
+  }
+  // Large Git histories can consume the anonymous REST quota before the
+  // directory walk finishes. Git's blobless transport gets both snapshots in one fetch.
+  const largePublicRepo = publicInventory && repositorySize >= 1024 * 1024
+    && publicRepositories.has(name.toLowerCase());
+  if (largePublicRepo && await readPublicInventory([])) folders.length = 0;
+  for (let offset = 0; offset < folders.length;) {
+    const batch = folders.slice(offset, offset + 4);
+    // Both sides use one request budget. A truncated branch is split at the
+    // next level and each of its children is fetched recursively.
+    const complete = await Promise.all(batch.map(folder => subtree(folder.repository, folder.sha, true)));
+    if (offset === 0 && complete.some(listing => listing.truncated) && await readPublicInventory(complete)) break;
+    const listings = await Promise.all(batch.map((folder, index) => {
+      const recursive = complete[index];
+      return recursive.truncated
+        ? subtree(folder.repository, recursive.sha || folder.sha, false)
+        : recursive;
+    }));
+    listings.forEach((listing, index) => {
+      const folder = batch[index];
+      if (listing.truncated) throw new Error(`GitHub truncated the directory ${folder.path || "/"}.`);
+      for (const entry of listing.tree) {
+        const path = folder.path + entry.path;
+        if (entry.type === "blob") {
+          folder.files[path] = { id: entry.sha, mode: entry.mode, size: entry.size };
+          counts[folder.side]++;
+        } else if (entry.type === "tree" && complete[index].truncated) {
+          folders.push({ ...folder, path: path + "/", sha: entry.sha });
+        }
+      }
+    });
+    for (const side of new Set(batch.map(folder => folder.side))) onInventory(side, counts[side]);
+    offset += batch.length;
+  }
+  trees.clear();
   if (!Object.keys(before).length && !Object.keys(after).length) throw new Error("This comparison has no files.");
 
   const forkBlobs = headRepository === name ? null : new Set(Object.values(after).map(file => file.id));

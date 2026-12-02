@@ -191,7 +191,7 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
       actions(button(label(edge), () => request("visit", index)), button("Remove", () => request("remove", index)));
     }
     if (connectionState.path) dialog.append(make("h3", connectionState.path));
-    for (const { index, edge, saved, reason, line, import: name } of connectionState.resolved) {
+    for (const { index, edge, saved, reason, line, import: name, package: folder } of connectionState.resolved) {
       if (edge) {
         actions(
           button(label(edge), () => request("follow", index)),
@@ -199,7 +199,10 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
         );
         if (reason) dialog.append(make("p", reason));
       }
-      else dialog.append(make("p", `Line ${line} · ${name} · ${reason}`));
+      else {
+        dialog.append(make("p", `Line ${line} · ${name} · ${reason}`));
+        if (typeof folder === "string") actions(button("Open package", () => fileSearch(folder)));
+      }
     }
     if (connectionState.status) dialog.append(make("p", connectionState.status, { class: "review-status" }));
     show();
@@ -934,17 +937,20 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
     show(); tablet.focus(input);
   }
 
-  function fileSearch() {
+  function fileSearch(folder) {
     if (!session) return;
-    if (dialog.open && dialog.dataset.view === "file-search") {
+    const scoped = typeof folder === "string";
+    if (!scoped && dialog.open && dialog.dataset.view === "file-search") {
       tablet.focus(dialog.querySelector('input[type="search"]'));
       return;
     }
     const data = session;
-    const paths = (canvas.hasAttribute("data-changes-only") ? changedPaths(data.snapshot)
-      : [...new Set([...Object.keys(data.snapshot.before), ...Object.keys(data.snapshot.after)])]).sort();
+    const paths = (!scoped && canvas.hasAttribute("data-changes-only") ? changedPaths(data.snapshot)
+      : [...new Set([...Object.keys(data.snapshot.before), ...Object.keys(data.snapshot.after)])])
+      .filter(path => !scoped || (path.endsWith(".go") && path.substring(0, Math.max(0, path.lastIndexOf("/"))) === folder))
+      .sort();
     dialog.dataset.view = "file-search"; dialog.dataset.tablet = "";
-    view("Find a file");
+    view(scoped ? `Go package · ${folder || "repository root"}` : "Find a file");
     const input = make("input", undefined, { type: "search", placeholder: "File name or path", "aria-label": "File name or path", autocomplete: "off" });
     input.autofocus = true;
     const status = make("p", "", { role: "status" }), list = make("div", undefined, { class: "review-changed-files" });

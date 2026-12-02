@@ -500,7 +500,7 @@ pub(super) fn browser(
         let resolved = links.file().map(|file| file.links.iter().enumerate().map(|(index, link)| {
             let edge = links.edge(index);
             let saved = edge.as_ref().is_some_and(|edge| connections.saved().contains(edge));
-            json!({ "index": index, "edge": edge, "saved": saved, "reason": link.reason, "import": link.import, "line": link.line })
+            json!({ "index": index, "edge": edge, "saved": saved, "reason": link.reason, "import": link.import, "line": link.line, "package": link.package })
         }).collect::<Vec<_>>()).unwrap_or_default();
         browser_panel(
             &json!({

@@ -308,6 +308,7 @@ enum Action {
     DocumentLink(usize),
     DocumentBack,
     Connection(usize),
+    ConnectionPackage(usize),
     ToggleConnection(usize),
     SavedConnection(usize),
     RemoveConnection(usize),
@@ -1110,6 +1111,22 @@ pub(super) fn update(
             Some(Action::ChooseCanvasFiles) => canvas::open(&mut commands, canvas::Open::Choose),
             Some(Action::ConnectionCanvas) => {
                 canvas::open(&mut commands, canvas::Open::Connections)
+            }
+            Some(Action::ConnectionPackage(index)) => {
+                if let Some(package) = links
+                    .as_deref()
+                    .and_then(file_links::Links::file)
+                    .and_then(|file| file.links.get(index))
+                    .and_then(|link| link.package.as_deref())
+                {
+                    tablet.switch(Page::Search, &reading);
+                    tablet.search = if package.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{package}/")
+                    };
+                    redraw = true;
+                }
             }
             Some(Action::ToggleConnection(index)) => {
                 if let Some(connections) = connections.as_deref_mut()
@@ -2639,6 +2656,9 @@ fn draw_connections(
                             link.reason.as_deref().unwrap_or("Unresolved import"),
                             Color::srgb_u8(157, 193, 196),
                         );
+                        if link.package.is_some() {
+                            add_button(list, "Open package", Action::ConnectionPackage(index), tab);
+                        }
                     }
                 }
             }
