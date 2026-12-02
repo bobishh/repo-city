@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "grammars": {
+    "swift": {
+      "name": "swift",
+      "url": "https://github.com/alex-pinkus/tree-sitter-swift/releases/download/0.7.3/tree-sitter-swift.wasm",
+      "sha256": "0258a7ef17303a8079ffe0748b3583d59656b5c3e8653fca7b6451b3e6689eb2",
+      "highlights": "[(comment) (multiline_comment)] @comment\n[(line_string_literal) (multi_line_string_literal) (raw_string_literal) (regex_literal)] @string\n[(integer_literal) (hex_literal) (oct_literal) (bin_literal) (real_literal)] @number\n(type_identifier) @type\n(function_declaration name: (simple_identifier) @function)\n(call_expression (simple_identifier) @function)\n(call_expression (navigation_expression (navigation_suffix (simple_identifier) @function)))\n[\"import\" \"func\" \"let\" \"var\" \"class\" \"struct\" \"enum\" \"protocol\" \"extension\" \"typealias\" \"init\" \"deinit\" \"return\" \"async\" \"await\" \"if\" \"guard\" \"for\" \"in\" \"while\" \"repeat\" \"continue\" \"break\" \"switch\" \"case\" \"do\" \"nil\" (boolean_literal) (visibility_modifier) (function_modifier) (member_modifier) (throws) (else) (try_operator) (throw_keyword) (catch_keyword)] @keyword"
+    }
+  }
+}

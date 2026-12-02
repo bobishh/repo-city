@@ -23,3 +23,8 @@ tree-sitter-typescript = "0.23"
 tree-sitter-rust = "0.23"
 tree-sitter-elm = "5.9"
 tree-sitter-tlaplus = "1.5"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tempfile = "3"
+tree-sitter = { version = "0.25", features = ["wasm"] }
+ureq = { version = "2.12", features = ["json"] }

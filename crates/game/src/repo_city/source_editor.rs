@@ -81,6 +81,10 @@ impl View {
         !self.unsaved
     }
     fn recolor(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.syntax_version = syntax::generation(&self.identity.path);
+        }
         let mut full = self.full_source.clone();
         full.replace_range(self.bytes.clone(), &self.text);
         let start = full[..self.bytes.start].chars().count();
@@ -794,9 +798,12 @@ fn update(
             view.focused = focused;
             view.dirty = true;
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "macos"))]
         {
+            #[cfg(target_arch = "wasm32")]
             let version = repo_world::browser_syntax_version();
+            #[cfg(target_os = "macos")]
+            let version = syntax::generation(&view.identity.path);
             if version != view.syntax_version {
                 view.syntax_version = version;
                 view.recolor();

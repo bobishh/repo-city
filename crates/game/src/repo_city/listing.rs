@@ -539,9 +539,10 @@ impl Listing {
         self.invalidated = true;
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "macos"))]
     pub(super) fn recolor(&mut self) {
         self.recolored = true;
+        self.source_tiles.preview_dirty = true;
         for tiles in [
             &mut self.source_tiles,
             &mut self.diff_tiles,
