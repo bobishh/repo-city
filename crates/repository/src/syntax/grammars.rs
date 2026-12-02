@@ -23,6 +23,7 @@ const RETRY_DELAY: Duration = Duration::from_secs(60);
 
 static REGISTRY: OnceLock<Registry> = OnceLock::new();
 static ENGINE: OnceLock<Engine> = OnceLock::new();
+static CACHE_PATH: OnceLock<PathBuf> = OnceLock::new();
 thread_local! {
     static PARSER: RefCell<Option<Parser>> = const { RefCell::new(None) };
 }
@@ -133,6 +134,7 @@ impl Registry {
 }
 
 pub(super) fn configure(cache: PathBuf) {
+    CACHE_PATH.get_or_init(|| cache.clone());
     REGISTRY.get_or_init(|| Registry::start(cache));
 }
 
@@ -151,16 +153,7 @@ pub(super) fn generation(path: &str) -> u32 {
 
 pub(super) fn highlight(path: &str, source: &str) -> Option<Vec<Span>> {
     let grammar = grammar(path, true)?;
-    PARSER.with_borrow_mut(|slot| {
-        if slot.is_none() {
-            let mut parser = Parser::new();
-            let store = WasmStore::new(ENGINE.get()?).ok()?;
-            parser.set_wasm_store(store).ok()?;
-            *slot = Some(parser);
-        }
-        let parser = slot.as_mut()?;
-        parser.set_language(&grammar.language).ok()?;
-        let tree = parser.parse(source, None)?;
+    with_wasm_tree(&grammar.language, source, |tree| {
         let mut cursor = QueryCursor::new();
         let mut captures =
             cursor.captures(&grammar.highlights, tree.root_node(), source.as_bytes());
@@ -168,7 +161,7 @@ pub(super) fn highlight(path: &str, source: &str) -> Option<Vec<Span>> {
         while let Some((matched, index)) = captures.next() {
             let capture = matched.captures[*index];
             let name = grammar.highlights.capture_names()[capture.index as usize];
-            let kind = match name.split('.').next()? {
+            let kind = match name.split('.').next().unwrap_or_default() {
                 "comment" => Kind::Comment,
                 "string" => Kind::String,
                 "number" => Kind::Number,
@@ -182,7 +175,6 @@ pub(super) fn highlight(path: &str, source: &str) -> Option<Vec<Span>> {
                 kind,
             });
         }
-        // Prefer the containing token when a query also captures its children.
         spans.sort_by_key(|span| (span.bytes.start, std::cmp::Reverse(span.bytes.end)));
         let mut end = 0;
         spans.retain(|span| {
@@ -192,8 +184,80 @@ pub(super) fn highlight(path: &str, source: &str) -> Option<Vec<Span>> {
             }
             retain
         });
-        Some(spans)
+        spans
     })
+}
+
+pub(crate) fn with_wasm_tree<T>(
+    language: &Language,
+    source: &str,
+    read: impl FnOnce(&tree_sitter::Tree) -> T,
+) -> Option<T> {
+    PARSER.with_borrow_mut(|slot| {
+        if slot.is_none() {
+            let mut parser = Parser::new();
+            let store = WasmStore::new(ENGINE.get()?).ok()?;
+            parser.set_wasm_store(store).ok()?;
+            *slot = Some(parser);
+        }
+        let parser = slot.as_mut()?;
+        parser.set_language(language).ok()?;
+        let tree = parser.parse(source, None)?;
+        Some(read(&tree))
+    })
+}
+
+pub(crate) fn connection_catalog(url: &str) -> Option<Vec<u8>> {
+    let path = CACHE_PATH.get()?.join("connection-catalog-v1.json");
+    match fetch(&agent(), url, CATALOG_LIMIT) {
+        Ok(bytes) if serde_json::from_slice::<serde_json::Value>(&bytes).is_ok() => {
+            let _ = write_cache(&path, &bytes);
+            Some(bytes)
+        }
+        _ => read_limited(File::open(path).ok()?, CATALOG_LIMIT).ok(),
+    }
+}
+
+pub(crate) fn connection_language(name: &str, url: &str, digest: &str) -> Result<Language, String> {
+    static LANGUAGES: OnceLock<Mutex<HashMap<(String, String), Language>>> = OnceLock::new();
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        || digest.len() != 64
+        || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !(url.starts_with("https://cdn.jsdelivr.net/npm/")
+            || url.starts_with("https://raw.githubusercontent.com/"))
+    {
+        return Err("Invalid connection grammar catalog entry".into());
+    }
+    let key = (name.to_owned(), digest.to_owned());
+    let mut languages = LANGUAGES
+        .get_or_init(Mutex::default)
+        .lock()
+        .map_err(|error| error.to_string())?;
+    if let Some(language) = languages.get(&key) {
+        return Ok(language.clone());
+    }
+    let cache = CACHE_PATH
+        .get()
+        .ok_or("Connection grammar cache is unavailable")?;
+    let path = cache.join(format!("{name}-{digest}.wasm"));
+    let bytes = grammar_bytes(&path, digest, || fetch(&agent(), url, GRAMMAR_LIMIT))?;
+    let mut store =
+        WasmStore::new(ENGINE.get_or_init(Engine::default)).map_err(|error| error.to_string())?;
+    let language = store
+        .load_language(name, &bytes)
+        .map_err(|error| error.to_string())?;
+    languages.insert(key, language.clone());
+    Ok(language)
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(8))
+        .user_agent("Repo City syntax")
+        .build()
 }
 
 struct Loader {
@@ -211,10 +275,7 @@ impl Loader {
             .and_then(|bytes| Catalog::parse(&bytes))
             .or_else(|| Catalog::parse(BUNDLED.as_bytes()))
             .expect("bundled grammar catalog");
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(8))
-            .user_agent("Repo City syntax")
-            .build();
+        let agent = agent();
         Self {
             cache,
             catalog,

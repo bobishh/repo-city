@@ -1,4 +1,4 @@
-import { Parser as TreeParser, Language } from "./connections/tree-sitter.js";
+import { Parser as TreeParser, Language, Query } from "./connections/tree-sitter.js";
 const runtime = TreeParser.init({ locateFile: name => new URL(`./connections/${name}`, self.location.href).href });
 const languages = new Map();
 const declarations = new Set([
@@ -85,27 +85,71 @@ function rust(item, parsed) {
   }
 }
 
-self.onmessage = async ({ data: { id, language, source } }) => {
-  let parser, tree;
+async function verifiedBytes(response, sha256) {
+  if (!response?.ok) throw new Error("Connection grammar unavailable");
+  const bytes = await response.arrayBuffer();
+  if (bytes.byteLength > 16 * 1024 * 1024) throw new Error("Connection grammar too large");
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  if ([...digest].map(byte => byte.toString(16).padStart(2, "0")).join("") !== sha256) {
+    throw new Error("Connection grammar checksum mismatch");
+  }
+  return new Uint8Array(bytes);
+}
+
+async function loadGrammar(pack) {
+  const url = new URL(pack.url);
+  if (!["https://cdn.jsdelivr.net", "https://raw.githubusercontent.com"].includes(url.origin)
+      || !/^[0-9a-f]{64}$/.test(pack.sha256)) throw new Error("Invalid connection grammar");
+  const cache = await globalThis.caches?.open("repo-city-connection-grammars-v1").catch(() => undefined);
+  const key = new URL(`./connections/${pack.sha256}.wasm`, self.location.href);
+  if (cache) {
+    try {
+      return await Language.load(await verifiedBytes(await cache.match(key), pack.sha256));
+    } catch { /* Fetch and validate the catalogued artifact. */ }
+  }
+  const offline = /^[a-z0-9.-]+$/.test(pack.bundled ?? "") ? new URL(`./connections/${pack.bundled}`, self.location.href) : null;
+  let bytes;
+  if (offline) {
+    try { bytes = await verifiedBytes(await fetch(offline), pack.sha256); } catch { /* Try the published artifact. */ }
+  }
+  bytes ??= await verifiedBytes(await fetch(url, { credentials: "omit", signal: AbortSignal.timeout(8000) }), pack.sha256);
+  if (cache) await cache.put(key, new Response(bytes)).catch(() => {});
+  return Language.load(bytes);
+}
+
+self.onmessage = async ({ data: { id, pack, source } }) => {
+  let parser, tree, query;
   try {
     await runtime;
-    if (!languages.has(language)) {
-      languages.set(language, Language.load(new URL(`./connections/tree-sitter-${language}.wasm`, self.location.href).href));
+    if (!languages.has(pack.sha256)) {
+      languages.set(pack.sha256, loadGrammar(pack).catch(error => {
+        languages.delete(pack.sha256);
+        throw error;
+      }));
     }
+    const language = await languages.get(pack.sha256);
     parser = new TreeParser();
-    parser.setLanguage(await languages.get(language));
+    parser.setLanguage(language);
     tree = parser.parse(source);
     const root = tree.rootNode;
     const parsed = { imports: [], definitions: Object.create(null), partial: root.hasError };
-    for (const item of root.namedChildren) {
-      if (item.hasError || item.isMissing) continue;
-      if (language === "rust") rust(item, parsed);
-      else javascript(item, parsed);
+    if (pack.extractor === "query") {
+      query = new Query(language, pack.query);
+      parsed.captures = query.matches(root).map(({ captures }) => captures.map(({ name, node }) => ({
+        name, text: node.text, line: node.startPosition.row + 1, last_line: node.endPosition.row + 1,
+      })));
+    } else {
+      for (const item of root.namedChildren) {
+        if (item.hasError || item.isMissing) continue;
+        if (pack.extractor === "rust") rust(item, parsed);
+        else javascript(item, parsed);
+      }
     }
     self.postMessage({ id, parsed });
   } catch {
     self.postMessage({ id, error: true });
   } finally {
+    query?.delete();
     tree?.delete();
     parser?.delete();
   }

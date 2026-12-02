@@ -31,7 +31,7 @@ export async function githubRequest(url, options) {
       const response = await fetch("/github/public" + url.slice(publicAPI.length), {
         credentials: "omit", signal: options.signal,
       });
-      if (response.ok) return response;
+      if (response.ok || response.status === 429) return response;
       await response.body?.cancel();
     } catch (error) {
       if (options.signal?.aborted) throw error;

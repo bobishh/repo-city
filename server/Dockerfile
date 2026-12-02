@@ -1,5 +1,5 @@
 FROM elixir:1.20.5-otp-29-slim AS base
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git && \
     rm -rf /var/lib/apt/lists/*
 
 FROM base AS release

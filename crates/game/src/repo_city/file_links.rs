@@ -484,6 +484,7 @@ mod tests {
                 .map(|path| repo_world::links::Link {
                     line: 1,
                     last_line: 1,
+                    package: None,
                     import: "mod detail".into(),
                     symbol: None,
                     destination: Some(repo_world::links::Destination {

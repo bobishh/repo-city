@@ -11,6 +11,7 @@ cp assets/fonts/*-LICENSE web/assets/OFL-Caveat.txt "$output/licenses/"
 cp web/index.html web/style.css web/app.mjs web/github.mjs web/syntax.mjs web/github-picker.mjs web/pointer.mjs web/touch.mjs web/progress.mjs web/review.mjs web/pr-review.mjs web/tablet.mjs web/tablet-view.mjs web/audio.mjs web/audio-worklet.mjs "$output/"
 cp web/review-party-client.mjs web/review-party-ui.mjs "$output/"
 cp web/connection-syntax.mjs web/connection-worker.js "$output/"
+cp config/connection-grammars.json "$output/"
 mkdir -p "$output/connections"
 connection_grammars=web/node_modules/@vscode/tree-sitter-wasm
 connection_parser=web/node_modules/web-tree-sitter

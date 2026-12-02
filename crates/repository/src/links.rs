@@ -1,5 +1,9 @@
 //! Resolve syntax-level imports against files in one repository snapshot.
+mod catalog;
 pub mod connection;
+mod go;
+mod query;
+use catalog::{Profile, Profiles, Resolver};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use sha2::{Digest, Sha256};
@@ -26,6 +30,7 @@ pub struct Link {
     pub symbol: Option<String>,
     pub destination: Option<Destination>,
     pub reason: Option<String>,
+    pub package: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -39,10 +44,15 @@ pub struct FileLinks {
 
 #[derive(Clone, Default)]
 #[cfg_attr(target_arch = "wasm32", derive(serde::Deserialize))]
+#[cfg_attr(target_arch = "wasm32", serde(default))]
 struct Parsed {
     imports: Vec<Import>,
     definitions: HashMap<String, Vec<usize>>,
     partial: bool,
+    #[cfg_attr(target_arch = "wasm32", serde(skip))]
+    package: Option<String>,
+    #[cfg_attr(target_arch = "wasm32", serde(skip))]
+    references: HashMap<String, HashSet<String>>,
 }
 
 #[derive(Clone)]
@@ -57,7 +67,8 @@ struct Import {
 
 #[derive(Default)]
 pub struct Index {
-    parsed: HashMap<(String, String), Parsed>,
+    profiles: Profiles,
+    parsed: HashMap<(String, String, String), Parsed>,
 }
 
 impl Index {
@@ -69,26 +80,49 @@ impl Index {
         before: bool,
     ) -> Result<FileLinks, String> {
         let path = &repo.files.get(index).ok_or("Unknown file")?.path;
-        let find = |path: &str| {
-            let index = repo
-                .files
-                .binary_search_by(|file| file.path.as_str().cmp(path))
-                .ok()?;
-            let file = &repo.files[index];
-            let blob = (if before { &file.before } else { &file.after }).as_ref()?;
-            Some((index, blob))
+        let Some(profile) = self.profiles.find(path)? else {
+            return Ok(FileLinks {
+                path: path.into(),
+                ..Default::default()
+            });
         };
-        Self::resolve(path, &|path| find(path).is_some(), |path| {
-            let (index, blob) = find(path).ok_or("File does not exist in this snapshot")?;
-            self.parse(path, &blob.id, || repo.source(index, before))
-        })
+        let snapshot = Snapshot { repo, before };
+        let mut inspect = |target: &str| {
+            let (index, blob) = snapshot
+                .find(target)
+                .ok_or("File does not exist in this snapshot")?;
+            let target_profile = if extension(target).eq_ignore_ascii_case(extension(path)) {
+                profile.clone()
+            } else {
+                let Some(profile) = self.profiles.find(target)? else {
+                    return Ok(Parsed::default());
+                };
+                profile
+            };
+            self.parse(&target_profile, target, &blob.id, || {
+                repo.source(index, before)
+            })
+        };
+        if profile.resolver == Resolver::Go {
+            go::inspect(&snapshot, path, &mut inspect)
+        } else {
+            Self::resolve_with(
+                path,
+                &profile,
+                &|path| snapshot.find(path).is_some(),
+                inspect,
+            )
+        }
     }
 
     #[cfg(all(test, not(target_arch = "wasm32")))]
     fn inspect_with(&mut self, path: &str, sources: &HashMap<String, String>) -> Vec<Link> {
-        Self::resolve(path, &|path| sources.contains_key(path), |path| {
+        let profile = self.profiles.find(path).unwrap().unwrap();
+        Self::resolve_with(path, &profile, &|path| sources.contains_key(path), |path| {
             let source = &sources[path];
+            let target = self.profiles.find(path)?.unwrap_or_else(|| profile.clone());
             self.parse(
+                &target,
                 path,
                 &format!("{:x}", Sha256::digest(source.as_bytes())),
                 || Ok(source.clone()),
@@ -100,15 +134,20 @@ impl Index {
 
     fn parse(
         &mut self,
+        profile: &Profile,
         path: &str,
         identity: &str,
         load: impl FnOnce() -> Result<String, String>,
     ) -> Result<Parsed, String> {
-        let key = (extension(path).to_owned(), identity.to_owned());
+        let key = (
+            profile.sha256.clone(),
+            profile.query.clone(),
+            identity.to_owned(),
+        );
         if let Some(parsed) = self.parsed.get(&key) {
             return Ok(parsed.clone());
         }
-        let parsed = parse(path, &load()?)?;
+        let parsed = parse_profile(profile, path, &load()?)?;
         if self.parsed.len() >= CACHE_ENTRIES {
             self.parsed.clear();
         }
@@ -116,33 +155,43 @@ impl Index {
         Ok(parsed)
     }
 
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     fn resolve(
         path: &str,
         exists: &impl Fn(&str) -> bool,
+        inspect: impl FnMut(&str) -> Result<Parsed, String>,
+    ) -> Result<FileLinks, String> {
+        let profile = Profiles::default()
+            .find(path)?
+            .ok_or("Missing test profile")?;
+        Self::resolve_with(path, &profile, exists, inspect)
+    }
+
+    fn resolve_with(
+        path: &str,
+        profile: &Profile,
+        exists: &impl Fn(&str) -> bool,
         mut inspect: impl FnMut(&str) -> Result<Parsed, String>,
     ) -> Result<FileLinks, String> {
-        let supported = matches!(
-            extension(path),
-            "rs" | "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx"
-        );
         let mut result = FileLinks {
             path: path.into(),
-            supported,
+            supported: true,
             ..Default::default()
         };
-        if !supported {
-            return Ok(result);
-        }
         let parsed = inspect(path)?;
         result.partial = parsed.partial;
         result.truncated = parsed.imports.len() > MAX_LINKS;
         let mut targets = HashMap::<String, Result<Parsed, String>>::new();
         for import in parsed.imports.into_iter().take(MAX_LINKS) {
-            let resolution = if extension(path) == "rs" {
-                rust_target(path, &import, exists)
-            } else {
-                javascript_target(path, &import.path, exists)
-                    .map(|target| (target, import.symbol.clone()))
+            let resolution = match profile.resolver {
+                Resolver::Rust => rust_target(path, &import, exists),
+                Resolver::Javascript => javascript_target(path, &import.path, exists)
+                    .map(|target| (target, import.symbol.clone())),
+                Resolver::Relative => {
+                    relative_target(path, &import.path, &profile.suffixes, exists)
+                        .map(|target| (target, import.symbol.clone()))
+                }
+                Resolver::Go => unreachable!("Go resolves imports against package files"),
             };
             let mut link = Link {
                 line: import.line,
@@ -151,6 +200,7 @@ impl Index {
                 symbol: import.symbol.clone(),
                 destination: None,
                 reason: None,
+                package: None,
             };
             match resolution {
                 Err(error) => link.reason = Some(error),
@@ -195,6 +245,57 @@ impl Index {
         }
         Ok(result)
     }
+}
+
+struct Snapshot<'a> {
+    repo: &'a crate::Repository,
+    before: bool,
+}
+
+impl Snapshot<'_> {
+    fn blob<'a>(&self, file: &'a crate::File) -> Option<&'a crate::Blob> {
+        (if self.before {
+            &file.before
+        } else {
+            &file.after
+        })
+        .as_ref()
+    }
+
+    fn find(&self, path: &str) -> Option<(usize, &crate::Blob)> {
+        let index = self
+            .repo
+            .files
+            .binary_search_by(|file| file.path.as_str().cmp(path))
+            .ok()?;
+        Some((index, self.blob(&self.repo.files[index])?))
+    }
+
+    fn source(&self, path: &str) -> Result<String, String> {
+        let (index, _) = self
+            .find(path)
+            .ok_or("File does not exist in this snapshot")?;
+        self.repo.source(index, self.before)
+    }
+}
+
+fn relative_target(
+    path: &str,
+    import: &str,
+    suffixes: &[String],
+    exists: &impl Fn(&str) -> bool,
+) -> Result<String, String> {
+    if !import.starts_with("./") && !import.starts_with("../") {
+        return Err("Only relative imports can be resolved.".into());
+    }
+    let path = relative(parent(path), import).ok_or("Import escapes the repository.")?;
+    if exists(&path) {
+        return Ok(path);
+    }
+    unique(
+        suffixes.iter().map(|suffix| format!("{path}{suffix}")),
+        exists,
+    )
 }
 
 fn extension(path: &str) -> &str {
@@ -389,7 +490,14 @@ extern "C" {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn parse(path: &str, source: &str) -> Result<Parsed, String> {
+fn parse_profile(_profile: &Profile, path: &str, source: &str) -> Result<Parsed, String> {
+    #[derive(serde::Deserialize)]
+    struct Packet {
+        #[serde(flatten)]
+        parsed: Parsed,
+        #[serde(default)]
+        captures: Vec<Vec<query::Capture>>,
+    }
     let response = browser_syntax(path, source);
     if let Some(error) = response.strip_prefix('!') {
         return Err(error.into());
@@ -397,14 +505,53 @@ fn parse(path: &str, source: &str) -> Result<Parsed, String> {
     if response.is_empty() {
         return Err("Loading file connections…".into());
     }
-    serde_json::from_str(&response).map_err(|error| error.to_string())
+    let Packet {
+        mut parsed,
+        captures,
+    } = serde_json::from_str(&response).map_err(|error| error.to_string())?;
+    for matches in captures {
+        query::collect(&mut parsed, &matches);
+    }
+    Ok(parsed)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn parse(path: &str, source: &str) -> Result<Parsed, String> {
+    let profile = Profiles::default()
+        .find(path)?
+        .ok_or("Missing test profile")?;
+    parse_profile(&profile, path, source)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn parse(path: &str, source: &str) -> Result<Parsed, String> {
-    let language = match extension(path) {
-        "rs" => tree_sitter_rust::LANGUAGE.into(),
-        "ts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+fn parse_profile(profile: &Profile, _path: &str, source: &str) -> Result<Parsed, String> {
+    use catalog::Extractor;
+    if profile.extractor == Extractor::Query {
+        #[cfg(target_os = "macos")]
+        if !cfg!(test) {
+            let language =
+                crate::syntax::connection_language(&profile.name, &profile.url, &profile.sha256)?;
+            return crate::syntax::with_wasm_tree(&language, source, |tree| {
+                query::extract(&language, &profile.query, tree, source)
+            })
+            .ok_or_else(|| "Could not parse source with the connection grammar".to_owned())?;
+        }
+        if profile.name == "go" {
+            let language = tree_sitter_go::LANGUAGE.into();
+            let mut parser = Parser::new();
+            parser
+                .set_language(&language)
+                .map_err(|error| error.to_string())?;
+            let tree = parser
+                .parse(source, None)
+                .ok_or("Could not parse Go source")?;
+            return query::extract(&language, &profile.query, &tree, source);
+        }
+        return Err("Downloaded connection grammars are unavailable on this platform.".into());
+    }
+    let language = match profile.name.as_str() {
+        "rust" => tree_sitter_rust::LANGUAGE.into(),
+        "typescript" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
         _ => tree_sitter_javascript::LANGUAGE.into(),
     };
@@ -423,7 +570,7 @@ fn parse(path: &str, source: &str) -> Result<Parsed, String> {
         if item.has_error() || item.is_missing() {
             continue;
         }
-        if extension(path) == "rs" {
+        if profile.extractor == Extractor::Rust {
             rust_item(item, source, &mut parsed);
         } else {
             javascript_item(item, source, &mut parsed);

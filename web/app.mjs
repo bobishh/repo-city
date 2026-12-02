@@ -95,6 +95,7 @@ window.addEventListener("keyup", event => { if (event.code === "F8") { event.pre
 let sourceVersion = 0;
 const loadingSource = "Loading source from GitHub…";
 const canvasBlobConcurrency = 2;
+const sourceBlobConcurrency = 4;
 
 function loadBlob(snapshot, sha) {
   const { repository, blobs } = snapshot;
@@ -335,20 +336,37 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
   submit.disabled = true;
   worldSelect.disabled = true;
   form.setAttribute("aria-busy", "true");
-  status.textContent = running ? "Loading repository…" : "Loading repository and browser engine…";
+  status.textContent = "Reading repository…";
+  let scanned = 0;
+  const settings = { exactBase, pinnedComparison, async publicInventory(name, head, base) {
+    const revisions = new URLSearchParams({ head });
+    if (base) revisions.set("base", base);
+    const response = await fetch(`/github/inventory/${name}?${revisions}`, {
+      credentials: "omit", signal: AbortSignal.timeout(24_000),
+    });
+    if (!response.ok) throw new Error(`The Git file list could not be loaded (HTTP ${response.status}).`);
+    return response.json();
+  }, onInventory(side, count) {
+    if (side === "after" && count > scanned) {
+      scanned = count;
+      status.textContent = `Reading file lists… ${scanned.toLocaleString()} files in current revision`;
+    }
+  } };
   try {
     const firstOpen = !running;
     if (firstOpen) {
       const [repository, engine] = await Promise.all([
-        loadGitHub(repo, pull ? null : ref, pull ? null : base, githubRequest, { exactBase, pinnedComparison }),
+        loadGitHub(repo, pull ? null : ref, pull ? null : base, githubRequest, settings),
         import(new URL("repo_city.js", new URL(engineDirectory, import.meta.url)).href),
       ]);
+      status.textContent = "Starting browser engine…";
       const graphics = await navigator.gpu?.requestAdapter();
       if (!graphics) throw new Error("WebGPU is unavailable. Open Repo City Web in a browser with WebGPU and graphics acceleration.");
       await stageRepository(repository, ref, base);
       world = nextWorld;
       canvas.dataset.world = world;
       globalThis.repoCity = {
+        connectionProfile: connectionSyntax.profile,
         connectionSyntax: connectionSyntax.read,
         connectionSyntaxVersion: connectionSyntax.version,
         takeConnectionAction: review.takeConnectionAction,
@@ -534,8 +552,8 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
           return blameFiles.get(key).data;
         },
         blob(sha) {
-          if (canvas.hasAttribute("data-diff-canvas") && !active.blobs.has(sha) &&
-              active.pendingBlobs >= canvasBlobConcurrency) throw loadingSource;
+          const concurrency = canvas.hasAttribute("data-diff-canvas") ? canvasBlobConcurrency : sourceBlobConcurrency;
+          if (!active.blobs.has(sha) && active.pendingBlobs >= concurrency) throw loadingSource;
           const entry = loadBlob(active, sha);
           if (entry.bytes) return entry.bytes;
           throw entry.error;
@@ -553,7 +571,7 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
       startControls.hidden = true;
       help.hidden = false;
     } else {
-      await stageRepository(await loadGitHub(repo, pull ? null : ref, pull ? null : base, githubRequest, { exactBase, pinnedComparison }), ref, base);
+      await stageRepository(await loadGitHub(repo, pull ? null : ref, pull ? null : base, githubRequest, settings), ref, base);
     }
     history.replaceState(null, "", `?${query}`);
     if (exactBase) {

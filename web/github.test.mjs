@@ -42,6 +42,67 @@ test("a truncated recursive tree is completed through its subtrees", async () =>
   assert.equal(after["tests/file-5000.rs"].id, "blob-5000");
 });
 
+test("large comparisons share complete recursive subtrees and descend only into truncated branches", async () => {
+  const requests = [];
+  const entry = (path, sha, type = "tree") => ({ path, sha, type, mode: type === "blob" ? "100644" : "040000", size: 3 });
+  const repo = await loadGitHub("owner/large", "main", "", async input => {
+    const url = new URL(input);
+    if (url.pathname.includes("/commits/")) {
+      return Response.json({ sha: "head", commit: { tree: { sha: "head-tree" } }, parents: [{ sha: "base" }] });
+    }
+    const sha = url.pathname.split("/").at(-1);
+    const recursive = url.searchParams.has("recursive");
+    requests.push([sha, recursive]);
+    if (sha === "head-tree" || sha === "base" || sha === "base-tree") {
+      const root = sha === "head-tree" ? "head-tree" : "base-tree";
+      if (recursive) return Response.json({ sha: root, truncated: true, tree: [entry("partial.rs", "omit", "blob")] });
+      return Response.json({ tree: [entry("src", "shared"), entry("tests", root + "-tests")] });
+    }
+    if (sha === "shared") {
+      assert.equal(recursive, true);
+      return Response.json({ tree: [entry("nested", "unneeded"), entry("nested/mod.rs", "stable", "blob")] });
+    }
+    if (sha.endsWith("-tests")) {
+      if (recursive) return Response.json({ sha, truncated: true, tree: [] });
+      return Response.json({ tree: [entry("nested", sha + "-nested")] });
+    }
+    assert.equal(recursive, true);
+    return Response.json({ tree: [entry("case.kt", sha, "blob")] });
+  });
+  const { before, after } = JSON.parse(repo.snapshot);
+  assert.deepEqual(Object.keys(after).sort(), ["src/nested/mod.rs", "tests/nested/case.kt"]);
+  assert.equal(after["tests/nested/case.kt"].id, "head-tree-tests-nested");
+  assert.equal(before["tests/nested/case.kt"].id, "base-tree-tests-nested");
+  assert.deepEqual(requests.filter(([sha]) => sha === "shared"), [["shared", true]]);
+  assert.equal(requests.some(([sha]) => sha === "unneeded"), false);
+});
+
+test("a large public repository loads both commit trees in one blobless inventory", async () => {
+  const requests = [];
+  const repo = await loadGitHub("owner/huge", "", "", async input => {
+    const url = new URL(input);
+    requests.push(url.pathname);
+    return Response.json(url.pathname.endsWith("/huge")
+      ? { default_branch: "main", size: 2_000_000, private: false }
+      : { sha: "head", parents: [{ sha: "base" }] });
+  }, {
+    async publicInventory(repository, head, base) {
+      assert.deepEqual([repository, head, base], ["owner/huge", "head", "base"]);
+      return {
+        head, base, after: [["shared.kt", "common", "100644"], ["new.kt", "added", "100644"]],
+        before_changes: [["old.kt", "removed", "100644"]], absent_from_base: ["new.kt"],
+      };
+    },
+  });
+  assert.deepEqual(requests, ["/repos/owner/huge", "/repos/owner/huge/commits/main"]);
+  const { before, after } = JSON.parse(repo.snapshot);
+  assert.equal(before["shared.kt"].id, "common");
+  assert.equal(before["old.kt"].id, "removed");
+  assert.equal(before["new.kt"], undefined);
+  assert.equal(after["new.kt"].id, "added");
+  assert.equal(after["old.kt"], undefined);
+});
+
 test("fetches and decodes a GitHub blob larger than one MiB", async () => {
   const source = "# Changelog\n\n" + "A release entry.\n".repeat(75_000) + "Last entry.\n";
   const repo = await loadGitHub("owner/project", "main", "", async url => {

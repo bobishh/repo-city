@@ -1,14 +1,19 @@
 defmodule RepoCity.GitHub.PublicCache do
   use GenServer
-  alias RepoCity.GitHub.Client
+  alias RepoCity.GitHub.{Client, Inventory}
 
   @max_object_bytes 4 * 1024 * 1024
   @max_bytes 24 * 1024 * 1024
   @max_entries 128
   @max_in_flight 8
+  @max_inventories 2
   @retention_ms 15 * 60_000
 
   def start_link(_options), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
+
+  def read({:inventory, _, _, _, _} = target),
+    do: GenServer.call(__MODULE__, {:read, target}, 23_000)
+
   def read(target), do: GenServer.call(__MODULE__, {:read, target}, 15_000)
   def clear, do: GenServer.call(__MODULE__, :clear)
 
@@ -24,7 +29,7 @@ defmodule RepoCity.GitHub.PublicCache do
     time = now()
 
     cond do
-      time < state.paused_until ->
+      is_binary(target) && time < state.paused_until ->
         {:reply, {:error, 429}, state}
 
       pending = state.pending[target] ->
@@ -34,11 +39,16 @@ defmodule RepoCity.GitHub.PublicCache do
       map_size(state.pending) >= @max_in_flight ->
         {:reply, {:error, 503}, state}
 
+      is_tuple(target) &&
+          Enum.count(state.pending, fn {key, _} -> is_tuple(key) end) >= @max_inventories ->
+        {:reply, {:error, 503}, state}
+
       true ->
         entry = state.entries[target]
         saved = if entry && entry.expires > time, do: entry
         task = Task.Supervisor.async_nolink(RepoCity.GitHub.Tasks, fn -> fetch(target, saved) end)
-        timer = Process.send_after(self(), {:deadline, target, task.ref}, 12_000)
+        deadline = if is_binary(target), do: 12_000, else: 20_000
+        timer = Process.send_after(self(), {:deadline, target, task.ref}, deadline)
         pending = %{waiters: [from], task: task, timer: timer}
         {:noreply, put_in(state.pending[target], pending)}
     end
@@ -89,6 +99,10 @@ defmodule RepoCity.GitHub.PublicCache do
   end
 
   defp apply_result(state, _target, {:error, _} = error), do: {state, error}
+
+  defp fetch({:inventory, owner, repository, head, base}, _saved) do
+    Inventory.fetch(owner, repository, head, base)
+  end
 
   defp fetch(target, saved) do
     case Client.public_object(target, saved && saved.etag, &receive_chunk/2) do
