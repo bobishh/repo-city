@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-test("distant stations stay visible when an arrow leaves the Repo Reef overview", async ({ page }, info) => {
+test("a large reef opens on the project chart and returns to a visible station", async ({ page }, info) => {
   const revision = "b".repeat(40);
   const source = "package reef\n";
   const tree = Array.from({ length: 16_572 }, (_, index) => ({
@@ -42,10 +42,8 @@ test("distant stations stay visible when an arrow leaves the Repo Reef overview"
     }, png.toString("base64"));
   }
   await canvas.focus();
-  await page.keyboard.press("KeyM", { delay: 140 });
-  await expect(hint).toContainText("M shows the whole project");
-  await page.keyboard.press("KeyM", { delay: 140 });
-  await expect(hint).toContainText("Click a district");
+  await expect(canvas).toHaveAttribute("data-overview", "");
+  await expect(hint).toContainText(/Click a (district|folder)/);
   await expect.poll(() => edges(), { timeout: 20_000 }).toBeGreaterThan(250);
   await canvas.screenshot({ path: info.outputPath("project-overview.png") });
 
@@ -53,4 +51,6 @@ test("distant stations stay visible when an arrow leaves the Repo Reef overview"
   await expect(canvas).not.toHaveAttribute("data-overview", "");
   await expect.poll(() => edges(), { timeout: 10_000 }).toBeGreaterThan(250);
   await edges("clear-water.png");
+  await page.keyboard.press("KeyM", { delay: 140 });
+  await expect(hint).toContainText("M shows the whole project");
 });

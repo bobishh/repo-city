@@ -5,7 +5,7 @@ use super::*;
 
 const CELL: f32 = 160.;
 pub(super) const RADIUS: f32 = 640.;
-const EAGER_FILES: usize = 160;
+pub(super) const EAGER_FILES: usize = 160;
 const FILE_LIMIT: usize = 5000;
 const DISTRICT_LIMIT: usize = 256;
 const SPAWNS_PER_FRAME: usize = 24;
