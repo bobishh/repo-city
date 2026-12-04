@@ -164,6 +164,9 @@ Append `--file src/main.rs --line 52` to begin at a specific local source line.
 An engineer pilots a twin-headlamp bathyscaphe among file stations on a
 dark seabed with seapunk coral, shell plating, and pearl lights.
 The back of each station has a mirror that shows the engineer as you approach.
+Large reefs open on the project chart when there is no saved reading position.
+Click a district to explore it, or press **Esc** to dive beside the selected
+station. **M** cycles between the district chart, project chart, and dive.
 Click the scene to take the controls. Use **WASD**
 for thrust, **Space / Ctrl** to ascend or descend, and **Shift** to boost.
 Release thrust to coast. Aim at a station and press **E** to approach it.

@@ -1446,7 +1446,7 @@ fn spawn_city(
         Res<WorldSet>,
         Option<Res<world_set::abyss::scene::Seafloor>>,
     ),
-    #[cfg(not(target_arch = "wasm32"))] (mut navigation, windows): (
+    (mut navigation, windows): (
         ResMut<city_navigation::Navigation>,
         Query<&Window, With<PrimaryWindow>>,
     ),
@@ -1493,29 +1493,29 @@ fn spawn_city(
         let frame = listing
             .as_ref()
             .map_or_else(Default::default, |listing| listing.frame);
-        *pose = progress
-            .resume_camera(&repo.0, &mut explorer, frame)
-            .unwrap_or_else(|| {
-                if set.is_abyss() && explorer.resume_on_open {
-                    return world_set::abyss::arrival(&repo.0, explorer.selected);
-                }
-                listing::view(
-                    &repo.0.files[explorer.selected],
-                    explorer.source_layout.len(),
-                    frame,
-                )
-            });
-        #[cfg(not(target_arch = "wasm32"))]
-        if !set.is_abyss() && explorer.resume_on_open && !repo.0.districts.is_empty() {
+        let saved = progress.resume_camera(&repo.0, &mut explorer, frame);
+        let reef_chart =
+            set.is_abyss() && saved.is_none() && repo.0.files.len() > city_stream::EAGER_FILES;
+        *pose = saved.unwrap_or_else(|| {
+            if set.is_abyss() && explorer.resume_on_open {
+                return world_set::abyss::arrival(&repo.0, explorer.selected);
+            }
+            listing::view(
+                &repo.0.files[explorer.selected],
+                explorer.source_layout.len(),
+                frame,
+            )
+        });
+        let project_map = reef_chart || (cfg!(not(target_arch = "wasm32")) && !set.is_abyss());
+        if project_map && explorer.resume_on_open && !repo.0.districts.is_empty() {
             let aspect = windows
                 .single()
                 .map_or(16. / 9., |window| window.width() / window.height().max(1.));
-            *pose = navigation.open_project_map(
-                *pose,
-                &repo.0,
-                aspect,
-                file_facade::ChangesOnly::starts_filtered(&repo.0),
-            );
+            #[cfg(not(target_arch = "wasm32"))]
+            let filtered = !reef_chart && file_facade::ChangesOnly::starts_filtered(&repo.0);
+            #[cfg(target_arch = "wasm32")]
+            let filtered = false;
+            *pose = navigation.open_project_map(*pose, &repo.0, aspect, filtered);
         }
         pilot.captured = false;
         pilot.walk = None;

@@ -386,7 +386,6 @@ impl Navigation {
         self.overview.map(|(level, _)| level)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn open_project_map(
         &mut self,
         origin: Transform,
@@ -396,6 +395,7 @@ impl Navigation {
     ) -> Transform {
         self.overview = Some((Overview::Project, origin));
         self.project_filtered = Some(filtered);
+        #[cfg(not(target_arch = "wasm32"))]
         self.project_folder.clear();
         project_view_filtered(repo, aspect, filtered)
     }
@@ -754,11 +754,12 @@ extern "C" {
 }
 
 pub(super) fn navigate(
-    (time, keys, mut trace, mut party): (
+    (time, keys, mut trace, mut party, set): (
         Res<Time>,
         Res<ButtonInput<KeyCode>>,
         Option<ResMut<trace_import::Trace>>,
         Option<ResMut<review_party::Party>>,
+        Option<Res<WorldSet>>,
     ),
     wheel: Res<AccumulatedMouseScroll>,
     repo: Res<Repo>,
@@ -981,26 +982,28 @@ pub(super) fn navigate(
         return;
     }
 
-    if navigation.overview()
-        && keys.any_just_pressed([
-            KeyCode::ArrowLeft,
-            KeyCode::ArrowRight,
-            KeyCode::ArrowUp,
-            KeyCode::ArrowDown,
-            KeyCode::KeyW,
-            KeyCode::KeyA,
-            KeyCode::KeyS,
-            KeyCode::KeyD,
-            KeyCode::Space,
-        ])
+    if keys.any_just_pressed([
+        KeyCode::ArrowLeft,
+        KeyCode::ArrowRight,
+        KeyCode::ArrowUp,
+        KeyCode::ArrowDown,
+        KeyCode::KeyW,
+        KeyCode::KeyA,
+        KeyCode::KeyS,
+        KeyCode::KeyD,
+        KeyCode::Space,
+    ]) && let Some((_, origin)) = navigation.overview.take()
     {
-        navigation.overview = None;
         #[cfg(not(target_arch = "wasm32"))]
         navigation.project_folder.clear();
-        navigation.hop = None;
         navigation.return_from_district = false;
         navigation.redraw = true;
         listing.reset_view();
+        if set.is_some_and(|set| set.is_abyss()) {
+            navigation.overview_hop(*camera, origin);
+        } else {
+            navigation.hop = None;
+        }
         return;
     }
 
@@ -2171,6 +2174,30 @@ mod tests {
         assert!(!app.world().resource::<Navigation>().overview());
         assert!(!app.world().resource::<Navigation>().is_flying());
         assert_eq!(*app.world().get::<Transform>(camera).unwrap(), overlook);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn leaving_a_reef_chart_steers_back_to_the_dive_origin() {
+        let (mut app, camera) = district_navigation_app();
+        let origin = Transform::from_xyz(20., 12., 35.);
+        let lookout = Transform::from_xyz(1500., 2800., 1700.);
+        let world = app.world_mut();
+        world.insert_resource(WorldSet::load(Some("repo-reef")).unwrap());
+        *world.get_mut::<Transform>(camera).unwrap() = lookout;
+        world.resource_mut::<Navigation>().overview = Some((Overview::Project, origin));
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyW);
+        app.update();
+        let nav = app.world().resource::<Navigation>();
+        assert!(!nav.overview());
+        let hop = nav
+            .hop
+            .as_ref()
+            .expect("the bathyscaphe returns from the chart");
+        assert_eq!(hop.pose(0.), lookout);
+        assert_eq!(hop.pose(1.), origin);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
