@@ -24,6 +24,7 @@ pub(super) struct Touch {
     pub board: Option<(usize, f32)>,
     pub context: Option<[f32; 2]>,
     pub tap: Option<[f32; 2]>,
+    pub reef_click: Option<[f32; 2]>,
     aim: [f32; 2],
     held: Vec<String>,
     pulses: Vec<String>,

@@ -49,8 +49,10 @@ let world = defaultWorld;
 const library = () => world === "repo-polis";
 const diving = () => world === "repo-reef";
 const audio = createCityAudio({ active: () => running && !dialog.open && !canvas.hidden });
-const releasePointer = setupPointer(canvas, dialog);
 const touch = createTouchControls({ canvas, onPad: () => review.openTablet(), walking: library, diving });
+const releasePointer = setupPointer(canvas, dialog, undefined, event => {
+  if (diving()) touch.reefClick(event);
+});
 const review = createReview({
   audio, canvas, release: releasePointer, onClose: focusCanvas, library, diving,
   onCanvas: request => { canvasRequest = request; },

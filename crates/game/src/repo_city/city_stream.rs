@@ -22,7 +22,7 @@ pub(super) enum Item {
 #[derive(Component)]
 pub(super) struct DistrictPart(pub usize);
 
-#[derive(Default)]
+#[derive(Default, Resource)]
 pub(super) struct Stream {
     cells: HashMap<IVec2, Vec<Item>>,
     resident: HashSet<Item>,
@@ -71,6 +71,55 @@ impl Stream {
             self.resident.remove(&Item::File(file));
         }
         self.checked = 0;
+    }
+
+    pub(super) fn distant_file_at_ray(
+        &self,
+        repo: &Repository,
+        focus: &file_facade::ChangesOnly,
+        origin: Vec3,
+        direction: Vec3,
+        mut distance: f32,
+    ) -> Option<(file_facade::Aim, f32)> {
+        let mut nearest = None;
+        // The stream indexes station centers. Expand each cell by half a station
+        // so a ray can hit a wall protruding into an adjacent cell.
+        let margin = Vec2::splat(listing::WIDTH * DISTANT_HALF_WIDTH);
+        for (&cell, items) in &self.cells {
+            let min = cell.as_vec2() * CELL - margin;
+            let max = min + Vec2::splat(CELL) + 2. * margin;
+            if ray_box(
+                origin,
+                direction,
+                Vec3::new(min.x, f32::NEG_INFINITY, min.y),
+                Vec3::new(max.x, f32::INFINITY, max.y),
+            )
+            .is_none_or(|entry| entry >= distance)
+            {
+                continue;
+            }
+            for &item in items {
+                let Item::File(index) = item else { continue };
+                let file = &repo.files[index];
+                if self.resident.contains(&item) || !focus.includes(file) {
+                    continue;
+                }
+                let size = listing::block_size(file);
+                let half = size.xz() * DISTANT_HALF_WIDTH;
+                let [x, z] = file.position;
+                let [top, floor] = distant_building_heights(file, focus, size);
+                let min = Vec3::new(x - half.x, floor, z - half.y);
+                let max = Vec3::new(x + half.x, top, z + half.y);
+                if let Some((aim, hit)) =
+                    file_facade::Aim::at_ray(index, origin, direction, min, max)
+                    && hit < distance
+                {
+                    distance = hit;
+                    nearest = Some((aim, hit));
+                }
+            }
+        }
+        nearest
     }
 
     pub(super) fn next(
@@ -442,6 +491,8 @@ pub(super) fn draw_distant_city(
     }
 }
 
+const DISTANT_HALF_WIDTH: f32 = 0.48;
+
 fn distant_building_heights(
     file: &repo_world::File,
     focus: &file_facade::ChangesOnly,
@@ -542,9 +593,9 @@ fn distant_city(repo: &Repository, focus: &file_facade::ChangesOnly, set: &World
         let [top, floor] = distant_building_heights(file, focus, size);
         let trim = Vec3::from_array(glass).lerp(Vec3::from_array(tint), 0.52);
         for (height, scale, tone) in [
-            (top, 0.48, ink(trim.to_array())),
+            (top, DISTANT_HALF_WIDTH, ink(trim.to_array())),
             (top, 0.456, ink(glass)),
-            (floor, 0.48, ink(set.shell)),
+            (floor, DISTANT_HALF_WIDTH, ink(set.shell)),
         ] {
             for corner in corners {
                 let point = center + corner * size.xz() * scale;

@@ -678,6 +678,7 @@ mod tests {
         .init_resource::<Assets<Mesh>>()
         .init_resource::<Assets<StandardMaterial>>()
         .init_resource::<Assets<Image>>()
+        .init_resource::<city_stream::Stream>()
         .insert_resource(Time::<()>::default())
         .add_systems(Update, (update, spawn_city).chain());
         app.update();

@@ -1,5 +1,47 @@
 import { test, expect } from "@playwright/test";
 
+test("the first click on an off-center distant Reef silhouette approaches its file", async ({ page }) => {
+  const revision = "a".repeat(40);
+  const scope = JSON.stringify(["owner/picking", revision, null]);
+  const tree = [
+    { path: "src/target.go", sha: "b".repeat(40), size: 40_000 },
+    ...Array.from({ length: 783 }, (_, index) => ({
+      path: `src/${String(index).padStart(3, "0")}.go`, sha: "c".repeat(40), size: 16,
+    })),
+    { path: "src/zzz.bin", sha: "d".repeat(40), size: 0 },
+  ].map(entry => ({ ...entry, type: "blob", mode: "100644" }));
+  await page.addInitScript(scope => {
+    localStorage.setItem(`repo-city-last-view-v1:${scope}|world=abyss`, JSON.stringify({
+      path: "src/zzz.bin", before: false, offset: [0, 13, 12], rotation: [0, 0, 0, 1],
+    }));
+    let locked;
+    Object.defineProperty(document, "pointerLockElement", { get: () => locked });
+    HTMLCanvasElement.prototype.requestPointerLock = function () {
+      locked = this;
+      document.dispatchEvent(new Event("pointerlockchange"));
+      return Promise.resolve();
+    };
+  }, scope);
+  await page.route("**/github/session", route => route.fulfill({ json: { enabled: false } }));
+  await page.route("https://api.github.com/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    return route.fulfill({ json: path === "/repos/owner/picking" ? { default_branch: "main" }
+      : path.includes("/commits/") ? { sha: revision, parents: [] }
+      : path.includes("/git/trees/") ? { tree }
+      : { encoding: "base64", content: Buffer.from("package picking\n").toString("base64") } });
+  });
+  await page.goto("/?world=repo-reef&repo=owner%2Fpicking");
+  await expect(page.locator("#start-screen")).toBeHidden({ timeout: 90_000 });
+  const canvas = page.locator("#repo-city");
+  const file = page.locator("#city-file");
+  await expect(file).toHaveText("zzz.bin");
+  await expect(canvas).not.toHaveAttribute("data-overview", "");
+  // The higher part of the target is visible over the station in the foreground.
+  await canvas.click({ position: { x: 97, y: 140 }, delay: 120 });
+  await expect(canvas).toHaveAttribute("data-pointer-locked", "");
+  await expect(file).toHaveText("target.go");
+});
+
 test("a large reef opens on the project chart and returns to a visible station", async ({ page }, info) => {
   const revision = "b".repeat(40);
   const source = "package reef\n";

@@ -96,6 +96,7 @@ type PlayerCamera = (
 );
 
 const CAMERA_FLOOR: f32 = 0.05;
+const SCENE_FAR: f32 = 100_000.;
 // Stay just inside the Euler singularity while letting the reticle aim straight down.
 const MAX_LOOK_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.0001;
 const APP_NAME: &str = "Repo City";
@@ -382,6 +383,7 @@ impl Pilot {
 #[derive(Resource, Default)]
 struct Nearest {
     file: Option<file_facade::Aim>,
+    reef_click: bool,
     lamp_file: Option<usize>,
     file_distance: f32,
     near_source: Option<usize>,
@@ -621,6 +623,7 @@ fn install_city(app: &mut App, args: &[String]) {
             ..default()
         })
         .init_resource::<city_navigation::Navigation>()
+        .init_resource::<city_stream::Stream>()
         .insert_resource(trace)
         .init_resource::<Nearest>()
         .init_resource::<city_menu::Menu>()
@@ -1142,7 +1145,7 @@ fn setup(
             bevy::ui::IsDefaultUiCamera,
             Camera { ..default() },
             Projection::Perspective(PerspectiveProjection {
-                far: 100_000.,
+                far: SCENE_FAR,
                 ..default()
             }),
             if mobile { Msaa::Off } else { Msaa::Sample4 },
@@ -1458,7 +1461,7 @@ fn spawn_city(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     #[cfg(not(target_arch = "wasm32"))] mut live: ResMut<live_worktree::Live>,
-    mut stream: Local<city_stream::Stream>,
+    mut stream: ResMut<city_stream::Stream>,
     mut assets: Local<Option<BuildingAssets>>,
     mut listing: Option<ResMut<listing::Listing>>,
     parts: Query<
@@ -2114,34 +2117,57 @@ fn targeting(
     mut nearest: ResMut<Nearest>,
     navigation: Res<city_navigation::Navigation>,
     listing: Res<listing::Listing>,
-    mut map_hover: Local<Option<(Vec3, Vec3, Option<usize>)>>,
+    (mut map_hover, stream, _mouse): (
+        Local<Option<(Vec3, Vec3, Option<usize>)>>,
+        Option<Res<city_stream::Stream>>,
+        Res<ButtonInput<MouseButton>>,
+    ),
     #[cfg(not(target_arch = "wasm32"))] folders: Option<Res<city_folders::Folders>>,
     #[cfg(target_arch = "wasm32")] touch: Res<browser_touch::Touch>,
 ) {
     nearest.lamp_file = None;
+    nearest.reef_click = false;
     let Ok((projection, camera, pilot)) = camera.single() else {
         nearest.screen = None;
         return;
     };
     nearest.screen = None;
     let window = windows.single().ok();
+    let diving = set.is_abyss() && !navigation.overview();
+    let window_cursor = window.and_then(Window::cursor_position);
+    let click = if diving && pilot.scene_focused {
+        #[cfg(target_arch = "wasm32")]
+        {
+            touch.reef_click.map(Vec2::from_array)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            (_mouse.just_pressed(MouseButton::Left) && !pilot.shot)
+                .then_some(window_cursor)
+                .flatten()
+        }
+    } else {
+        None
+    };
     #[cfg(target_arch = "wasm32")]
     let touch_point = touch.context.map(Vec2::from_array);
     #[cfg(not(target_arch = "wasm32"))]
     let touch_point: Option<Vec2> = None;
-    let cursor = touch_point.or_else(|| window.and_then(Window::cursor_position));
+    let point = click.or(touch_point);
+    let cursor = point.or(window_cursor);
     if let Some(window) = window.filter(|window| window.focused || pilot.captured) {
         let size = Vec2::new(window.width(), window.height());
-        nearest.screen = if pilot.captured && touch_point.is_none() {
+        nearest.screen = if pilot.captured && point.is_none() {
             Some((size * 0.5, size))
         } else {
             cursor.map(|point| (point, size))
         };
     }
-    let (origin, direction) = if (!pilot.captured || touch_point.is_some())
+    let (origin, direction) = if (!pilot.captured || point.is_some())
         && let Some(cursor) = cursor
         && let Ok(ray) = projection.viewport_to_world(&GlobalTransform::from(*camera), cursor)
     {
+        nearest.reef_click = click.is_some();
         (ray.origin, ray.direction.as_vec3())
     } else {
         (camera.translation, camera.forward().as_vec3())
@@ -2185,7 +2211,6 @@ fn targeting(
     }
     const FILE_REACH: f32 = 1_000.;
     const MIN_FILE_TARGET_PX: f32 = 36.;
-    let diving = set.is_abyss() && !navigation.overview();
     let lamp_active = diving && pilot.scene_focused;
     let mut lamp_distance = world_set::abyss::LAMP_RANGE;
     let district_from_air = nearest.screen.and_then(|(_, viewport)| {
@@ -2206,17 +2231,15 @@ fn targeting(
     {
         f32::INFINITY
     } else if diving {
-        world_set::abyss::LAMP_RANGE
+        SCENE_FAR
     } else {
         FILE_REACH
     };
     let reading = file_facade::reading_plane(&repo.0, &explorer, camera, listing.frame);
     let mut near_distance = f32::INFINITY;
     // The aim ray may use the free cursor. Proximity follows the camera.
-    for f in facades
-        .iter()
-        .filter(|_| !(explorer.anchored && explorer.comparison_mode > 0))
-    {
+    let picking_files = !(explorer.anchored && explorer.comparison_mode > 0);
+    for f in facades.iter().filter(|_| picking_files) {
         let file = &repo.0.files[f.index];
         if !focus.includes(file) {
             continue;
@@ -2226,27 +2249,23 @@ fn targeting(
         let min = Vec3::new(x - size.x / 2., 0., z - size.z / 2.);
         let max = Vec3::new(x + size.x / 2., size.y, z + size.z / 2.);
         if lamp_active
-            && !pilot.captured
             && let Some(d) = ray_box(camera.translation, camera.forward().as_vec3(), min, max)
             && d < lamp_distance
+            && world_set::abyss::lamp_strength(
+                camera,
+                camera.translation + camera.forward().as_vec3() * d,
+            ) > 0.01
         {
             lamp_distance = d;
             nearest.lamp_file = Some(f.index);
         }
         let beam_min = Vec3::new(x - 0.55, size.y, z - 0.55);
         let beam_max = Vec3::new(x + 0.55, size.y + file_facade::BEAM_HEIGHT, z + 0.55);
-        if let Some((d, normal)) = ray_box_entry(origin, direction, min, max)
+        if let Some((aim, d)) = file_facade::Aim::at_ray(f.index, origin, direction, min, max)
             && d < distance
-            && (!diving || world_set::abyss::lamp_strength(camera, origin + direction * d) > 0.01)
         {
             distance = d;
-            nearest.file = Some(file_facade::Aim {
-                index: f.index,
-                surface: Some(file_facade::Surface {
-                    normal,
-                    height: ((origin.y + direction.y * d) / size.y).clamp(0., 1.),
-                }),
-            });
+            nearest.file = Some(aim);
         }
         if !set.is_abyss()
             && let Some(d) = ray_box(origin, direction, beam_min, beam_max)
@@ -2277,8 +2296,14 @@ fn targeting(
             nearest.near_source = Some(f.index);
         }
     }
-    if lamp_active && pilot.captured {
-        nearest.lamp_file = nearest.file.map(|aim| aim.index);
+    if set.is_abyss()
+        && picking_files
+        && let Some(stream) = stream
+        && let Some((aim, hit)) =
+            stream.distant_file_at_ray(&repo.0, &focus, origin, direction, distance)
+    {
+        nearest.file = Some(aim);
+        distance = hit;
     }
     for (marker, pose) in &district_beams {
         if !file_facade::beam_visible(pose, camera, reading.as_ref()) {

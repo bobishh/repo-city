@@ -169,6 +169,24 @@ pub(super) struct Surface {
 }
 
 impl Aim {
+    pub(super) fn at_ray(
+        index: usize,
+        origin: Vec3,
+        direction: Vec3,
+        min: Vec3,
+        max: Vec3,
+    ) -> Option<(Self, f32)> {
+        let (distance, normal) = ray_box_entry(origin, direction, min, max)?;
+        let height = ((origin.y + direction.y * distance - min.y) / (max.y - min.y)).clamp(0., 1.);
+        Some((
+            Self {
+                index,
+                surface: Some(Surface { normal, height }),
+            },
+            distance,
+        ))
+    }
+
     pub(super) fn within_tool_reach(
         self,
         file: &repo_world::File,

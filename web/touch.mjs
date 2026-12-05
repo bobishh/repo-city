@@ -73,7 +73,7 @@ export function createTouchControls({ canvas, document = globalThis.document, br
   toolsToggle.hidden = true;
   let move = [0, 0], look = [0, 0], gaze = [0, 0], looking, last, lookOrigin, swipe = 0, turned = false;
   let readingBoard, board;
-  let contextTimer, context, tap, openingMenu, touchMenu;
+  let contextTimer, context, tap, reefClick, openingMenu, touchMenu;
   let sampled = browser.performance.now();
   const held = new Set(), pulses = [];
   const pulse = (label, name, key) => {
@@ -200,7 +200,7 @@ export function createTouchControls({ canvas, document = globalThis.document, br
     clearMove(); clearLook(); look = [0, 0]; looking = undefined;
     readingBoard = undefined; board = undefined;
     browser.clearTimeout(contextTimer);
-    context = tap = undefined;
+    context = tap = reefClick = undefined;
     held.clear(); pulses.length = 0; sampled = browser.performance.now();
     if (diving()) setBoost(false);
     setDrawer(false);
@@ -287,8 +287,12 @@ export function createTouchControls({ canvas, document = globalThis.document, br
     take() {
       const now = browser.performance.now(), seconds = Math.min(0.05, Math.max(0, (now - sampled) / 1000));
       sampled = now;
-      const value = { enabled: !panel.hidden, move, look, board, context, tap, aim: gaze.map(axis => axis * 800 * seconds), held: [...held], pulses: pulses.splice(0) };
-      look = [0, 0]; board = context = tap = undefined; return JSON.stringify(value);
+      const value = { enabled: !panel.hidden, move, look, board, context, tap, reef_click: reefClick, aim: gaze.map(axis => axis * 800 * seconds), held: [...held], pulses: pulses.splice(0) };
+      look = [0, 0]; board = context = tap = reefClick = undefined; return JSON.stringify(value);
+    },
+    reefClick(event) {
+      const rect = canvas.getBoundingClientRect();
+      reefClick = [event.clientX - rect.left, event.clientY - rect.top];
     },
     connectionRoute(total, position) {
       route.hidden = total === 0;
