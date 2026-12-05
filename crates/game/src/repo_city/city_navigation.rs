@@ -1447,19 +1447,21 @@ pub(super) fn navigate(
             KeyCode::AltLeft,
             KeyCode::AltRight,
         ]);
-    let distant_shot = (pilot.shot && !listing.water_on())
+    let distant_shot = ((pilot.shot || nearest.reef_click) && !listing.water_on())
         .then_some(nearest.file)
         .flatten()
         .filter(|aim| {
             let file = &repo.0.files[aim.index];
             let size = listing::block_size(file);
-            !aim.within_tool_reach(
-                file,
-                size,
-                camera.translation,
-                nearest.file_distance,
-                (aim.index == explorer.selected).then_some(listing.frame),
-            )
+            (set.as_ref().is_some_and(|set| set.is_abyss())
+                && nearest.file_distance > world_set::abyss::LAMP_RANGE)
+                || !aim.within_tool_reach(
+                    file,
+                    size,
+                    camera.translation,
+                    nearest.file_distance,
+                    (aim.index == explorer.selected).then_some(listing.frame),
+                )
         });
     let target = if let Some(aim) = menu.destination.take() {
         Some((aim.index, Some(aim), None))
@@ -2174,6 +2176,64 @@ mod tests {
         assert!(!app.world().resource::<Navigation>().overview());
         assert!(!app.world().resource::<Navigation>().is_flying());
         assert_eq!(*app.world().get::<Transform>(camera).unwrap(), overlook);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn reef_approach_can_target_a_station_beyond_the_headlamps() {
+        let (mut app, camera) = district_navigation_app();
+        let world = app.world_mut();
+        world.insert_resource(WorldSet::load(Some("repo-reef")).unwrap());
+        let target = Vec3::new(5010., 0.6, 5010.);
+        *world.get_mut::<Transform>(camera).unwrap() =
+            Transform::from_xyz(5010., 4., 5150.).looking_at(target, Vec3::Y);
+        world.spawn(Facade { index: 1 });
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyE);
+        app.update();
+        assert_eq!(app.world().resource::<Explorer>().selected, 1);
+        assert!(app.world().resource::<Navigation>().is_flying());
+        assert!(app.world().resource::<Nearest>().lamp_file.is_none());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn reef_click_picks_the_front_station_beyond_the_stream_radius() {
+        let (mut app, camera) = district_navigation_app();
+        let world = app.world_mut();
+        world.insert_resource(WorldSet::load(Some("repo-reef")).unwrap());
+        let mut repo = world.resource_mut::<Repo>();
+        let mut behind = repo.0.files[1].clone();
+        behind.path = "far/behind.rs".into();
+        behind.position[1] -= 40.;
+        repo.0.files.push(behind);
+        repo.0
+            .files
+            .resize_with(city_stream::EAGER_FILES + 1, || repo_world::File {
+                path: "filler.rs".into(),
+                before: None,
+                after: None,
+                change: Change::Unchanged,
+                position: [0., 0.],
+            });
+        let mut stream = city_stream::Stream::default();
+        stream.reset(&repo.0);
+        world.insert_resource(stream);
+        let target = Vec3::new(5010., 0.6, 5010.);
+        *world.get_mut::<Transform>(camera).unwrap() =
+            Transform::from_xyz(5010., 50., 6110.).looking_at(target, Vec3::Y);
+        world.get_mut::<Pilot>(camera).unwrap().fire_ready = true;
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.update();
+        let nearest = app.world().resource::<Nearest>();
+        assert_eq!(nearest.file.unwrap().index, 1);
+        assert!(nearest.file_distance > city_stream::RADIUS);
+        assert!(nearest.lamp_file.is_none());
+        assert_eq!(app.world().resource::<Explorer>().selected, 1);
+        assert!(app.world().resource::<Navigation>().is_flying());
     }
 
     #[cfg(not(target_arch = "wasm32"))]

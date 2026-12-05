@@ -169,7 +169,7 @@ Click a district to explore it, or press **Esc** to dive beside the selected
 station. **M** cycles between the district chart, project chart, and dive.
 Click the scene to take the controls. Use **WASD**
 for thrust, **Space / Ctrl** to ascend or descend, and **Shift** to boost.
-Release thrust to coast. Aim at a station and press **E** to approach it.
+Release thrust to coast. Click a distant station or aim at it and press **E** to approach it.
 Press **O** to drop a private survey buoy, or press **O** beside a buoy
 to retrieve it. Touch controls offer the same action with **Buoy**.
 Buoys stay in this dive across visits and work without signing in.
