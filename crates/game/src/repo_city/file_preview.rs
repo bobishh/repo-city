@@ -113,6 +113,7 @@ pub(super) fn has_text_size_hint(path: &str) -> bool {
             | "ex"
             | "exs"
             | "elm"
+            | "roc"
             | "erl"
             | "hrl"
             | "hs"

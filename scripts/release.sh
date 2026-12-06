@@ -18,7 +18,7 @@ remote=$(git ls-remote --exit-code origin refs/heads/main)
 source_dir="$RUST_RELEASE_DIR/source"
 mkdir "$source_dir"
 git archive "$revision" | tar -xf - -C "$source_dir"
-CARGO_PROFILE_DEV_DEBUG=0 "$source_dir/scripts/build-macos.sh" --locked
+REPO_CITY_BUILD_REVISION="$revision" CARGO_PROFILE_DEV_DEBUG=0 "$source_dir/scripts/build-macos.sh" --locked
 
 repository=bobishh/repo-city
 run=$(gh workflow run release.yml --repo "$repository" --ref main -f "expected_revision=$revision")

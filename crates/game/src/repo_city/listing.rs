@@ -2995,6 +2995,25 @@ mod tests {
     }
 
     #[test]
+    fn a_long_roc_listing_becomes_readable_at_the_normal_approach_distance() {
+        let source = "answer = 42\n".repeat(647);
+        let mut file = fixture_with_rows(647);
+        file.path = "Calendar.roc".into();
+        file.before.as_mut().unwrap().size = 35_894;
+        let mut explorer = Explorer::new(0);
+        explorer.before = true;
+        explorer.set_highlighted(syntax::highlight(&file.path, &source));
+        let size = block_size(&file);
+        let side = WallSide::new(&file, explorer.source_layout.len(), Face::Source, size);
+        let target = side.top.with_y(side.wall.y(3.));
+        let camera = Transform::from_translation(target + Vec3::Z * 5.).looking_at(target, Vec3::Y);
+        assert_eq!(
+            Listing::default().close_face(&file, &camera, &explorer, 16. / 9.),
+            Some(Face::Source)
+        );
+    }
+
+    #[test]
     fn long_diff_lines_expand_into_continuations_instead_of_clipping_at_the_wall_edge() {
         let mut explorer = Explorer::new(0);
         let old = format!("{} BEFORE_TAIL\n", "module Argument ".repeat(70));
