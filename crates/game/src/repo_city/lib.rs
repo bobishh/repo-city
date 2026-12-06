@@ -411,6 +411,12 @@ struct Smoke {
 
 pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.as_slice() == ["--version"] {
+        let version = env!("CARGO_PKG_VERSION");
+        let revision = option_env!("REPO_CITY_BUILD_REVISION").unwrap_or("unrecorded");
+        println!("Repo City {version} ({revision})");
+        return;
+    }
     let arg = |name: &str| {
         args.windows(2)
             .find(|p| p[0] == name)

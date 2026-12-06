@@ -79,6 +79,9 @@ cd repo-city
 open "dist/Repo City.app"
 ```
 
+Run `"/Applications/Repo City.app/Contents/MacOS/repo-city" --version` to print
+the app version and build commit.
+
 Click the **Repo City** logo and choose **Repository…**, or press **Cmd+O**.
 Choose **Change…** to select a different repository. Paste a local path,
 `owner/repo`, a GitHub URL, or a pull request URL into the same field.

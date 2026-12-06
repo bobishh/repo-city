@@ -2,6 +2,11 @@
 set -euo pipefail
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project_dir"
+if [[ -z "${REPO_CITY_BUILD_REVISION:-}" ]] && [[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$project_dir" ]]; then
+    revision=$(git rev-parse HEAD)
+    if ! git diff --quiet HEAD --; then revision+="+dirty"; fi
+    export REPO_CITY_BUILD_REVISION="$revision"
+fi
 cargo build -p repo-city --bin vibe-city "$@"
 target_dir="${CARGO_TARGET_DIR:-$project_dir/target}"
 bundle="$project_dir/dist/Repo City.app"
