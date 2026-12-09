@@ -209,6 +209,7 @@ fn match_byte(text: &str, needle: &str) -> Option<usize> {
 pub(crate) struct DiffLayout {
     pub rows: Vec<(Option<syntax::Line>, Mark)>,
     pub aligned: Vec<Range<usize>>,
+    bytes: Vec<Range<usize>>,
 }
 
 impl DiffLayout {
@@ -221,6 +222,7 @@ impl DiffLayout {
             let start = result.rows.len();
             let mut append = |line: &syntax::Line, mark| {
                 let layout = SourceLayout::for_face(std::slice::from_ref(line), Face::Diff);
+                result.bytes.extend(layout.bytes);
                 result
                     .rows
                     .extend(layout.rows.into_iter().map(|line| (Some(line), mark)));
