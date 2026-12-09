@@ -13,7 +13,10 @@ the desktop and browser interfaces and code walls. The unmodified font and its S
 License 1.1 come from [Google Fonts revision 8b0a1d0](https://github.com/google/fonts/tree/8b0a1d0f5983c89bc2b93f1b5fb55f9e252744b5/ofl/notoemoji).
 See `assets/fonts/NotoEmoji-LICENSE`.
 
-The browser syntax worker uses [Starry Night 3.11.0](https://github.com/wooorm/starry-night)
+Both builds use grammars from [Starry Night 3.11.0](https://github.com/wooorm/starry-night).
+The desktop includes the compressed grammar JSON and uses Syntactic 0.1.0
+under MIT or Apache-2.0. See `licenses/starry-night-MIT.txt` and
+`licenses/starry-night-NOTICE.txt`. The browser uses Starry Night
 with separately loaded TextMate grammars and vscode-oniguruma 2.0.1. The web build
 publishes their licenses and complete grammar notices under `syntax-licenses/`.
 Unmodified grammar modules are available under `syntax-source/`; the complete
@@ -26,21 +29,12 @@ The local projection keeps only names, scopes, extensions, filenames and interpr
 see `licenses/linguist-MIT.txt`.
 
 The browser's import worker uses [web-tree-sitter 0.25.10](https://www.npmjs.com/package/web-tree-sitter/v/0.25.10)
-and the JavaScript, TypeScript, TSX, Rust, and Go grammars distributed through
+and the JavaScript, TypeScript, TSX, Rust, Go and C++ grammars distributed through
 [@vscode/tree-sitter-wasm 0.3.1](https://www.npmjs.com/package/@vscode/tree-sitter-wasm/v/0.3.1).
 The web build copies the MIT licenses into `licenses/`.
 
-Native TLA⁺ syntax colors use [tree-sitter-tlaplus 1.5.0](https://github.com/tlaplus-community/tree-sitter-tlaplus/tree/8a8413f1d08e7ee40b347206d26eac4324db9fd9)
-under the MIT license. See `licenses/tree-sitter-tlaplus-MIT.txt`.
-
-Native Go syntax colors use [tree-sitter-go 0.25.0](https://github.com/tree-sitter/tree-sitter-go/tree/1547678a9da59885853f5f5cc8a99cc203fa2e2c)
+Native Go source analysis uses [tree-sitter-go 0.25.0](https://github.com/tree-sitter/tree-sitter-go/tree/1547678a9da59885853f5f5cc8a99cc203fa2e2c)
 under the MIT license. See `licenses/tree-sitter-go-MIT.txt`.
-
-On macOS, Swift syntax colors use the unmodified
-[tree-sitter-swift 0.7.3 WASM release](https://github.com/alex-pinkus/tree-sitter-swift/releases/tag/0.7.3)
-from revision `b8b22bffbb3441780e6471665bacfb263741c86a` under the
-[MIT license](licenses/tree-sitter-swift-MIT.txt).
-The desktop grammar catalog uses a smaller query for the app's six syntax colors.
 
 Caveat is licensed under the SIL Open Font License 1.1. Copyright 2014 The
 Caveat Project Authors. The desktop font (`assets/fonts/Caveat-Latin.ttf`) is

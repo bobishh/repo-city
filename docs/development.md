@@ -37,11 +37,10 @@ IndexedDB and the Mac app stores `progress.sqlite3` in
 comparison in the current browser profile or desktop installation.
 
 The city uses directory paths and file metadata to position buildings.
-Source loads on demand. The native app uses Tree-sitter to highlight Rust,
-JavaScript, TypeScript, Ruby, Elixir, Elm, and TLA⁺. The browser loads the complete
-pinned Starry Night TextMate catalog in a Web Worker, including Lean 4. Grammars
-and their dependencies load separately when needed. Unknown formats show plain
-text. Native function extraction and its structural measurements
+Source loads on demand. The desktop and browser use the same pinned Starry
+Night TextMate catalog, including Lean 4. The desktop reads compressed
+grammars from the app. The browser loads them in a Web Worker. Unknown
+formats show plain text. Native Tree-sitter function extraction and structural measurements
 cover supported languages. The city streams up to 5,000 nearby buildings while search covers the full
 comparison. UTF-8 source inspection is limited to 1 MiB per file. Binaries and symlinks keep their positions
 in the city.
@@ -204,11 +203,21 @@ thread viewing. The server accepts review writes only from the site origin
 with a valid user session, and checks that the comment still targets the
 current PR head and an available GitHub diff range.
 
-Browser syntax uses separately served Starry Night grammars. `web/build-syntax.mjs`
-generates the complete lazy-loader catalog from the pinned package during tests
-and builds. Loading a Lean file downloads its grammar and required dependencies;
-the game WASM does not contain them. Filename/interpreter metadata comes from the
-pinned Linguist projection in `web/syntax-language-map.json`. Ambiguous extensions
+The browser build generates its syntax loaders from the pinned Starry Night
+package. When updating that package or the Linguist metadata, run
+`npm ci --prefix web` and `node web/build-syntax.mjs --desktop` to refresh the
+committed native catalog, grammar pack and license notices. The web tests
+compare the entire pack with the package used in the browser. Filename and
+interpreter metadata come from the pinned Linguist projection in
+`web/syntax-language-map.json`. Ambiguous extensions
 prefer common grammars and `.lean` defaults to Lean 4. These are deterministic
 rules, rather than GitHub's statistical language classifier. Assets, Oniguruma
 WASM, source modules and license notices are served from the game origin.
+
+Add Tree-sitter import support in
+[`config/connection-grammars.json`](../config/connection-grammars.json) with
+extensions, a pinned WASM URL, the SHA-256, a capture query, and a resolver.
+The browser and macOS download new parsers when inspecting connections and
+reuse verified bytes from the local cache. The macOS cache lives under
+`~/Library/Application Support/Repo City/syntax/`. Linux and Windows use the
+compiled connection parsers.

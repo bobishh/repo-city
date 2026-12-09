@@ -1,6 +1,13 @@
 //! Resolve syntax-level imports against files in one repository snapshot.
 mod catalog;
 pub mod connection;
+#[cfg(target_os = "macos")]
+mod grammars;
+
+#[cfg(target_os = "macos")]
+pub fn configure_grammar_cache(cache: std::path::PathBuf) {
+    grammars::configure(cache);
+}
 mod go;
 mod query;
 use catalog::{Profile, Profiles, Resolver};
@@ -190,6 +197,16 @@ impl Index {
                 Resolver::Relative => {
                     relative_target(path, &import.path, &profile.suffixes, exists)
                         .map(|target| (target, import.symbol.clone()))
+                }
+                Resolver::Include => {
+                    if import.path.starts_with('/') {
+                        Err("Only relative headers can be resolved.".into())
+                    } else {
+                        relative(parent(path), &import.path)
+                            .filter(|target| exists(target))
+                            .map(|target| (target, None))
+                            .ok_or_else(|| "No local header resolved in this snapshot.".into())
+                    }
                 }
                 Resolver::Go => unreachable!("Go resolves imports against package files"),
             };
@@ -528,10 +545,10 @@ fn parse_profile(profile: &Profile, _path: &str, source: &str) -> Result<Parsed,
     use catalog::Extractor;
     if profile.extractor == Extractor::Query {
         #[cfg(target_os = "macos")]
-        if !cfg!(test) {
+        if !cfg!(test) || profile.name != "go" {
             let language =
-                crate::syntax::connection_language(&profile.name, &profile.url, &profile.sha256)?;
-            return crate::syntax::with_wasm_tree(&language, source, |tree| {
+                grammars::connection_language(&profile.name, &profile.url, &profile.sha256)?;
+            return grammars::with_wasm_tree(&language, source, |tree| {
                 query::extract(&language, &profile.query, tree, source)
             })
             .ok_or_else(|| "Could not parse source with the connection grammar".to_owned())?;
@@ -768,6 +785,31 @@ mod tests {
             .iter()
             .map(|(path, source)| ((*path).into(), (*source).into()))
             .collect()
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "downloads the pinned C++ parser into a temporary cache"]
+    fn downloads_cpp_on_demand_and_resolves_local_headers() {
+        let directory = tempfile::tempdir().unwrap();
+        configure_grammar_cache(directory.path().to_owned());
+        let files = fixture(&[
+            (
+                "src/main.cpp",
+                "#include \"city.hpp\"\n#include <vector>\n#include \"../../escape.h\"\n",
+            ),
+            ("src/city.hpp", "#pragma once\nstruct City {};"),
+        ]);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+        let links = Index::default().inspect_with("src/main.cpp", &files);
+        assert_eq!(links.len(), 2);
+        let target = links[0].destination.as_ref().unwrap();
+        assert_eq!(target.path, "src/city.hpp");
+        assert_eq!(target.line, 1);
+        assert_eq!((links[0].line, links[0].last_line), (1, 1));
+        assert!(links[1].destination.is_none());
+        assert!(links[1].reason.is_some());
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]

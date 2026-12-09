@@ -58,6 +58,15 @@
       "url": "https://cdn.jsdelivr.net/npm/@vscode/tree-sitter-wasm@0.3.1/wasm/tree-sitter-go.wasm",
       "sha256": "9504573f352b20be7f2f1911754d710622aedc15afff16d5ed8fb5645681aee7",
       "query": "(package_clause (package_identifier) @package.name)\n(import_spec name: (_)? @import.alias path: [(interpreted_string_literal) (raw_string_literal)] @import.path) @import\n(selector_expression operand: (identifier) @reference.qualifier field: (field_identifier) @reference.name)\n(source_file (function_declaration name: (identifier) @definition.name))\n(source_file (type_declaration [(type_spec name: (type_identifier) @definition.name) (type_alias name: (type_identifier) @definition.name)]))\n(source_file (const_declaration (const_spec name: (identifier) @definition.name)))\n(source_file (var_declaration [(var_spec name: (identifier) @definition.name) (var_spec_list (var_spec name: (identifier) @definition.name))]))"
+    },
+    {
+      "name": "cpp",
+      "extensions": ["c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx"],
+      "extractor": "query",
+      "resolver": "include",
+      "url": "https://cdn.jsdelivr.net/npm/@vscode/tree-sitter-wasm@0.3.1/wasm/tree-sitter-cpp.wasm",
+      "sha256": "77a65bd42f43c2dcd69af40c12a6c32d6ed81d360c025e9feb28911f8339fd69",
+      "query": "(preproc_include path: (string_literal) @import.path)"
     }
   ]
 }

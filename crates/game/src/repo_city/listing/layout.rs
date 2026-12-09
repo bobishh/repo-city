@@ -119,13 +119,6 @@ impl SourceLayout {
         self.revision = revision;
     }
 
-    #[cfg(target_os = "macos")]
-    pub fn recolor(&mut self, lines: &[syntax::Line]) {
-        for (row, bytes) in self.rows.iter_mut().zip(&self.bytes) {
-            recolor_row(row, bytes, lines);
-        }
-    }
-
     pub fn fold(&mut self, lines: &[syntax::Line], range: Range<usize>) -> bool {
         if range.len() < 2 || range.end > lines.len() || self.folds.contains(&range) {
             return false;
@@ -216,7 +209,6 @@ fn match_byte(text: &str, needle: &str) -> Option<usize> {
 pub(crate) struct DiffLayout {
     pub rows: Vec<(Option<syntax::Line>, Mark)>,
     pub aligned: Vec<Range<usize>>,
-    bytes: Vec<Range<usize>>,
 }
 
 impl DiffLayout {
@@ -229,7 +221,6 @@ impl DiffLayout {
             let start = result.rows.len();
             let mut append = |line: &syntax::Line, mark| {
                 let layout = SourceLayout::for_face(std::slice::from_ref(line), Face::Diff);
-                result.bytes.extend(layout.bytes);
                 result
                     .rows
                     .extend(layout.rows.into_iter().map(|line| (Some(line), mark)));
@@ -250,20 +241,6 @@ impl DiffLayout {
             result.aligned.push(start..result.rows.len());
         }
         result
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn recolor(&mut self, diff: &Comparison) {
-        for ((row, mark), bytes) in self.rows.iter_mut().zip(&self.bytes) {
-            if let Some(row) = row {
-                let lines = if *mark == Mark::Removed {
-                    &diff.before
-                } else {
-                    &diff.after
-                };
-                recolor_row(row, bytes, lines);
-            }
-        }
     }
 
     pub fn find_rows(&self, diff: &Comparison, needle: &str) -> Vec<usize> {
@@ -324,28 +301,6 @@ impl DiffLayout {
             closest
         }
     }
-}
-
-#[cfg(target_os = "macos")]
-fn recolor_row(row: &mut syntax::Line, bytes: &Range<usize>, lines: &[syntax::Line]) {
-    let Some(line) = lines.get(row.number.saturating_sub(1)) else {
-        return;
-    };
-    let first = line
-        .spans
-        .partition_point(|span| span.bytes.end <= bytes.start);
-    row.spans = line.spans[first..]
-        .iter()
-        .take_while(|span| span.bytes.start < bytes.end)
-        .filter_map(|span| {
-            let start = span.bytes.start.max(bytes.start);
-            let end = span.bytes.end.min(bytes.end);
-            (start < end).then(|| syntax::Span {
-                bytes: start - bytes.start..end - bytes.start,
-                kind: span.kind,
-            })
-        })
-        .collect();
 }
 
 #[cfg(test)]

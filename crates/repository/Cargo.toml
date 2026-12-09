@@ -13,7 +13,9 @@ similar = { version = "2.7", default-features = false, features = ["text"] }
 wasm-bindgen = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flate2 = "1"
 sha2 = "0.10"
+syntactic = { version = "=0.1.0", default-features = false }
 tree-sitter = "0.25"
 tree-sitter-elixir = "0.3"
 tree-sitter-go = "0.25"
@@ -22,7 +24,6 @@ tree-sitter-javascript = "0.23"
 tree-sitter-typescript = "0.23"
 tree-sitter-rust = "0.23"
 tree-sitter-elm = "5.9"
-tree-sitter-tlaplus = "1.5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tempfile = "3"
