@@ -48,8 +48,6 @@ mod markdown_preview;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_github;
 mod native_panel;
-#[cfg(target_os = "macos")]
-mod native_syntax;
 mod physics;
 mod private_storage;
 mod progress;
@@ -124,8 +122,6 @@ struct Explorer {
     detached: Option<(String, String, usize)>,
     column: usize,
     highlighted: Vec<syntax::Line>,
-    #[cfg(target_os = "macos")]
-    syntax_version: u32,
     source_layout: listing::layout::SourceLayout,
     blame_layout: listing::layout::SourceLayout,
     diff_layout: listing::layout::DiffLayout,
@@ -156,8 +152,6 @@ impl Explorer {
             detached: None,
             column: 0,
             highlighted: vec![],
-            #[cfg(target_os = "macos")]
-            syntax_version: 0,
             source_layout: default(),
             blame_layout: default(),
             diff_layout: default(),
@@ -230,10 +224,6 @@ impl Explorer {
 
     fn refresh(&mut self, repo: &Repository) {
         let file = &repo.files[self.selected];
-        #[cfg(target_os = "macos")]
-        {
-            self.syntax_version = syntax::generation(&file.path);
-        }
         self.set_highlighted(syntax::highlight(&file.path, &self.source));
         let old = if file.before.is_none() {
             Ok(String::new())
@@ -510,7 +500,7 @@ pub fn run() {
     explorer.resume_on_open = requested_file.is_none();
     #[cfg(target_os = "macos")]
     if let Some(settings) = repository_picker::settings_file() {
-        syntax::configure_downloads(settings.with_file_name("syntax"));
+        repo_world::links::configure_grammar_cache(settings.with_file_name("syntax"));
     }
     if !repo.files.is_empty() {
         explorer.open(&repo, explorer.selected);
@@ -594,8 +584,6 @@ pub fn run() {
     .init_resource::<listing::Listing>()
     .add_plugins(bevy::input_focus::tab_navigation::TabNavigationPlugin);
     install(&mut app, &args);
-    #[cfg(target_os = "macos")]
-    app.add_systems(Update, native_syntax::refresh.before(listing::draw));
     canvas::register(&mut app);
     #[cfg(target_arch = "wasm32")]
     app.run();

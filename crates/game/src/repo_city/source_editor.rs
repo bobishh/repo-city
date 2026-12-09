@@ -35,6 +35,7 @@ pub(super) struct View {
     dirty: bool,
     changed: bool,
     colors: Vec<syntax::Kind>,
+    #[cfg(target_arch = "wasm32")]
     syntax_version: u32,
     focused: bool,
     composing: bool,
@@ -81,10 +82,6 @@ impl View {
         !self.unsaved
     }
     fn recolor(&mut self) {
-        #[cfg(target_os = "macos")]
-        {
-            self.syntax_version = syntax::generation(&self.identity.path);
-        }
         let mut full = self.full_source.clone();
         full.replace_range(self.bytes.clone(), &self.text);
         let start = full[..self.bytes.start].chars().count();
@@ -422,6 +419,7 @@ pub(super) fn spawn(
             dirty: true,
             changed: true,
             colors: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
             syntax_version: 0,
             focused: false,
             composing: false,
@@ -798,12 +796,9 @@ fn update(
             view.focused = focused;
             view.dirty = true;
         }
-        #[cfg(any(target_arch = "wasm32", target_os = "macos"))]
+        #[cfg(target_arch = "wasm32")]
         {
-            #[cfg(target_arch = "wasm32")]
             let version = repo_world::browser_syntax_version();
-            #[cfg(target_os = "macos")]
-            let version = syntax::generation(&view.identity.path);
             if version != view.syntax_version {
                 view.syntax_version = version;
                 view.recolor();

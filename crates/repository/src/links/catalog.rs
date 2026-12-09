@@ -21,6 +21,7 @@ pub(super) enum Resolver {
     Rust,
     Javascript,
     Relative,
+    Include,
     Go,
 }
 
@@ -53,9 +54,12 @@ impl Catalog {
     fn find(&self, extension: &str) -> Option<Profile> {
         (self.schema == 1)
             .then(|| {
-                self.profiles
-                    .iter()
-                    .find(|pack| pack.extensions.iter().any(|key| key == extension))
+                self.profiles.iter().find(|pack| {
+                    let available = cfg!(target_os = "macos")
+                        || pack.extractor != Extractor::Query
+                        || pack.name == "go";
+                    available && pack.extensions.iter().any(|key| key == extension)
+                })
             })
             .flatten()
             .cloned()
@@ -95,7 +99,7 @@ impl Profiles {
                 }
                 if !cfg!(test) && !extension.is_empty() {
                     self.checked = true;
-                    self.downloaded = crate::syntax::connection_catalog(URL)
+                    self.downloaded = super::grammars::connection_catalog(URL)
                         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
                     return Ok(self
                         .downloaded

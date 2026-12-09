@@ -36,7 +36,9 @@ package when it can identify the folder and offers source jumps for unique
 declarations found through qualified references. The
 [connection grammar catalog](config/connection-grammars.json) identifies
 the parser, extraction query, and resolver for each language. Web and macOS
-download missing parsers on demand and cache verified WASM by SHA-256.
+also follow quoted C/C++ includes to headers beside the source or through
+relative paths. They download missing parsers on demand and cache verified
+WASM by SHA-256.
 
 Large public GitHub repositories can load file inventories through Git's
 blobless transport. Individual file contents load when opened. Building sizes
@@ -468,11 +470,10 @@ Aim at a text or code file, press **P**, then choose **Edit**. VibePad edits onl
 the current reading chunk, selected by the same function or fixed-line settings
 as washing. The full document remains available in preview. VibePad uses the
 same editor on desktop and in the browser. Syntax colors and mathematical glyph
-fallbacks are shared with source walls. Browser grammars load on demand. On macOS,
-opening a file such as Swift queues its Tree-sitter grammar in the background.
-Once cached in `~/Library/Application Support/Repo City/syntax/`, the grammar
-works offline. Add languages to [the desktop grammar catalog](config/syntax-grammars.json)
-with a pinned WASM release asset, its SHA-256, and the highlighting query.
+fallbacks are shared with source walls. Both builds use the same TextMate
+catalog, including CSS, C/C++, Java, Kotlin, Ruby, Swift and Roc. The desktop
+includes the compressed catalog for offline use. The browser loads grammar
+files as needed.
 
 Typing autosaves a private draft on the current device, scoped to the repository,
 revision, comparison side, file, original blob and source chunk. Closing VibePad or reopening

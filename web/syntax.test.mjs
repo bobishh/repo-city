@@ -1,6 +1,25 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFile } from "node:fs/promises";
+import { gunzipSync } from "node:zlib";
+import { all } from "@wooorm/starry-night";
+import { catalog } from "./.generated/syntax-catalog.mjs";
 import { tokenize } from "./syntax-worker.mjs";
+
+test("the desktop pack matches the complete web grammar catalog", async () => {
+  const [metadata, bytes] = await Promise.all([
+    readFile(new URL("../config/textmate-catalog.json", import.meta.url), "utf8"),
+    readFile(new URL("../config/textmate-grammars.bin", import.meta.url)),
+  ]);
+  const { entries, ...desktop } = JSON.parse(metadata);
+  assert.deepEqual(desktop, catalog);
+  assert.equal(Object.keys(entries).length, all.length);
+  for (const grammar of all) {
+    const { offset, length, dependencies } = entries[grammar.scopeName];
+    assert.deepEqual(dependencies, grammar.dependencies ?? []);
+    assert.deepEqual(JSON.parse(gunzipSync(bytes.subarray(offset, offset + length))), grammar);
+  }
+});
 
 test("Lean and languages outside the old allowlist load real grammars with valid UTF-8 ranges", async () => {
   for (const [language, source] of [
