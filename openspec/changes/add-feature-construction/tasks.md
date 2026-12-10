@@ -20,4 +20,4 @@
 ## 4. Release
 
 - [x] 4.1 Run focused Rust checks and inspect the native UI on a disposable checkout.
-- [ ] 4.2 Publish the verified changes through the project workflow and verify production web and desktop release artifacts.
+- [x] 4.2 Publish the verified changes through the project workflow and verify production web and desktop release artifacts.
