@@ -7,6 +7,7 @@ mod codex;
 mod codex_projection;
 mod codex_protocol;
 mod codex_transport;
+pub(super) use codex_transport::feature;
 pub(super) mod models;
 pub(super) mod opus_codec;
 mod provider_executable;

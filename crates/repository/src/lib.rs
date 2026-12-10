@@ -1,4 +1,4 @@
-//! Immutable repository inventory and lazy source loading. No checkout or source writes.
+//! Repository inventory, lazy source loading, and explicit local worktree operations.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod blame;
 #[cfg(not(target_arch = "wasm32"))]
@@ -18,6 +18,8 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use worktree::PathKind;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Change {

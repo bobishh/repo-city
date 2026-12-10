@@ -692,7 +692,11 @@ pub(crate) fn update(
     mut feedback: Query<&mut Text, With<Feedback>>,
     repo: Option<Res<Repo>>,
     mut picker: Option<ResMut<repository_picker::RepositoryPicker>>,
-    demolition: Option<Res<demolition::Demolition>>,
+    (demolition, create_path, construction): (
+        Option<Res<demolition::Demolition>>,
+        Option<Res<create_path::CreatePath>>,
+        Option<Res<feature_construction::Construction>>,
+    ),
     (mut tablet, mut clipboard, wheel, mut lists, comments): (
         Option<ResMut<review_tablet::Tablet>>,
         Option<ResMut<Clipboard>>,
@@ -1114,6 +1118,8 @@ pub(crate) fn update(
     review.blocked = (was_open && !handoff)
         || ui.view.is_some()
         || demolition.is_some_and(|mode| mode.blocks_controls())
+        || create_path.is_some_and(|form| form.blocks_controls())
+        || construction.is_some_and(|form| form.blocks_controls())
         || tablet.as_ref().is_some_and(|tablet| tablet.is_open())
         || picker
             .as_ref()

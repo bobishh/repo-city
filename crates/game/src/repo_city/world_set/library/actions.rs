@@ -140,7 +140,9 @@ pub(super) fn update(
         if let Some(action) = choice.filter(|action| available.contains(action)) {
             match action {
                 #[cfg(not(target_arch = "wasm32"))]
-                Action::Demolition => unreachable!("the library does not offer demolition"),
+                Action::Demolition | Action::CreatePath | Action::FeaturePlanning => {
+                    unreachable!("the library does not offer worktree changes")
+                }
                 Action::Find => {
                     library.catalog.query.clear();
                     library

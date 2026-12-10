@@ -90,7 +90,7 @@ impl Engine for Adapter {
     }
 }
 
-fn approval_request(
+pub(super) fn approval_request(
     token: String,
     method: &str,
     approval: protocol::Approval,
@@ -121,7 +121,7 @@ fn approval_request(
     }
 }
 
-fn apply_notification(
+pub(super) fn apply_notification(
     root: &Path,
     state: &mut Projection,
     method: &str,

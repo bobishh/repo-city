@@ -319,6 +319,18 @@ impl Session {
             .as_ref()
             .map_or(self.selected, |client| client.provider())
     }
+
+    pub(super) fn feature_settings(
+        &self,
+    ) -> Result<(Option<String>, agent_engine::ApprovalMode), String> {
+        if self.provider() != agent_engine::CODEX {
+            return Err("Select Codex in VibePad settings to run feature subagents.".into());
+        }
+        Ok((
+            models::preferred(self.selected)?,
+            controls::Settings::load()?.approvals,
+        ))
+    }
     pub(super) fn select_provider(
         &mut self,
         provider: agent_engine::Provider,
@@ -1663,7 +1675,7 @@ fn store(root: &Path, provider: agent_engine::Provider, dialogue: &Dialogue) -> 
     write_state(&path, &data)
 }
 
-fn write_state(path: &Path, data: &[u8]) -> Result<(), String> {
+pub(super) fn write_state(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or("Could not locate conversation directory.")?;

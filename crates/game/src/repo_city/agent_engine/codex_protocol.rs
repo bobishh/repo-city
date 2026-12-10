@@ -70,6 +70,7 @@ pub(super) enum Item {
     Collaboration {
         agents: HashMap<String, AgentState>,
         tool: Option<String>,
+        assignments: Vec<(String, String)>,
     },
     Activity(Details),
 }
@@ -91,6 +92,23 @@ pub(super) enum Role {
     User,
     Assistant,
 }
+pub(super) fn assignment(text: &str) -> Option<&str> {
+    let value = text
+        .lines()
+        .next()?
+        .trim()
+        .strip_prefix("Repo City assignment: ")?;
+    if matches!(value, "Architect" | "Foreman")
+        || value
+            .strip_prefix("Worker task-")
+            .and_then(|id| id.parse::<usize>().ok())
+            .is_some_and(|id| (1..=12).contains(&id))
+    {
+        Some(value)
+    } else {
+        None
+    }
+}
 impl Role {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -104,6 +122,7 @@ impl Role {
 #[serde(rename_all = "camelCase")]
 pub(super) struct AgentState {
     pub status: AgentStatus,
+    pub message: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -479,6 +498,9 @@ enum WireItem {
         #[serde(rename = "agentsStates", default)]
         agents: HashMap<String, AgentState>,
         tool: Option<String>,
+        #[serde(rename = "receiverThreadIds", default)]
+        receivers: Vec<String>,
+        prompt: Option<String>,
     },
     SubAgentActivity {
         #[serde(deserialize_with = "identifier")]
@@ -608,8 +630,33 @@ impl WireItem {
                     },
                 )
             }
-            Self::CollabAgentToolCall { id, agents, tool } => {
-                (id, Item::Collaboration { agents, tool })
+            Self::CollabAgentToolCall {
+                id,
+                mut agents,
+                tool,
+                receivers,
+                prompt,
+            } => {
+                let mut assignments = Vec::new();
+                if tool.as_deref() == Some("spawnAgent") {
+                    for receiver in receivers.into_iter().filter(|id| !id.is_empty()).take(32) {
+                        agents.entry(receiver.clone()).or_insert(AgentState {
+                            status: AgentStatus::PendingInit,
+                            message: None,
+                        });
+                        if let Some(marker) = prompt.as_deref().and_then(assignment) {
+                            assignments.push((receiver, marker.to_owned()));
+                        }
+                    }
+                }
+                (
+                    id,
+                    Item::Collaboration {
+                        agents,
+                        tool,
+                        assignments,
+                    },
+                )
             }
             Self::SubAgentActivity { id, thread, kind } => {
                 let (title, status) = match kind {
@@ -622,8 +669,15 @@ impl WireItem {
                 (
                     id,
                     Item::Collaboration {
-                        agents: HashMap::from([(thread, AgentState { status })]),
+                        agents: HashMap::from([(
+                            thread,
+                            AgentState {
+                                status,
+                                message: None,
+                            },
+                        )]),
                         tool: Some(title.into()),
+                        assignments: Vec::new(),
                     },
                 )
             }

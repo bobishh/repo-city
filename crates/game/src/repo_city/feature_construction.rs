@@ -1,0 +1,377 @@
+//! Checkout-scoped feature planning and construction.
+use super::*;
+use agent_engine::feature::{self as harness, Run, Signal};
+use plan::{Feature, Phase, Plan, Status, task_id};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, path::Path};
+
+mod plan;
+mod smoke;
+mod view;
+
+#[derive(Default, Resource)]
+pub(super) struct Construction {
+    checkout: Option<PathBuf>,
+    feature: Feature,
+    run: Option<Run>,
+    planning_run: Option<Run>,
+    requested: bool,
+    form: Option<view::Form>,
+    action: Option<view::Action>,
+    approvals: Vec<agent_engine::Approval>,
+    show_documents: bool,
+    inspect: Option<u64>,
+    show_activity: bool,
+    show_planning_activity: bool,
+    history: String,
+    planning_history: String,
+    error: String,
+    version: u64,
+    stopping: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Board {
+    pub goal: String,
+    pub status: String,
+    pub blocker: Option<String>,
+    pub tasks: Vec<(String, &'static str)>,
+}
+
+impl Construction {
+    pub(super) fn open(&mut self) {
+        self.requested = true;
+    }
+
+    pub(super) fn blocks_controls(&self) -> bool {
+        self.form.is_some()
+    }
+
+    pub(super) fn request_close(&mut self) {
+        if self.form.is_some() {
+            self.action = Some(view::Action::Close);
+        }
+    }
+
+    pub(super) fn board(&self, repo: &Repository, room_document: bool) -> Option<Board> {
+        if room_document
+            || self.show_documents
+            || self.checkout.as_ref() != Some(&repo.root)
+            || !repo.is_worktree()
+            || self.feature.goal.is_empty()
+        {
+            return None;
+        }
+        let feature = &self.feature;
+        let workers = self.workers();
+        let tasks = feature.plan.as_ref().map_or_else(Vec::new, |plan| {
+            plan.tasks
+                .iter()
+                .enumerate()
+                .map(|(index, task)| {
+                    let id = task_id(index);
+                    (task.title.clone(), self.task_status(&id, &workers))
+                })
+                .collect()
+        });
+        let blocker = feature
+            .reports
+            .values()
+            .find(|report| report.state == Status::Blocked)
+            .map(|report| report.evidence.clone())
+            .or_else(|| {
+                (!self.approvals.is_empty())
+                    .then(|| "Waiting for permission in Feature Planning.".into())
+            })
+            .or_else(|| (feature.phase == Phase::Blocked).then(|| feature.status.clone()));
+        let status = if feature.revision == 0 || feature.phase == Phase::Planning {
+            feature.phase.label().to_owned()
+        } else {
+            format!("Plan {} · {}", feature.revision, feature.phase.label())
+        };
+        Some(Board {
+            goal: feature.goal.clone(),
+            status,
+            blocker,
+            tasks,
+        })
+    }
+
+    fn workers(&self) -> HashMap<String, String> {
+        self.run
+            .as_ref()
+            .and_then(|run| {
+                run.inspect(|projection| {
+                    projection
+                        .assignments
+                        .iter()
+                        .filter_map(|(id, role)| {
+                            let task = role.strip_prefix("Worker ")?;
+                            Some((task.to_owned(), projection.agents.get(id)?.clone()))
+                        })
+                        .collect()
+                })
+            })
+            .unwrap_or_default()
+    }
+
+    fn task_status(&self, id: &str, workers: &HashMap<String, String>) -> &'static str {
+        self.feature.reports.get(id).map_or_else(
+            || match workers.get(id).map(String::as_str) {
+                Some("running") => "Working",
+                Some("errored" | "shutdown") => "Needs review",
+                Some(_) => "Worker assigned",
+                None => "Queued",
+            },
+            |report| report.state.label(),
+        )
+    }
+
+    fn set_checkout(&mut self, root: Option<PathBuf>) {
+        self.run = None;
+        self.planning_run = None;
+        self.approvals.clear();
+        self.stopping = false;
+        self.checkout = root;
+        self.feature = self.checkout.as_deref().map(load).unwrap_or_default();
+        self.history.clear();
+        self.planning_history.clear();
+        self.error.clear();
+        self.show_documents = false;
+        self.show_activity = false;
+        self.show_planning_activity = false;
+        self.inspect = None;
+        self.changed();
+    }
+
+    fn changed(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
+    fn save(&mut self) {
+        if let Some(path) = self.checkout.as_deref().and_then(settings) {
+            let result = serde_json::to_vec(&self.feature)
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| agent_session::write_state(&path, &bytes));
+            if let Err(error) = result {
+                self.error = format!("Could not save this feature: {error}");
+            }
+        }
+        self.changed();
+    }
+
+    fn ask_architect(
+        &mut self,
+        repo: &Repository,
+        agent: &agent_session::Session,
+        input: &str,
+    ) -> Result<(), String> {
+        if self.feature.phase.active() {
+            return Err("Wait for the current agent run or stop it first.".into());
+        }
+        if input.chars().count() > 2000 {
+            return Err("Keep the goal or revision request within 2000 characters.".into());
+        }
+        let (model, approval) = agent.feature_settings()?;
+        let feature = &mut self.feature;
+        let new = feature.goal.is_empty() || feature.phase == Phase::Complete;
+        if new {
+            if input.trim().is_empty() {
+                return Err("Enter a feature goal.".into());
+            }
+            *feature = Feature {
+                goal: input.trim().into(),
+                ..Feature::default()
+            };
+        }
+        let revision_request = if new { "" } else { input.trim() };
+        let prompt = plan::planning_prompt(feature, revision_request);
+        feature.checkout_revision.clone_from(&repo.revision);
+        feature.phase = Phase::Planning;
+        feature.approval = None;
+        feature.reports.clear();
+        feature.status = "Waiting for the Architect subagent.".into();
+        self.run = Some(Run::start(harness::Request {
+            root: repo.root.clone(),
+            model,
+            approval,
+            prompt,
+            output_schema: plan::schema(true),
+            task_ids: Vec::new(),
+        }));
+        self.planning_run = None;
+        self.approvals.clear();
+        self.history.clear();
+        self.show_documents = false;
+        self.show_planning_activity = false;
+        self.inspect = None;
+        Ok(())
+    }
+
+    fn start(&mut self, repo: &Repository, agent: &agent_session::Session) -> Result<(), String> {
+        let (model, approval) = agent.feature_settings()?;
+        self.feature.start(&repo.revision)?;
+        let plan = self.feature.plan.as_ref().expect("approved plan");
+        self.feature.reports.clear();
+        if self.run.as_ref().is_some_and(|run| {
+            run.inspect(|state| state.assignments.values().any(|role| role == "Architect"))
+                .unwrap_or(false)
+        }) {
+            self.planning_run = self.run.take();
+            self.planning_history.clone_from(&self.history);
+        }
+        self.run = Some(Run::start(harness::Request {
+            root: repo.root.clone(),
+            model,
+            approval,
+            prompt: plan::construction_prompt(&self.feature),
+            output_schema: plan::schema(false),
+            task_ids: plan.ids(),
+        }));
+        self.approvals.clear();
+        self.history.clear();
+        self.show_documents = false;
+        self.show_planning_activity = false;
+        self.inspect = None;
+        Ok(())
+    }
+
+    fn finish(&mut self, answer: Result<String, String>, history: String) {
+        self.history = history;
+        self.approvals.clear();
+        self.stopping = false;
+        let feature = &mut self.feature;
+        let result = answer.and_then(|answer| {
+            let run = self.run.as_ref().ok_or("The feature harness is unavailable.")?;
+            if feature.phase == Phase::Planning {
+                let reviewed = run.inspect(|state| {
+                    let mut architects = state.assignments.iter().filter(|(_, role)| *role == "Architect");
+                    let done = architects.next().is_some_and(|(id, _)| {
+                        state.completed_agents.contains(id)
+                    });
+                    done && architects.next().is_none()
+                }).unwrap_or(false);
+                if !reviewed {
+                    return Err("The harness did not confirm a completed Architect review. Retry planning.".into());
+                }
+                feature.plan = Some(Plan::read(&answer)?);
+                feature.revision = feature.revision.saturating_add(1);
+                feature.phase = Phase::Review;
+                return Ok("Review the plan before approving it.".to_owned());
+            }
+            let verified_workers = run.inspect(|state| {
+                feature.plan.as_ref().is_some_and(|plan| plan.ids().iter().all(|task| {
+                    let role = format!("Worker {task}");
+                    state.assignments.iter().any(|(id, assignment)| {
+                        assignment == &role && state.completed_agents.contains(id)
+                    })
+                }))
+            }).unwrap_or(false);
+            let all_tasks_done = feature.plan.as_ref().is_some_and(|plan| plan.ids().iter().all(|task| {
+                feature.reports.get(task).is_some_and(|report| report.state == Status::Done)
+            }));
+            if !verified_workers || !all_tasks_done {
+                return Err("Construction ended with unresolved tasks. Inspect the Foreman's evidence and harness activity.".into());
+            }
+            #[derive(Deserialize)]
+            struct Summary { summary: String }
+            let summary = serde_json::from_str::<Summary>(&answer)
+                .map_err(|error| format!("The construction summary could not be read: {error}"))?;
+            feature.phase = Phase::Complete;
+            Ok(summary.summary.chars().take(2000).collect())
+        });
+        match result {
+            Ok(status) => feature.status = status,
+            Err(error) => {
+                feature.phase = Phase::Blocked;
+                feature.status = error;
+            }
+        }
+        self.save();
+    }
+
+    fn notifications(&mut self) {
+        let signals = self.run.as_ref().map_or_else(Vec::new, Run::signals);
+        for signal in signals {
+            match signal {
+                Signal::Report(report) => {
+                    self.feature.apply_report(report);
+                    self.save();
+                }
+                Signal::Approval(approval) => {
+                    self.approvals.push(approval);
+                    self.changed();
+                }
+                Signal::Finished { answer, history } => self.finish(answer, history),
+            }
+        }
+    }
+
+    fn activity_run(&self) -> Option<&Run> {
+        if self.show_planning_activity {
+            self.planning_run.as_ref()
+        } else {
+            self.run.as_ref()
+        }
+    }
+}
+
+fn settings(root: &Path) -> Option<PathBuf> {
+    let identity = Sha256::digest(root.as_os_str().as_encoded_bytes());
+    Some(
+        repository_picker::settings_file()?
+            .with_file_name("feature-construction")
+            .join(format!("{identity:x}.json")),
+    )
+}
+
+fn load(root: &Path) -> Feature {
+    let data = settings(root).and_then(|path| std::fs::read(path).ok());
+    let mut feature = data
+        .as_deref()
+        .and_then(|data| serde_json::from_slice::<Feature>(data).ok())
+        .unwrap_or_default();
+    if feature.phase.active() {
+        feature.phase = Phase::Blocked;
+        feature.status =
+            "The previous local session closed. Review its saved checklist and restart when ready."
+                .into();
+    }
+    feature
+}
+
+pub(super) use smoke::register as register_smoke;
+pub(super) use view::{presence, update};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blocked_feature_is_visible_only_in_its_solo_live_checkout() {
+        let mut repo = repository_picker::empty();
+        repo.root = PathBuf::from("first");
+        repo.revision = "worktree:fixture".into();
+        let mut construction = Construction {
+            checkout: Some(repo.root.clone()),
+            feature: Feature {
+                goal: "Build a fixture".into(),
+                phase: Phase::Blocked,
+                status: "The agent is unavailable.".into(),
+                ..default()
+            },
+            ..default()
+        };
+        assert_eq!(
+            construction.board(&repo, false).unwrap().blocker.as_deref(),
+            Some("The agent is unavailable."),
+        );
+        assert!(construction.board(&repo, true).is_none());
+        construction.show_documents = true;
+        assert!(construction.board(&repo, false).is_none());
+        construction.show_documents = false;
+        repo.root = PathBuf::from("second");
+        assert!(construction.board(&repo, false).is_none());
+    }
+}

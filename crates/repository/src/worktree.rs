@@ -1,4 +1,4 @@
-//! Working directory snapshots and explicit file deletion.
+//! Working directory snapshots and explicit changes to local paths.
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
@@ -6,6 +6,12 @@ use std::path::{Component, Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::{Blob, Repository, git, resolve_revision, tree};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathKind {
+    File,
+    Folder,
+}
 
 // Avoid hashing large changed files as part of inventory. Opening one still reads the snapshot.
 const EAGER_HASH_BYTES: usize = 1024 * 1024;
@@ -37,6 +43,28 @@ fn same_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
 }
 
 impl Repository {
+    pub fn create_worktree_path(&self, path: &str, kind: PathKind) -> Result<(), String> {
+        if !self.is_worktree() {
+            return Err("Creating paths requires a live worktree.".into());
+        }
+        let mut parts = path.split('/').collect::<Vec<_>>();
+        if parts.iter().any(|part| {
+            part.is_empty()
+                || part.ends_with(['.', ' '])
+                || part.contains(['\\', ':'])
+                || part.chars().any(char::is_control)
+                || part.eq_ignore_ascii_case(".git")
+                || !matches!(
+                    Path::new(part).components().next(),
+                    Some(Component::Normal(_))
+                )
+        }) {
+            return Err("Enter a repository-relative path such as src/example.rs.".into());
+        }
+        let name = parts.pop().ok_or("Enter a path.")?;
+        create_path(&self.root, &parts, name, kind)
+    }
+
     pub fn delete_worktree_file(&self, path: &str, expected: &Blob) -> Result<(), String> {
         let changed = || "The file changed. Aim at it again before deleting.".to_owned();
         if !self.is_worktree() {
@@ -110,6 +138,64 @@ impl Repository {
         }
         Repository::from_trees(root, format!("worktree:{head}"), Some(head), before, after)
     }
+}
+
+#[cfg(unix)]
+fn create_path(root: &Path, parents: &[&str], name: &str, kind: PathKind) -> Result<(), String> {
+    use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
+
+    let access = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut directory =
+        open(root, access, Mode::empty()).map_err(|error| format!("Open worktree: {error}"))?;
+    for &parent in parents {
+        directory = openat(&directory, parent, access, Mode::empty()).map_err(|error| {
+            format!("Open parent folder {parent} without symbolic links: {error}")
+        })?;
+    }
+    let result = match kind {
+        PathKind::File => openat(
+            &directory,
+            name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::from_bits_truncate(0o666),
+        )
+        .map(drop),
+        PathKind::Folder => mkdirat(&directory, name, Mode::from_bits_truncate(0o777)),
+    };
+    result.map_err(|error| format!("Create {name}: {error}"))
+}
+
+#[cfg(not(unix))]
+fn create_path(root: &Path, parents: &[&str], name: &str, kind: PathKind) -> Result<(), String> {
+    let mut directory = root.to_path_buf();
+    for &parent in parents {
+        directory.push(parent);
+        let metadata = fs::symlink_metadata(&directory).map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const REPARSE_POINT: u32 = 0x400;
+            if metadata.file_attributes() & REPARSE_POINT != 0 {
+                return Err("The path passes through a reparse point.".into());
+            }
+        }
+        if !metadata.is_dir() {
+            return Err(format!("{parent} must be an existing folder."));
+        }
+    }
+    if directory
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        != directory
+    {
+        return Err("The path passes through a symbolic link.".into());
+    }
+    let destination = directory.join(name);
+    match kind {
+        PathKind::File => fs::File::create_new(destination).map(drop),
+        PathKind::Folder => fs::create_dir(destination),
+    }
+    .map_err(|error| format!("Create {name}: {error}"))
 }
 
 fn path_in_root(root: &Path, path: &str) -> Result<PathBuf, String> {
@@ -280,6 +366,53 @@ mod tests {
     impl Drop for AssetFixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn create_path_indexes_new_files_and_preserves_existing_entries() {
+        let fixture = AssetFixture::new("create-path");
+        let frozen = Repository::open(&fixture.0, "HEAD").unwrap();
+        let worktree = Repository::open_worktree(&fixture.0).unwrap();
+        assert!(
+            frozen
+                .create_worktree_path("new.rs", PathKind::File)
+                .is_err()
+        );
+        worktree
+            .create_worktree_path("src", PathKind::Folder)
+            .unwrap();
+        assert!(fixture.0.join("src").is_dir());
+        worktree
+            .create_worktree_path("src/new.rs", PathKind::File)
+            .unwrap();
+        assert_eq!(fs::read(fixture.0.join("src/new.rs")).unwrap(), b"");
+        let updated = Repository::open_worktree(&fixture.0).unwrap();
+        assert!(updated.files.iter().any(|file| file.path == "src/new.rs"));
+        fs::write(fixture.0.join("src/new.rs"), "existing").unwrap();
+        for path in [
+            "src/new.rs",
+            "../outside",
+            "src/../other",
+            ".git/new",
+            "/outside",
+            "missing/new",
+        ] {
+            assert!(
+                worktree.create_worktree_path(path, PathKind::File).is_err(),
+                "{path}"
+            );
+        }
+        assert_eq!(fs::read(fixture.0.join("src/new.rs")).unwrap(), b"existing");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("src", fixture.0.join("link")).unwrap();
+            assert!(
+                worktree
+                    .create_worktree_path("link/must-not-exist.rs", PathKind::File)
+                    .is_err()
+            );
+            assert!(!fixture.0.join("src/must-not-exist.rs").exists());
         }
     }
 

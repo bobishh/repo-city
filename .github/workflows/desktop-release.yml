@@ -7,6 +7,10 @@ on:
         description: Desktop preview release tag
         type: string
         required: true
+      expected_revision:
+        description: Commit expected by the release caller
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -28,6 +32,11 @@ jobs:
       CARGO_BUILD_JOBS: 2
       CARGO_PROFILE_DEV_DEBUG: 0
     steps:
+      - name: Verify the dispatched revision
+        shell: bash
+        env:
+          EXPECTED_REVISION: ${{ inputs.expected_revision }}
+        run: test -z "$EXPECTED_REVISION" || test "$EXPECTED_REVISION" = "$GITHUB_SHA"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false

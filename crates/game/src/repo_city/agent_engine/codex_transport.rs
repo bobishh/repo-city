@@ -1,4 +1,6 @@
 //! Owned stdio app-server process. No provider connection exists before a user action.
+pub(crate) mod feature;
+
 use super::{
     ApprovalMode, Prompt, Start,
     audio::{Devices, Opening},
@@ -500,7 +502,7 @@ impl Wire {
         events: &SyncSender<Event>,
         stop: &AtomicBool,
     ) -> Result<Value, String> {
-        self.call_guard(method, params, events, stop, None)
+        self.call_guard(method, params, events, stop, None, Duration::from_secs(45))
     }
     fn call_guard(
         &mut self,
@@ -509,12 +511,13 @@ impl Wire {
         events: &SyncSender<Event>,
         stop: &AtomicBool,
         voice: Option<(&Mutex<Option<String>>, &str)>,
+        timeout: Duration,
     ) -> Result<Value, String> {
         let id = self.request(method, params)?;
         let started = Instant::now();
         while !stop.load(Ordering::Acquire)
             && voice.is_none_or(|(wanted, id)| wanted_current(wanted, id))
-            && started.elapsed() < Duration::from_secs(45)
+            && started.elapsed() < timeout
         {
             match self.output.recv_timeout(Duration::from_millis(40)) {
                 Ok(Ok(value))
@@ -541,7 +544,10 @@ impl Wire {
             {
                 "Agent connection canceled.".into()
             } else {
-                format!("Codex {method} did not respond within 45 seconds.")
+                format!(
+                    "Codex {method} did not respond within {} seconds.",
+                    timeout.as_secs()
+                )
             },
         )
     }
@@ -767,6 +773,7 @@ fn start_voice(
         events,
         stop,
         Some((wanted, id)),
+        Duration::from_secs(45),
     )?;
     // SDP can arrive before the RPC acceptance response; Wire owns that projection.
     let started = Instant::now();

@@ -1,6 +1,6 @@
 //! Reduces validated Codex events into the city session state.
 use super::activity::{Details, Kind, Phase};
-use super::codex_protocol::{Item, Location, Notification, Role, ThreadPhase, Update};
+use super::codex_protocol::{Item, Location, Notification, Role, ThreadPhase, Update, assignment};
 use super::state::{Dialogue, FileActivity, Presence, Projection};
 
 impl Projection {
@@ -14,6 +14,9 @@ impl Projection {
             return false;
         }
         let primary = self.dialogue.thread.as_deref() == Some(thread.as_str());
+        if !primary {
+            self.child_events.insert(thread.clone());
+        }
         match event.update {
             Update::TurnStarted { id } => {
                 self.timeline.record(
@@ -59,6 +62,18 @@ impl Projection {
                     .chars()
                     .take(1000)
                     .collect();
+                } else if let Some(status) = self.agents.get_mut(&thread) {
+                    *status = if interrupted {
+                        "shutdown"
+                    } else if phase == Phase::Failed {
+                        "errored"
+                    } else {
+                        "completed"
+                    }
+                    .into();
+                    if status == "completed" {
+                        self.completed_agents.insert(thread);
+                    }
                 }
             }
             Update::ActivityDelta { id, kind, text } => {
@@ -117,9 +132,26 @@ impl Projection {
         self.presence
             .retain(|presence| presence.agent != thread || presence.item != id);
         match content {
+            Item::Message {
+                role: Role::User,
+                text,
+            } if completed && !primary => {
+                if self.child_input.insert(thread.to_owned())
+                    && let Some(role) = assignment(&text)
+                {
+                    self.assignments
+                        .entry(thread.into())
+                        .or_insert_with(|| role.to_owned());
+                }
+            }
             Item::Message { role, text }
                 if completed && (primary || matches!(role, Role::Assistant)) =>
             {
+                if !primary && let Some(role) = assignment(&text) {
+                    self.assignments
+                        .entry(thread.into())
+                        .or_insert_with(|| role.to_owned());
+                }
                 let id = format!("{thread}:{id}");
                 self.streaming_messages.remove(&id);
                 dialogue_message(&mut self.dialogue, &id, role, &text, false);
@@ -164,7 +196,11 @@ impl Projection {
                     self.present_files(thread, id, files, true);
                 }
             }
-            Item::Collaboration { agents, tool } => {
+            Item::Collaboration {
+                agents,
+                tool,
+                assignments,
+            } => {
                 let mut activity = Details::new(
                     Kind::Delegate,
                     tool.unwrap_or_else(|| "Subagent activity".into()),
@@ -177,12 +213,38 @@ impl Projection {
                 activity.body = status.into_iter().take(16).collect::<Vec<_>>().join("\n");
                 self.timeline
                     .record(thread, id, activity, phase(completed, false));
-                if primary {
-                    for (id, state) in agents.into_iter().take(32) {
+                for (id, state) in agents.into_iter().take(32) {
+                    if self.agents.len() < 64 || self.agents.contains_key(&id) {
                         if !state.status.active() {
                             self.presence.retain(|presence| presence.agent != id);
                         }
-                        self.agents.insert(id, state.status.as_str().into());
+                        if state.status.as_str() == "completed" {
+                            self.completed_agents.insert(id.clone());
+                        }
+                        if let Some(message) = state.message {
+                            if let Some(role) = assignment(&message) {
+                                self.assignments
+                                    .entry(id.clone())
+                                    .or_insert_with(|| role.to_owned());
+                            }
+                            self.agent_results
+                                .insert(id.clone(), message.chars().take(6_000).collect());
+                        }
+                        self.agents
+                            .entry(id)
+                            .and_modify(|previous| {
+                                if state.status.as_str() != "pendingInit"
+                                    || previous == "pendingInit"
+                                {
+                                    *previous = state.status.as_str().into();
+                                }
+                            })
+                            .or_insert_with(|| state.status.as_str().into());
+                    }
+                }
+                for (agent, assignment) in assignments {
+                    if self.agents.contains_key(&agent) {
+                        self.assignments.entry(agent).or_insert(assignment);
                     }
                 }
             }

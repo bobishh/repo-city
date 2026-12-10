@@ -8,6 +8,7 @@ use page::Page;
 
 const WIDTH: u32 = 1024;
 const HEIGHT: u32 = 608;
+const CITY_BOARD_CLEARANCE: f32 = 84.;
 const INK: [f32; 3] = [0.63, 0.91, 0.85];
 const BODY: [f32; 3] = [0.84, 0.89, 0.91];
 
@@ -15,6 +16,27 @@ const BODY: [f32; 3] = [0.84, 0.89, 0.91];
 pub(super) struct Placement {
     pub transforms: [Transform; 2],
     pub size: Vec2,
+}
+
+fn street_placement(center: f32, front: f32, city: bool) -> ([Transform; 2], [Vec2; 2]) {
+    if !city {
+        return (
+            [-12., 12.].map(|offset| Transform::from_xyz(center + offset, 7., front - 10.)),
+            [Vec2::new(22., 13.); 2],
+        );
+    }
+    let sizes = [29., 37.].map(|width| Vec2::new(width, width * HEIGHT as f32 / WIDTH as f32));
+    let gap = 3.;
+    let distance = (sizes[0].x + sizes[1].x) / 2. + gap;
+    let transforms = [-distance / 2., distance / 2.].map(|offset| {
+        let size = sizes[usize::from(offset > 0.)];
+        Transform::from_xyz(
+            center + offset,
+            size.y / 2. + 0.6,
+            front - CITY_BOARD_CLEARANCE,
+        )
+    });
+    (transforms, sizes)
 }
 
 #[derive(Default)]
@@ -33,6 +55,8 @@ struct Boards {
     draft: Option<sketch::Sketch>,
     #[cfg(not(target_arch = "wasm32"))]
     next_draft_check: f64,
+    #[cfg(not(target_arch = "wasm32"))]
+    feature: Option<feature_construction::Board>,
 }
 
 #[derive(Component)]
@@ -76,6 +100,9 @@ fn update(
     party: Res<review_party::Party>,
     placement: Option<Res<Placement>>,
     #[cfg(not(target_arch = "wasm32"))] agent: Res<agent_session::Session>,
+    #[cfg(not(target_arch = "wasm32"))] construction: Option<
+        Res<feature_construction::Construction>,
+    >,
     mut state: Local<Boards>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -101,26 +128,21 @@ fn update(
             .map(|district| district.position[1])
             .fold(f32::INFINITY, f32::min);
         let center = district.position[0] + district.size[0] / 2.;
-        let (transforms, size) = placement.as_ref().map_or_else(
-            || {
-                (
-                    [-12., 12.].map(|offset| Transform::from_xyz(center + offset, 7., front - 10.)),
-                    Vec2::new(22., 13.),
-                )
-            },
-            |placement| (placement.transforms, placement.size),
+        let (transforms, sizes) = placement.as_ref().map_or_else(
+            || street_placement(center, front, set.representation == "facades"),
+            |placement| (placement.transforms, [placement.size; 2]),
         );
         if let Some(panels) = state.panels {
             for (panel, transform) in panels.into_iter().zip(transforms) {
                 commands.entity(panel).insert(transform);
             }
         } else {
-            let mesh = meshes.add(Rectangle::from_size(size));
             let textures = [
                 images.add(canvas(&set, "Chat").image()),
                 images.add(canvas(&set, "Documents").image()),
             ];
             state.panels = Some(std::array::from_fn(|index| {
+                let size = sizes[index];
                 commands
                     .spawn((
                         Name::new(if index == 0 {
@@ -128,7 +150,7 @@ fn update(
                         } else {
                             "Document board"
                         }),
-                        Mesh3d(mesh.clone()),
+                        Mesh3d(meshes.add(Rectangle::from_size(size))),
                         Board {
                             index,
                             size,
@@ -168,6 +190,8 @@ fn update(
         #[cfg(target_arch = "wasm32")]
         let content = room.unwrap_or_default();
         let current_document = content.sketch.clone().or_else(|| state.readme.get(&repo.0));
+        #[cfg(not(target_arch = "wasm32"))]
+        let feature = construction.and_then(|state| state.board(&repo.0, shared));
         let new_scope = state
             .previous
             .as_ref()
@@ -193,14 +217,32 @@ fn update(
                 .previous
                 .as_ref()
                 .is_some_and(|(_, previous)| current_document != previous.sketch);
-        redraw[1] = new_document || state.waiting_for_asset;
+        #[cfg(not(target_arch = "wasm32"))]
+        let (feature_changed, board_switched) = (
+            feature != state.feature,
+            feature.as_ref().map(|board| &board.goal)
+                != state.feature.as_ref().map(|board| &board.goal),
+        );
+        #[cfg(target_arch = "wasm32")]
+        let (feature_changed, board_switched) = (false, false);
+        redraw[1] = new_document || feature_changed || state.waiting_for_asset;
         if redraw[1] {
-            let (page, waiting) = document::layout(&repo.0, current_document.as_ref());
+            let repository_document = || document::layout(&repo.0, current_document.as_ref());
+            #[cfg(not(target_arch = "wasm32"))]
+            let (page, waiting) = feature
+                .as_ref()
+                .map_or_else(repository_document, |board| (layout_feature(board), false));
+            #[cfg(target_arch = "wasm32")]
+            let (page, waiting) = repository_document();
             state.pages[1] = Some(page);
             state.waiting_for_asset = waiting;
-            if new_document {
+            if new_document || board_switched {
                 state.offsets[1] = 0.;
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            state.feature = feature;
         }
         state.previous = Some((
             shared,
@@ -275,4 +317,45 @@ fn layout_chat(set: &WorldSet, shared: bool, content: &BoardContent) -> Page {
         page.text(message, 27., BODY, false);
     }
     page
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn layout_feature(board: &feature_construction::Board) -> Page {
+    let mut page = Page::new("Feature plan");
+    let goal: String = board.goal.chars().take(240).collect();
+    page.text(&goal, 38., INK, false);
+    page.text(&board.status, 31., BODY, false);
+    if let Some(blocker) = &board.blocker {
+        let blocker = blocker.chars().take(220).collect::<String>();
+        page.gap(8.);
+        page.text(
+            &format!("Blocked · {blocker}"),
+            31.,
+            [0.98, 0.62, 0.4],
+            false,
+        );
+    }
+    page.gap(12.);
+    for (task, status) in &board.tasks {
+        page.text(&format!("{status} · {task}"), 28., BODY, false);
+    }
+    page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn city_boards_are_larger_and_leave_a_street_gap() {
+        let (position, size) = street_placement(0., 0., true);
+        assert!(size[0].x > 22. && size[0].y > 13.);
+        assert!(size[1].x > size[0].x && size[1].y > size[0].y);
+        let gap =
+            position[1].translation.x - position[0].translation.x - (size[0].x + size[1].x) / 2.;
+        assert!(gap >= 3.);
+        assert!(position[0].translation.z + 74. < 0.);
+        let (_, other) = street_placement(0., 0., false);
+        assert_eq!(other, [Vec2::new(22., 13.); 2]);
+    }
 }

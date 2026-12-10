@@ -494,6 +494,13 @@ outside VibePad. Commit snapshots, pull requests and browser drafts keep their
 original source unchanged; use **Copy** to take edits elsewhere. Commit and push
 are separate Git operations and are not performed by this editor.
 
+In the City, right-click and choose **Create path…** to create a file or folder in
+the current live worktree. Enter a path relative to the worktree and choose
+**Create file** or **Create folder**. Create parent folders first. The City opens
+VibePad when Git indexes the new empty file. Type your code, then choose
+**Apply to file**. Empty folders and ignored files can exist on disk without
+appearing as buildings.
+
 Editing is limited to 256 KiB per chunk. Undo history is bounded and is not saved
 across reopening; source drafts are. Caret movement uses Unicode scalar values,
 so complex grapheme clusters and bidirectional editing are not fully supported.
@@ -612,6 +619,22 @@ app-server messages and native media. The Agy, Grok and Muse adapters use ACP ov
 The local dialogue view and conversation ID persist beside preferences in
 `agent-conversations`. Codex manages the underlying agent conversation. This
 integration is native-only; the deployed browser does not start local agents.
+
+### Plan and build a feature
+
+Open a live worktree in the City, select Codex as the agent provider, then
+right-click and choose **Feature Planning…**. Enter a goal and ask the Architect
+to review it. Review the checklist, affected areas and acceptance checks.
+Request a revision or approve the current plan. **Start construction** starts
+the coordinator, one Foreman and Workers assigned to the approved tasks.
+
+The document board shows the goal, checklist and blockers. Choose
+**Show repository documents** in Feature Planning to return to the README or
+staged document. Red and yellow helmets identify observed Foreman and Worker
+activity at files. **Harness activity** shows the available commands, tool
+calls, edits and child-thread history. Select an available source link to fly.
+The plan and Foreman reports are saved locally for this worktree. The activity
+view shows any gaps in the current harness session.
 
 ## Sound and preferences
 

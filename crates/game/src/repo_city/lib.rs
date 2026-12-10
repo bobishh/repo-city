@@ -29,10 +29,14 @@ mod code_texture;
 mod comparison_scene;
 mod connections;
 #[cfg(not(target_arch = "wasm32"))]
+mod create_path;
+#[cfg(not(target_arch = "wasm32"))]
 mod demolition;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop_splash;
 mod district;
+#[cfg(not(target_arch = "wasm32"))]
+mod feature_construction;
 mod file_facade;
 mod file_links;
 mod file_picker;
@@ -850,6 +854,32 @@ fn install_city(app: &mut App, args: &[String]) {
                 .after(city_menu::update)
                 .before(review_notes::panels),
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        app.init_resource::<create_path::CreatePath>().add_systems(
+            Update,
+            create_path::update
+                .after(city_menu::update)
+                .before(review_notes::panels),
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        app.init_resource::<feature_construction::Construction>()
+            .add_systems(
+                Update,
+                feature_construction::update
+                    .after(city_menu::update)
+                    .before(review_notes::panels),
+            )
+            .add_systems(
+                Update,
+                feature_construction::presence.after(feature_construction::update),
+            );
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(output) = args
+            .windows(2)
+            .find_map(|pair| (pair[0] == "--smoke-feature").then(|| PathBuf::from(&pair[1])))
+        {
+            feature_construction::register_smoke(app, output);
+        }
     }
     app.add_systems(
         Update,
