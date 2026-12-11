@@ -7,6 +7,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Command,
+    Read,
     Edit,
     Tool,
     Search,
@@ -20,6 +21,7 @@ impl Kind {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Command => "Command",
+            Self::Read => "Read",
             Self::Edit => "Edit",
             Self::Tool => "Tool",
             Self::Search => "Search",

@@ -763,7 +763,8 @@ fn project(
             };
             let kind = match tool.kind.as_deref() {
                 Some("edit") => Kind::Edit,
-                Some("execute" | "read") => Kind::Command,
+                Some("execute") => Kind::Command,
+                Some("read") => Kind::Read,
                 Some("search") => Kind::Search,
                 _ => Kind::Tool,
             };

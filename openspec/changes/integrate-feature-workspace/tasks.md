@@ -16,6 +16,7 @@
 - [x] 3.3 Exclude the root generated work directory from the live checkout inventory.
 - [x] 3.4 Render distinct Foreman and Worker robots at observed work sites.
 - [x] 3.5 Verify the crew appears during construction and leaves when its work ends.
+- [x] 3.6 Verify facade workpieces, tool changes, gaze, and relocation from provider events.
 
 ## 4. Release
 

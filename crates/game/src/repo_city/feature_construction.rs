@@ -43,10 +43,33 @@ pub(super) enum SiteRole {
     Worker(usize),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SiteAction {
+    Idle,
+    Review,
+    Scan,
+    Edit,
+    Command,
+}
+
+fn site_action(role: SiteRole, latest: Option<agent_engine::activity::Kind>) -> SiteAction {
+    use agent_engine::activity::Kind;
+    if role == SiteRole::Foreman {
+        return SiteAction::Review;
+    }
+    match latest {
+        Some(Kind::Read | Kind::Search) => SiteAction::Scan,
+        Some(Kind::Edit) => SiteAction::Edit,
+        Some(Kind::Command) => SiteAction::Command,
+        _ => SiteAction::Idle,
+    }
+}
+
 pub(super) struct SiteActivity {
     pub id: String,
     pub path: String,
     pub role: SiteRole,
+    pub action: SiteAction,
 }
 
 impl Construction {
@@ -73,12 +96,31 @@ impl Construction {
                         } else {
                             continue;
                         };
+                        let latest = state
+                            .timeline
+                            .entries
+                            .iter()
+                            .filter(|entry| {
+                                entry.thread == presence.agent
+                                    && entry.phase == agent_engine::activity::Phase::Running
+                                    && (entry.details.locations.is_empty()
+                                        && entry.details.kind
+                                            == agent_engine::activity::Kind::Command
+                                        || entry
+                                            .details
+                                            .locations
+                                            .iter()
+                                            .any(|location| location.path == presence.path))
+                            })
+                            .max_by_key(|entry| entry.revision)
+                            .map(|entry| entry.details.kind);
                         observed.insert(
                             presence.agent.clone(),
                             SiteActivity {
                                 id: presence.agent.clone(),
                                 path: presence.path.clone(),
                                 role,
+                                action: site_action(role, latest),
                             },
                         );
                     }

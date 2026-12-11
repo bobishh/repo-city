@@ -18,6 +18,8 @@ struct Smoke {
     started_step: f32,
     rendered: bool,
     image: Option<Handle<Image>>,
+    monitor_site: Vec3,
+    gaze: Vec3,
 }
 
 pub(crate) fn register(app: &mut App, output: PathBuf) {
@@ -28,6 +30,8 @@ pub(crate) fn register(app: &mut App, output: PathBuf) {
         started_step: 0.,
         rendered: false,
         image: None,
+        monitor_site: Vec3::ZERO,
+        gaze: Vec3::ZERO,
     })
     .add_systems(
         Update,
@@ -240,15 +244,66 @@ fn run(world: &mut World) {
         if crew.len() != 3 {
             return;
         }
+        let visible = world
+            .query::<(&Name, &Visibility)>()
+            .iter(world)
+            .filter(|(_, visibility)| **visibility != Visibility::Hidden)
+            .map(|(name, _)| name.as_str())
+            .collect::<HashSet<_>>();
+        for equipment in ["Foreman checklist", "Source scanner", "Facade editor"] {
+            if !visible.contains(equipment) {
+                return;
+            }
+        }
         let center = crew.iter().copied().sum::<Vec3>() / crew.len() as f32 + Vec3::Y * 1.8;
         let mut camera = world.query_filtered::<&mut Transform, PlayerCamera>();
         *camera.single_mut(world).expect("city camera") =
-            Transform::from_translation(center + Vec3::new(1.0, 3.2, 15.0))
+            Transform::from_translation(center + Vec3::new(6.0, 3.2, 13.0))
                 .looking_at(center, Vec3::Y);
         if !capture(world, "crew.png", false) {
             return;
         }
+        let gaze = crew_position(world, "Monitor pupil").expect("monitor pupil");
+        world.resource_mut::<Smoke>().gaze = gaze;
     } else if step == 16 {
+        if !has_active_gear(world, "Worker terminal") || !capture(world, "crew-command.png", false)
+        {
+            return;
+        }
+        let gaze = crew_position(world, "Monitor pupil").expect("monitor pupil");
+        assert_ne!(world.resource::<Smoke>().gaze, gaze);
+    } else if step == 17 {
+        if ![
+            "Facade crutch",
+            "Facade bicycle",
+            "Worker hammer",
+            "Facade editor",
+            "Welder power unit",
+        ]
+        .into_iter()
+        .all(|name| has_active_gear(world, name))
+            || !capture(world, "crew-tools.png", false)
+        {
+            return;
+        }
+        let monitor = crew_position(world, "Monitor robot").expect("monitor position at README");
+        world.resource_mut::<Smoke>().monitor_site = monitor;
+    } else if step == 18 {
+        let Some(monitor) = crew_position(world, "Monitor robot") else {
+            return;
+        };
+        if monitor.distance(world.resource::<Smoke>().monitor_site) < 14. {
+            return;
+        }
+        let center = monitor + Vec3::Y * 1.7;
+        let mut camera = world.query_filtered::<&mut Transform, PlayerCamera>();
+        *camera.single_mut(world).expect("city camera") =
+            Transform::from_translation(center + Vec3::new(6., 3., 11.))
+                .looking_at(center, Vec3::Y);
+        if !capture(world, "crew-teleport.png", false) {
+            return;
+        }
+    } else if step == 19 {
         let construction = world.resource::<Construction>();
         if construction.feature.phase == Phase::Building {
             return;
@@ -268,7 +323,7 @@ fn run(world: &mut World) {
             return;
         }
         world.resource_mut::<Construction>().show_documents = true;
-    } else if matches!(step, 17 | 18) {
+    } else if matches!(step, 20 | 21) {
         if world.resource::<review_tablet::Tablet>().is_open() {
             return;
         }
@@ -287,7 +342,7 @@ fn run(world: &mut World) {
         let mut camera = query.single_mut(world).expect("city camera");
         *camera = Transform::from_xyz(midpoint.x, 3.2, midpoint.z + distance)
             .looking_at(midpoint, Vec3::Y);
-        let filename = if step == 17 {
+        let filename = if step == 20 {
             "documents.png"
         } else {
             "boards.png"
@@ -298,7 +353,7 @@ fn run(world: &mut World) {
             return;
         }
         world.resource_mut::<Construction>().show_documents = false;
-    } else if step == 19 {
+    } else if step == 22 {
         let origin = Transform::IDENTITY;
         let repo = world.resource::<Repo>().0.clone();
         let pose = world
@@ -315,11 +370,11 @@ fn run(world: &mut World) {
         {
             return;
         }
-    } else if step == 20 {
+    } else if step == 23 {
         world
             .resource_mut::<review_tablet::Tablet>()
             .open_page(review_tablet::Page::Features);
-    } else if step == 21 {
+    } else if step == 24 {
         if world.resource::<review_tablet::Tablet>().page_name() != Some("features") {
             return;
         }
@@ -334,7 +389,7 @@ fn run(world: &mut World) {
         if !activate(world, "Request revision") {
             return;
         }
-    } else if step == 22 {
+    } else if step == 25 {
         let feature = &world.resource::<Construction>().feature;
         if feature.phase != Phase::Blocked || !feature.status.contains("refusal") {
             return;
@@ -353,6 +408,20 @@ fn run(world: &mut World) {
     let mut smoke = world.resource_mut::<Smoke>();
     smoke.step += 1;
     smoke.started_step = elapsed;
+}
+
+fn crew_position(world: &mut World, label: &str) -> Option<Vec3> {
+    world
+        .query::<(&Name, &Transform)>()
+        .iter(world)
+        .find_map(|(name, transform)| (name.as_str() == label).then_some(transform.translation))
+}
+
+fn has_active_gear(world: &mut World, label: &str) -> bool {
+    world
+        .query::<(&Name, &Visibility)>()
+        .iter(world)
+        .any(|(name, visibility)| name.as_str() == label && *visibility != Visibility::Hidden)
 }
 
 fn input(world: &mut World, text: &str) {
