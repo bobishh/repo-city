@@ -3,6 +3,9 @@ use bevy::prelude::*;
 use serde::Deserialize;
 
 pub(crate) mod abyss;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "world_set/city/crew.rs"]
+pub(super) mod city_crew;
 mod library;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod picker;

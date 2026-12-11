@@ -866,11 +866,9 @@ fn install_city(app: &mut App, args: &[String]) {
             .add_systems(
                 Update,
                 feature_construction::update.after(review_tablet::update),
-            )
-            .add_systems(
-                Update,
-                feature_construction::presence.after(feature_construction::update),
             );
+        #[cfg(not(target_arch = "wasm32"))]
+        world_set::city_crew::install(app);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(output) = args
             .windows(2)

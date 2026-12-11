@@ -7,8 +7,6 @@ use bevy::{
 
 const MUTED: Color = Color::srgb_u8(153, 182, 191);
 const ALERT: Color = Color::srgb_u8(254, 166, 112);
-const RED: Color = Color::srgb_u8(224, 52, 45);
-const YELLOW: Color = Color::srgb_u8(249, 191, 44);
 
 #[derive(Component)]
 pub(crate) struct Form {
@@ -506,65 +504,6 @@ fn draw_body(
                 let label = format!("{} · line {}", file.path, file.line);
                 agent_navigation::draw_measured_link(parent, repo, &file.path, file.line, &label);
             }
-        }
-    }
-}
-
-pub(crate) fn presence(
-    state: Res<Construction>,
-    repo: Res<Repo>,
-    buildings: Query<(&Facade, &Transform)>,
-    mut gizmos: Gizmos,
-) {
-    if state.checkout.as_ref() != Some(&repo.0.root) || state.feature.phase != Phase::Building {
-        return;
-    }
-    let active = state
-        .run
-        .as_ref()
-        .and_then(|run| {
-            run.inspect(|projection| {
-                projection
-                    .presence
-                    .iter()
-                    .filter_map(|presence| {
-                        let role = projection.assignments.get(&presence.agent)?;
-                        let ink = if role == "Foreman" {
-                            RED
-                        } else if role.starts_with("Worker ") {
-                            YELLOW
-                        } else {
-                            return None;
-                        };
-                        Some((presence.path.clone(), ink))
-                    })
-                    .collect::<Vec<_>>()
-            })
-        })
-        .unwrap_or_default();
-    for (facade, transform) in &buildings {
-        let Some(file) = repo.0.files.get(facade.index) else {
-            continue;
-        };
-        let roof = transform.translation + Vec3::Y * (transform.scale.y / 2. + 0.6);
-        for (offset, (_, ink)) in active
-            .iter()
-            .filter(|(path, _)| path == &file.path)
-            .take(4)
-            .enumerate()
-        {
-            let base = roof + Vec3::X * (offset as f32 * 2.4);
-            let brim = base + Vec3::Y * 4.;
-            gizmos.line(base, brim, *ink);
-            gizmos.cube(
-                Transform::from_translation(brim).with_scale(Vec3::new(1.7, 0.24, 1.42)),
-                *ink,
-            );
-            gizmos.cube(
-                Transform::from_translation(brim + Vec3::Y * 0.44)
-                    .with_scale(Vec3::new(1.18, 0.72, 1.08)),
-                *ink,
-            );
         }
     }
 }

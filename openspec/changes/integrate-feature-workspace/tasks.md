@@ -9,11 +9,13 @@
 - [x] 2.2 Show live role sessions, checklist progress, errors and detail without empty scrollbar controls.
 - [x] 2.3 Verify that a feature remains accessible after closing and reopening VibePad.
 
-## 3. Physical boards and live inventory
+## 3. Physical boards, construction crew, and live inventory
 
 - [x] 3.1 Render giant boards with street and overhead faces and frame them on the project map.
 - [x] 3.2 Inspect both views in the native application on a large checkout.
 - [x] 3.3 Exclude the root generated work directory from the live checkout inventory.
+- [x] 3.4 Render distinct Foreman and Worker robots at observed work sites.
+- [x] 3.5 Verify the crew appears during construction and leaves when its work ends.
 
 ## 4. Release
 

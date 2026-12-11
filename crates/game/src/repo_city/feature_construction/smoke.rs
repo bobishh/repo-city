@@ -208,28 +208,67 @@ fn run(world: &mut World) {
         if !visible {
             return;
         }
+        assert!(activate(world, "Start construction"));
+    } else if step == 14 {
+        let construction = world.resource::<Construction>();
+        if construction.feature.phase == Phase::Approved {
+            return;
+        }
+        assert!(
+            construction.feature.phase == Phase::Building,
+            "{}",
+            construction.feature.status
+        );
         world
             .resource_mut::<review_tablet::Tablet>()
             .request_close();
-        let mut construction = world.resource_mut::<Construction>();
-        construction.feature.phase = Phase::Blocked;
-        construction.show_documents = true;
-        construction.feature.status = "One verification check failed".into();
-        construction.feature.reports.insert(
-            "task-1".into(),
-            plan::TaskReport {
-                state: Status::Blocked,
-                evidence: "Index test failed on a new file".into(),
-            },
+    } else if step == 15 {
+        if world.resource::<review_tablet::Tablet>().is_open() {
+            return;
+        }
+        let crew = world
+            .query::<(&Name, &Transform)>()
+            .iter(world)
+            .filter(|(name, _)| {
+                matches!(
+                    name.as_str(),
+                    "Foreman robot" | "Monitor robot" | "Painter robot"
+                )
+            })
+            .map(|(_, transform)| transform.translation)
+            .collect::<Vec<_>>();
+        if crew.len() != 3 {
+            return;
+        }
+        let center = crew.iter().copied().sum::<Vec3>() / crew.len() as f32 + Vec3::Y * 1.8;
+        let mut camera = world.query_filtered::<&mut Transform, PlayerCamera>();
+        *camera.single_mut(world).expect("city camera") =
+            Transform::from_translation(center + Vec3::new(1.0, 3.2, 15.0))
+                .looking_at(center, Vec3::Y);
+        if !capture(world, "crew.png", false) {
+            return;
+        }
+    } else if step == 16 {
+        let construction = world.resource::<Construction>();
+        if construction.feature.phase == Phase::Building {
+            return;
+        }
+        assert!(
+            construction.feature.phase == Phase::Blocked,
+            "{}",
+            construction.feature.status
         );
-        construction.feature.reports.insert(
-            "task-2".into(),
-            plan::TaskReport {
-                state: Status::Done,
-                evidence: "Restart restored the setting".into(),
-            },
-        );
-    } else if matches!(step, 14 | 15) {
+        let crew = world.query::<&Name>().iter(world).any(|name| {
+            matches!(
+                name.as_str(),
+                "Foreman robot" | "Monitor robot" | "Painter robot"
+            )
+        });
+        if crew {
+            return;
+        }
+        world.resource_mut::<Construction>().show_documents = true;
+    } else if matches!(step, 17 | 18) {
         if world.resource::<review_tablet::Tablet>().is_open() {
             return;
         }
@@ -248,7 +287,7 @@ fn run(world: &mut World) {
         let mut camera = query.single_mut(world).expect("city camera");
         *camera = Transform::from_xyz(midpoint.x, 3.2, midpoint.z + distance)
             .looking_at(midpoint, Vec3::Y);
-        let filename = if step == 14 {
+        let filename = if step == 17 {
             "documents.png"
         } else {
             "boards.png"
@@ -259,7 +298,7 @@ fn run(world: &mut World) {
             return;
         }
         world.resource_mut::<Construction>().show_documents = false;
-    } else if step == 16 {
+    } else if step == 19 {
         let origin = Transform::IDENTITY;
         let repo = world.resource::<Repo>().0.clone();
         let pose = world
@@ -276,11 +315,11 @@ fn run(world: &mut World) {
         {
             return;
         }
-    } else if step == 17 {
+    } else if step == 20 {
         world
             .resource_mut::<review_tablet::Tablet>()
             .open_page(review_tablet::Page::Features);
-    } else if step == 18 {
+    } else if step == 21 {
         if world.resource::<review_tablet::Tablet>().page_name() != Some("features") {
             return;
         }
@@ -295,7 +334,7 @@ fn run(world: &mut World) {
         if !activate(world, "Request revision") {
             return;
         }
-    } else if step == 19 {
+    } else if step == 22 {
         let feature = &world.resource::<Construction>().feature;
         if feature.phase != Phase::Blocked || !feature.status.contains("refusal") {
             return;
@@ -306,7 +345,7 @@ fn run(world: &mut World) {
     } else {
         std::fs::write(
             world.resource::<Smoke>().output.join("passed.txt"),
-            "Created a folder, rejected a collision with the path preserved, and applied code to a new file. Submitted a goal through ACP, approved the plan, reopened Features, and captured the boards, full map and a blocked revision.",
+            "Created a folder, rejected a collision with the path preserved, and applied code to a new file. Submitted a goal through ACP, approved the plan, reopened Features, and captured three observed robots, the boards, the full map and a blocked revision.",
         ).expect("feature smoke result");
         world.write_message(AppExit::Success);
         return;

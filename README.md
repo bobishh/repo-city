@@ -632,8 +632,9 @@ tasks become ready. Reopen **Features** to see the goal, task status, and agents
 The document board shows the goal, checklist and blockers. Choose
 **Show repository documents** on the Features tab to return to the README or
 staged document. The Chat and Documents boards have street and rooftop displays
-on the project map. Red and yellow helmets identify observed Foreman and Worker
-activity at files. **Harness activity** shows the events supplied by the selected
+on the project map. The Foreman wears a red helmet. Workers wear yellow helmets
+and have two distinct robot models. They appear at files reported by their
+sessions. **Harness activity** shows the events supplied by the selected
 provider. Select a recorded source link to fly to it. Repo City saves the plan
 and Foreman reports locally for the active worktree.
 

@@ -37,7 +37,57 @@ pub(super) struct Board {
     pub tasks: Vec<(String, &'static str)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SiteRole {
+    Foreman,
+    Worker(usize),
+}
+
+pub(super) struct SiteActivity {
+    pub id: String,
+    pub path: String,
+    pub role: SiteRole,
+}
+
 impl Construction {
+    pub(super) fn site_activity(&self, repo: &Repository) -> Vec<SiteActivity> {
+        if self.checkout.as_ref() != Some(&repo.root) || self.feature.phase != Phase::Building {
+            return Vec::new();
+        }
+        self.run
+            .as_ref()
+            .and_then(|run| {
+                run.inspect(|state| {
+                    let mut observed = std::collections::BTreeMap::new();
+                    for presence in &state.presence {
+                        let Some(assignment) = state.assignments.get(&presence.agent) else {
+                            continue;
+                        };
+                        let role = if assignment == "Foreman" {
+                            SiteRole::Foreman
+                        } else if let Some(task) = assignment
+                            .strip_prefix("Worker task-")
+                            .and_then(|number| number.parse().ok())
+                        {
+                            SiteRole::Worker(task)
+                        } else {
+                            continue;
+                        };
+                        observed.insert(
+                            presence.agent.clone(),
+                            SiteActivity {
+                                id: presence.agent.clone(),
+                                path: presence.path.clone(),
+                                role,
+                            },
+                        );
+                    }
+                    observed.into_values().collect()
+                })
+            })
+            .unwrap_or_default()
+    }
+
     pub(super) fn board(&self, repo: &Repository, room_document: bool) -> Option<Board> {
         if room_document
             || self.show_documents
@@ -396,7 +446,7 @@ fn load(root: &Path) -> Feature {
 }
 
 pub(super) use smoke::register as register_smoke;
-pub(super) use view::{presence, spawn, update};
+pub(super) use view::{spawn, update};
 
 #[cfg(test)]
 mod tests {

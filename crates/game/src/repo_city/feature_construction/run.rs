@@ -143,6 +143,7 @@ struct Role {
     logged_request: u32,
     timeline_version: u64,
     started: Instant,
+    site: Option<String>,
 }
 
 impl Role {
@@ -175,6 +176,7 @@ impl Role {
             logged_request: 0,
             timeline_version: 0,
             started: Instant::now(),
+            site: None,
         };
         role.send(prompt)?;
         Ok(role)
@@ -310,28 +312,26 @@ impl Role {
             view.assignments
                 .insert(child_key, format!("{} / {assignment}", self.name));
         }
+        let observed = self
+            .state
+            .presence
+            .iter()
+            .rev()
+            .find(|presence| presence.agent == id)
+            .map(|presence| &presence.path)
+            .or_else(|| self.state.activity.as_ref().map(|activity| &activity.path));
+        if let Some(path) = observed {
+            self.site = Some(path.clone());
+        }
         view.presence.retain(|presence| presence.agent != key);
-        if self.result.is_none() {
-            view.presence.extend(
-                self.state
-                    .presence
-                    .iter()
-                    .filter(|presence| presence.agent == id)
-                    .map(|presence| agent_engine::state::Presence {
-                        agent: key.clone(),
-                        item: presence.item.clone(),
-                        path: presence.path.clone(),
-                    }),
-            );
-            if self.state.presence.is_empty()
-                && let Some(activity) = &self.state.activity
-            {
-                view.presence.push(agent_engine::state::Presence {
-                    agent: key,
-                    item: format!("file-{}", activity.serial),
-                    path: activity.path.clone(),
-                });
-            }
+        if (self.result.is_none() || self.name == "Foreman")
+            && let Some(path) = &self.site
+        {
+            view.presence.push(agent_engine::state::Presence {
+                agent: key,
+                item: self.request.to_string(),
+                path: path.clone(),
+            });
         }
     }
 }
