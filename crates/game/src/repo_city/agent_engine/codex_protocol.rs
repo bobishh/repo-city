@@ -172,7 +172,10 @@ pub(super) fn notification(
                 thread: event.thread_id,
                 update: Update::TurnCompleted {
                     id: event.turn.id,
-                    error: event.turn.error.map(|error| error.message),
+                    error: event.turn.error.map(|error| error.message).or_else(|| {
+                        matches!(event.turn.status, Some(TurnStatus::Failed))
+                            .then(|| "The agent turn failed.".into())
+                    }),
                     interrupted: matches!(event.turn.status, Some(TurnStatus::Interrupted)),
                 },
             }
@@ -356,6 +359,7 @@ struct Turn {
 #[serde(rename_all = "camelCase")]
 enum TurnStatus {
     Interrupted,
+    Failed,
     #[serde(other)]
     Other,
 }

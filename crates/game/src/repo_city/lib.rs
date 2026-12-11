@@ -865,9 +865,7 @@ fn install_city(app: &mut App, args: &[String]) {
         app.init_resource::<feature_construction::Construction>()
             .add_systems(
                 Update,
-                feature_construction::update
-                    .after(city_menu::update)
-                    .before(review_notes::panels),
+                feature_construction::update.after(review_tablet::update),
             )
             .add_systems(
                 Update,
@@ -1542,7 +1540,13 @@ fn spawn_city(
             let filtered = !reef_chart && file_facade::ChangesOnly::starts_filtered(&repo.0);
             #[cfg(target_arch = "wasm32")]
             let filtered = false;
-            *pose = navigation.open_project_map(*pose, &repo.0, aspect, filtered);
+            *pose = navigation.open_project_map(
+                *pose,
+                &repo.0,
+                aspect,
+                filtered,
+                set.representation == "facades",
+            );
         }
         pilot.captured = false;
         pilot.walk = None;
@@ -2931,12 +2935,7 @@ fn hud(
                 hint.clone()
             } else if navigation.overview() {
                 let mut hint = navigation.prompt(&explorer);
-                if navigation.overview_level() == Some(city_navigation::Overview::Project)
-                    && !navigation.folder_scope().is_empty()
-                {
-                    hint.push_str(" · M shows the project map");
-                }
-                if filter.available {
+                if !hint.is_empty() && filter.available {
                     hint.push_str(if filter.enabled {
                         " · F shows the whole city"
                     } else {

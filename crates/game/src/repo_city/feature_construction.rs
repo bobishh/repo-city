@@ -1,12 +1,12 @@
 //! Checkout-scoped feature planning and construction.
 use super::*;
-use agent_engine::feature::{self as harness, Run, Signal};
 use plan::{Feature, Phase, Plan, Status, task_id};
-use serde::Deserialize;
+use run::{Run, Signal};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path};
 
 mod plan;
+mod run;
 mod smoke;
 mod view;
 
@@ -16,8 +16,6 @@ pub(super) struct Construction {
     feature: Feature,
     run: Option<Run>,
     planning_run: Option<Run>,
-    requested: bool,
-    form: Option<view::Form>,
     action: Option<view::Action>,
     approvals: Vec<agent_engine::Approval>,
     show_documents: bool,
@@ -40,20 +38,6 @@ pub(super) struct Board {
 }
 
 impl Construction {
-    pub(super) fn open(&mut self) {
-        self.requested = true;
-    }
-
-    pub(super) fn blocks_controls(&self) -> bool {
-        self.form.is_some()
-    }
-
-    pub(super) fn request_close(&mut self) {
-        if self.form.is_some() {
-            self.action = Some(view::Action::Close);
-        }
-    }
-
     pub(super) fn board(&self, repo: &Repository, room_document: bool) -> Option<Board> {
         if room_document
             || self.show_documents
@@ -82,7 +66,7 @@ impl Construction {
             .map(|report| report.evidence.clone())
             .or_else(|| {
                 (!self.approvals.is_empty())
-                    .then(|| "Waiting for permission in Feature Planning.".into())
+                    .then(|| "Waiting for permission in VibePad Features.".into())
             })
             .or_else(|| (feature.phase == Phase::Blocked).then(|| feature.status.clone()));
         let status = if feature.revision == 0 || feature.phase == Phase::Planning {
@@ -116,10 +100,40 @@ impl Construction {
             .unwrap_or_default()
     }
 
+    fn roster(&self) -> Vec<(String, String)> {
+        let mut agents = Vec::new();
+        for run in [&self.planning_run, &self.run].into_iter().flatten() {
+            run.inspect(|projection| {
+                let mut children = projection
+                    .agents
+                    .iter()
+                    .map(|(id, status)| {
+                        let role = projection.assignments.get(id).cloned().unwrap_or_else(|| {
+                            format!("Subagent {}", id.chars().take(6).collect::<String>())
+                        });
+                        let status = match status.as_str() {
+                            "pendingInit" => "Starting",
+                            "running" => "Working",
+                            "completed" => "Done",
+                            "errored" => "Failed",
+                            "shutdown" => "Stopped",
+                            _ => "Status unavailable",
+                        };
+                        (role, status.into())
+                    })
+                    .collect::<Vec<_>>();
+                children.sort();
+                agents.extend(children);
+            });
+        }
+        agents
+    }
+
     fn task_status(&self, id: &str, workers: &HashMap<String, String>) -> &'static str {
         self.feature.reports.get(id).map_or_else(
             || match workers.get(id).map(String::as_str) {
                 Some("running") => "Working",
+                Some("completed") => "Awaiting Foreman",
                 Some("errored" | "shutdown") => "Needs review",
                 Some(_) => "Worker assigned",
                 None => "Queued",
@@ -150,15 +164,20 @@ impl Construction {
     }
 
     fn save(&mut self) {
-        if let Some(path) = self.checkout.as_deref().and_then(settings) {
-            let result = serde_json::to_vec(&self.feature)
-                .map_err(|error| error.to_string())
-                .and_then(|bytes| agent_session::write_state(&path, &bytes));
-            if let Err(error) = result {
-                self.error = format!("Could not save this feature: {error}");
-            }
+        if let Err(error) = self.persist() {
+            self.error = format!("Could not save this feature: {error}");
         }
         self.changed();
+    }
+
+    fn persist(&self) -> Result<(), String> {
+        let path = self
+            .checkout
+            .as_deref()
+            .and_then(settings)
+            .ok_or("Feature storage is unavailable.")?;
+        let bytes = serde_json::to_vec(&self.feature).map_err(|error| error.to_string())?;
+        agent_session::write_state(&path, &bytes)
     }
 
     fn ask_architect(
@@ -173,7 +192,6 @@ impl Construction {
         if input.chars().count() > 2000 {
             return Err("Keep the goal or revision request within 2000 characters.".into());
         }
-        let (model, approval) = agent.feature_settings()?;
         let feature = &mut self.feature;
         let new = feature.goal.is_empty() || feature.phase == Phase::Complete;
         if new {
@@ -191,14 +209,23 @@ impl Construction {
         feature.phase = Phase::Planning;
         feature.approval = None;
         feature.reports.clear();
-        feature.status = "Waiting for the Architect subagent.".into();
-        self.run = Some(Run::start(harness::Request {
+        feature.status = "Waiting for the Architect to connect.".into();
+        let (provider, model, approval) = self
+            .persist()
+            .and_then(|()| agent.feature_settings())
+            .map_err(|error| {
+                self.feature.phase = Phase::Blocked;
+                self.feature.status.clone_from(&error);
+                self.save();
+                error
+            })?;
+        self.run = Some(Run::start(run::Request {
             root: repo.root.clone(),
+            provider,
             model,
             approval,
             prompt,
-            output_schema: plan::schema(true),
-            task_ids: Vec::new(),
+            tasks: Vec::new(),
         }));
         self.planning_run = None;
         self.approvals.clear();
@@ -210,10 +237,15 @@ impl Construction {
     }
 
     fn start(&mut self, repo: &Repository, agent: &agent_session::Session) -> Result<(), String> {
-        let (model, approval) = agent.feature_settings()?;
+        let (provider, model, approval) = agent.feature_settings()?;
         self.feature.start(&repo.revision)?;
-        let plan = self.feature.plan.as_ref().expect("approved plan");
+        let (prompt, tasks) = plan::construction_request(&self.feature);
         self.feature.reports.clear();
+        if let Err(error) = self.persist() {
+            self.feature.phase = Phase::Blocked;
+            self.feature.status.clone_from(&error);
+            return Err(error);
+        }
         if self.run.as_ref().is_some_and(|run| {
             run.inspect(|state| state.assignments.values().any(|role| role == "Architect"))
                 .unwrap_or(false)
@@ -221,13 +253,13 @@ impl Construction {
             self.planning_run = self.run.take();
             self.planning_history.clone_from(&self.history);
         }
-        self.run = Some(Run::start(harness::Request {
+        self.run = Some(Run::start(run::Request {
             root: repo.root.clone(),
+            provider,
             model,
             approval,
-            prompt: plan::construction_prompt(&self.feature),
-            output_schema: plan::schema(false),
-            task_ids: plan.ids(),
+            prompt,
+            tasks,
         }));
         self.approvals.clear();
         self.history.clear();
@@ -274,12 +306,8 @@ impl Construction {
             if !verified_workers || !all_tasks_done {
                 return Err("Construction ended with unresolved tasks. Inspect the Foreman's evidence and harness activity.".into());
             }
-            #[derive(Deserialize)]
-            struct Summary { summary: String }
-            let summary = serde_json::from_str::<Summary>(&answer)
-                .map_err(|error| format!("The construction summary could not be read: {error}"))?;
             feature.phase = Phase::Complete;
-            Ok(summary.summary.chars().take(2000).collect())
+            Ok(answer)
         });
         match result {
             Ok(status) => feature.status = status,
@@ -303,8 +331,34 @@ impl Construction {
                     self.approvals.push(approval);
                     self.changed();
                 }
+                Signal::ApprovalsClosed(slot) => {
+                    let prefix = format!("{slot}/");
+                    let previous = self.approvals.len();
+                    self.approvals
+                        .retain(|approval| !approval.token.starts_with(&prefix));
+                    if self.approvals.len() != previous {
+                        self.changed();
+                    }
+                }
                 Signal::Finished { answer, history } => self.finish(answer, history),
             }
+        }
+        if self.feature.phase == Phase::Planning
+            && self.run.as_ref().and_then(|run| {
+                run.inspect(|state| {
+                    state.assignments.iter().any(|(id, role)| {
+                        role == "Architect"
+                            && state
+                                .agents
+                                .get(id)
+                                .is_some_and(|status| status == "running")
+                    })
+                })
+            }) == Some(true)
+            && self.feature.status != "The Architect is reviewing the worktree."
+        {
+            self.feature.status = "The Architect is reviewing the worktree.".into();
+            self.changed();
         }
     }
 
@@ -342,7 +396,7 @@ fn load(root: &Path) -> Feature {
 }
 
 pub(super) use smoke::register as register_smoke;
-pub(super) use view::{presence, update};
+pub(super) use view::{presence, spawn, update};
 
 #[cfg(test)]
 mod tests {

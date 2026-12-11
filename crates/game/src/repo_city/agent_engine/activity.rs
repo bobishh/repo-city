@@ -84,6 +84,7 @@ pub(crate) struct Entry {
     pub(crate) phase: Phase,
     pub(crate) details: Details,
     pub(crate) updated: u64,
+    pub(crate) revision: u64,
 }
 
 #[derive(Default)]
@@ -95,6 +96,7 @@ pub(crate) struct Timeline {
 
 impl Timeline {
     pub(crate) fn record(&mut self, thread: &str, item: &str, mut details: Details, phase: Phase) {
+        let revision = self.version.wrapping_add(1);
         details.title = bounded(&details.title, 256);
         details.body = bounded(&details.body, 2_048);
         details.locations.truncate(16);
@@ -121,6 +123,7 @@ impl Timeline {
             entry.details = details;
             entry.phase = phase;
             entry.updated = now();
+            entry.revision = revision;
         } else {
             if details.title.is_empty() {
                 details.title = details.kind.label().into();
@@ -132,13 +135,14 @@ impl Timeline {
                 item: item.into(),
                 phase,
                 updated: now(),
+                revision,
                 details,
             });
             if self.entries.len() > 96 {
                 self.entries.pop_front();
             }
         }
-        self.version = self.version.wrapping_add(1);
+        self.version = revision;
     }
 
     pub(crate) fn append(&mut self, thread: &str, item: &str, kind: Kind, text: &str) {
@@ -153,6 +157,7 @@ impl Timeline {
             let available = 2_048_usize.saturating_sub(entry.details.body.chars().count());
             entry.details.body.push_str(&bounded(text, available));
             self.version = self.version.wrapping_add(1);
+            entry.revision = self.version;
         } else {
             let mut details = Details::new(kind, kind.label());
             details.body = text.into();
@@ -166,6 +171,7 @@ impl Timeline {
                 entry.phase = Phase::Ended;
                 entry.updated = now();
                 self.version = self.version.wrapping_add(1);
+                entry.revision = self.version;
             }
         }
     }

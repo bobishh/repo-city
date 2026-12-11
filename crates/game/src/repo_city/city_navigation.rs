@@ -392,12 +392,13 @@ impl Navigation {
         repo: &Repository,
         aspect: f32,
         filtered: bool,
+        landmarks: bool,
     ) -> Transform {
         self.overview = Some((Overview::Project, origin));
         self.project_filtered = Some(filtered);
         #[cfg(not(target_arch = "wasm32"))]
         self.project_folder.clear();
-        project_view_filtered(repo, aspect, filtered)
+        project_view_filtered(repo, aspect, filtered, landmarks)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -522,7 +523,7 @@ impl Navigation {
         }
         if let Some((level, _)) = self.overview {
             return match level {
-                Overview::Project => "Click a folder · Esc leaves the map",
+                Overview::Project => "",
                 Overview::District if self.return_from_district => {
                     "Click a building to read its code · Esc resumes flight"
                 }
@@ -691,10 +692,30 @@ fn district_approach(
 
 #[cfg(test)]
 fn project_view(repo: &Repository, aspect: f32) -> Transform {
-    project_view_filtered(repo, aspect, false)
+    project_view_filtered(repo, aspect, false, false)
 }
 
-fn project_view_filtered(repo: &Repository, aspect: f32, filtered: bool) -> Transform {
+fn project_view_filtered(
+    repo: &Repository,
+    aspect: f32,
+    filtered: bool,
+    landmarks: bool,
+) -> Transform {
+    let boards = landmarks
+        .then(|| city_boards::project_bounds(repo))
+        .flatten();
+    let frame = |min: Vec2, max: Vec2, roof: f32| {
+        if let Some((board_min, board_max, board_roof)) = boards {
+            overview_view(
+                min.min(board_min),
+                max.max(board_max),
+                roof.max(board_roof),
+                aspect,
+            )
+        } else {
+            overview_view(min, max, roof, aspect)
+        }
+    };
     if filtered {
         let mut min = Vec2::splat(f32::INFINITY);
         let mut max = Vec2::splat(f32::NEG_INFINITY);
@@ -711,7 +732,7 @@ fn project_view_filtered(repo: &Repository, aspect: f32, filtered: bool) -> Tran
             roof = roof.max(size.y);
         }
         if min.is_finite() {
-            return overview_view(min, max, roof, aspect);
+            return frame(min, max, roof);
         }
     }
     let (min, max) = repo.districts.iter().fold(
@@ -729,7 +750,7 @@ fn project_view_filtered(repo: &Repository, aspect: f32, filtered: bool) -> Tran
         .iter()
         .map(|file| listing::block_size(file).y)
         .fold(0., f32::max);
-    overview_view(min, max, roof, aspect)
+    frame(min, max, roof)
 }
 
 fn overview_view(min: Vec2, max: Vec2, roof: f32, aspect: f32) -> Transform {
@@ -788,6 +809,9 @@ pub(super) fn navigate(
     if picker.is_open() || listing.turning() {
         return;
     }
+    let landmarks = set
+        .as_ref()
+        .is_some_and(|set| set.representation == "facades");
     let (Ok((mut camera, pilot)), Ok(window)) = (camera.single_mut(), windows.single()) else {
         return;
     };
@@ -1017,7 +1041,7 @@ pub(super) fn navigate(
         #[cfg(not(target_arch = "wasm32"))]
         navigation.project_folder.clear();
         let aspect = window.width() / window.height().max(1.);
-        let end = project_view_filtered(&repo.0, aspect, focus.enabled);
+        let end = project_view_filtered(&repo.0, aspect, focus.enabled, landmarks);
         navigation.overview_hop(*camera, end);
         return;
     }
@@ -1037,7 +1061,7 @@ pub(super) fn navigate(
             && !navigation.project_folder.is_empty()
         {
             navigation.project_folder.clear();
-            let end = project_view_filtered(&repo.0, aspect, focus.enabled);
+            let end = project_view_filtered(&repo.0, aspect, focus.enabled, landmarks);
             navigation.overview_hop(*camera, end);
             return;
         }
@@ -1064,7 +1088,7 @@ pub(super) fn navigate(
                 navigation.project_filtered = Some(focus.enabled);
                 #[cfg(not(target_arch = "wasm32"))]
                 navigation.project_folder.clear();
-                project_view_filtered(&repo.0, aspect, focus.enabled)
+                project_view_filtered(&repo.0, aspect, focus.enabled, landmarks)
             }
             None => origin,
         };
@@ -2357,6 +2381,43 @@ mod tests {
         assert_eq!(history.step(1), None);
         assert_eq!(history.step(-1), Some("b.rs"));
         assert_eq!(history.step(1), Some("d.rs"));
+    }
+
+    #[test]
+    fn city_project_map_frames_board_roofs_with_full_and_filtered_inventory() {
+        let mut repo = repository_picker::empty();
+        for (index, position) in [[-400., 0.], [150., 600.], [690., 280.]]
+            .into_iter()
+            .enumerate()
+        {
+            repo.districts.push(repo_world::District {
+                name: format!("district-{index}"),
+                position,
+                size: [400., 250.],
+            });
+        }
+        repo.files.push(repo_world::File {
+            path: "district-1/updated.rs".into(),
+            before: None,
+            after: None,
+            change: Change::Added,
+            position: [240., 650.],
+        });
+        let (min, max, roof) = city_boards::project_bounds(&repo).unwrap();
+        for aspect in [0.6, 1., 1.78] {
+            for filtered in [false, true] {
+                let eye = project_view_filtered(&repo, aspect, filtered, true);
+                let half_fov = std::f32::consts::FRAC_PI_8.tan();
+                for x in [min.x, max.x] {
+                    for z in [min.y, max.y] {
+                        let point = Vec3::new(x, roof, z);
+                        let local = eye.rotation.inverse() * (point - eye.translation);
+                        assert!(local.y.abs() < -local.z * half_fov);
+                        assert!(local.x.abs() < -local.z * half_fov * aspect);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

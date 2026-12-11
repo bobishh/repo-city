@@ -267,14 +267,16 @@ pub(super) enum Page {
     Terminal,
     Trace,
     Agent,
+    Features,
 }
 
 impl Page {
-    pub(super) const NAVIGATION: [(Self, &'static str); 5] = [
+    pub(super) const NAVIGATION: [(Self, &'static str); 6] = [
         (Self::Files, "Files"),
         (Self::Connections, "Connections"),
         (Self::Git, "Git"),
         (Self::Agent, "Chat"),
+        (Self::Features, "Features"),
         (Self::Terminal, "Terminal"),
     ];
 }
@@ -495,6 +497,7 @@ impl Tablet {
             Page::Terminal => "terminal",
             Page::Trace => "trace",
             Page::Agent => "agent",
+            Page::Features => "features",
         })
     }
 
@@ -1775,8 +1778,9 @@ fn draw(
         Page::Terminal => "Terminal",
         Page::Trace => "Paste a trace",
         Page::Agent => "Chat",
+        Page::Features => "Features",
     };
-    let chrome_title = if matches!(tablet.view, Page::Agent | Page::Terminal) {
+    let chrome_title = if matches!(tablet.view, Page::Agent | Page::Features | Page::Terminal) {
         ""
     } else {
         title
@@ -1878,6 +1882,18 @@ fn draw(
                     let agy = terminal.as_deref_mut().filter(|_| tablet.agy_chat);
                     agent_session::spawn(parent, agy, &repository.root)
                 });
+                return;
+            }
+            Page::Features => {
+                if world.is_none_or(|world| world.representation == "facades") {
+                    first = Some(feature_construction::spawn(parent, &mut tab));
+                } else {
+                    native_panel::text(
+                        parent,
+                        "Open Code City to plan features.",
+                        native_panel::INK,
+                    );
+                }
                 return;
             }
             Page::Trace => {

@@ -7,7 +7,6 @@ mod codex;
 mod codex_projection;
 mod codex_protocol;
 mod codex_transport;
-pub(super) use codex_transport::feature;
 pub(super) mod models;
 pub(super) mod opus_codec;
 mod provider_executable;
@@ -89,6 +88,14 @@ pub(super) struct Start {
     pub approval_mode: ApprovalMode,
     pub speaking: Arc<AtomicBool>,
     pub diagnostics: Option<PathBuf>,
+    pub role: RoleAccess,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RoleAccess {
+    Chat,
+    Review,
+    Work,
 }
 
 pub(super) struct Prompt {

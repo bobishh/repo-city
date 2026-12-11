@@ -150,8 +150,6 @@ pub(super) enum Action {
     Demolition,
     #[cfg(not(target_arch = "wasm32"))]
     CreatePath,
-    #[cfg(not(target_arch = "wasm32"))]
-    FeaturePlanning,
 }
 
 impl Action {
@@ -178,8 +176,6 @@ impl Action {
             Self::Demolition => "Demolition mode".into(),
             #[cfg(not(target_arch = "wasm32"))]
             Self::CreatePath => "Create path…".into(),
-            #[cfg(not(target_arch = "wasm32"))]
-            Self::FeaturePlanning => "Feature Planning…".into(),
             Self::Approach if stone => "Open scroll    E".into(),
             Self::Approach => "Fly to face    E".into(),
             Self::Diff => "Diff           G".into(),
@@ -246,7 +242,7 @@ impl Action {
             Self::Blame => menu.destination = menu.aim.map(|aim| aim.on_side(listing::Face::Blame)),
             Self::ChangesOnly => focus.toggle(),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Demolition | Self::CreatePath | Self::FeaturePlanning => return,
+            Self::Demolition | Self::CreatePath => return,
             Self::Folder
             | Self::Preview
             | Self::AddToCanvas
@@ -428,13 +424,9 @@ fn spawn_menu(commands: &mut Commands, font: &TextFont, ink: Color, stone: bool)
                 );
                 #[cfg(not(target_arch = "wasm32"))]
                 let actions = actions.chain(
-                    [
-                        Action::Demolition,
-                        Action::CreatePath,
-                        Action::FeaturePlanning,
-                    ]
-                    .into_iter()
-                    .filter(|_| !stone),
+                    [Action::Demolition, Action::CreatePath]
+                        .into_iter()
+                        .filter(|_| !stone),
                 );
                 let actions = actions.chain(
                     [Action::SaveConnection, Action::RemoveConnection]
@@ -500,11 +492,9 @@ pub(super) fn update(
         Option<Res<canvas::Canvas>>,
         Option<ResMut<connections::Connections>>,
     ),
-    #[cfg(not(target_arch = "wasm32"))] (mut demolition, mut create_path, mut construction, party): (
+    #[cfg(not(target_arch = "wasm32"))] (mut demolition, mut create_path): (
         Option<ResMut<demolition::Demolition>>,
         Option<ResMut<create_path::CreatePath>>,
-        Option<ResMut<feature_construction::Construction>>,
-        Option<Res<review_party::Party>>,
     ),
     #[cfg(target_arch = "wasm32")] (touch, windows): (
         Res<browser_touch::Touch>,
@@ -528,15 +518,6 @@ pub(super) fn update(
         (create_path.is_some() && repo.0.is_worktree()).then_some(Action::CreatePath);
     #[cfg(target_arch = "wasm32")]
     let create_action = None;
-    #[cfg(not(target_arch = "wasm32"))]
-    let planning_action = (construction.is_some()
-        && party
-            .as_ref()
-            .is_none_or(|party| party.chat_room().is_none())
-        && repo.0.is_worktree())
-    .then_some(Action::FeaturePlanning);
-    #[cfg(target_arch = "wasm32")]
-    let planning_action = None;
     let right_click = mouse.just_pressed(MouseButton::Right) || keyboard_menu(&keys);
     #[cfg(target_arch = "wasm32")]
     let right_click = right_click || touch.context.is_some();
@@ -568,7 +549,6 @@ pub(super) fn update(
             .filter(|action| action.available(aimed, &search, review.can_paint, focus.available))
             .chain(demolition_action)
             .chain(create_action)
-            .chain(planning_action)
             .chain(connection_action);
         menu.select(&wheel, &keys, available.clone().count());
         let click = mouse.just_pressed(MouseButton::Left);
@@ -594,7 +574,6 @@ pub(super) fn update(
                 || hovered.is_some() && hovered == connection_action
                 || hovered.is_some() && hovered == demolition_action
                 || hovered.is_some() && hovered == create_action
-                || hovered.is_some() && hovered == planning_action
             {
                 hovered
             } else if confirm {
@@ -646,13 +625,6 @@ pub(super) fn update(
                     }
                     menu.close();
                 }
-                #[cfg(not(target_arch = "wasm32"))]
-                Action::FeaturePlanning => {
-                    if let Some(construction) = construction.as_deref_mut() {
-                        construction.open();
-                    }
-                    menu.close();
-                }
                 action => {
                     action.choose(&mut menu, &mut picker, &mut review, &mut search, &mut focus)
                 }
@@ -681,7 +653,6 @@ pub(super) fn update(
         })
         .chain(demolition_action)
         .chain(create_action)
-        .chain(planning_action)
         .chain(menu.connection_action(connections.as_deref()))
         .collect::<Vec<_>>();
     view.draw(&menu, &available, viewport, focus.enabled);

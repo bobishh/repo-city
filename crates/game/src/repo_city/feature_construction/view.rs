@@ -1,8 +1,8 @@
 use super::*;
 use bevy::{
-    input_focus::{FocusCause, InputFocus, tab_navigation::TabIndex},
+    input::mouse::MouseScrollUnit,
+    input_focus::{InputFocus, tab_navigation::TabIndex},
     text::EditableText,
-    window::CursorGrabMode,
 };
 
 const MUTED: Color = Color::srgb_u8(153, 182, 191);
@@ -10,14 +10,16 @@ const ALERT: Color = Color::srgb_u8(254, 166, 112);
 const RED: Color = Color::srgb_u8(224, 52, 45);
 const YELLOW: Color = Color::srgb_u8(249, 191, 44);
 
-pub(super) struct Form {
-    panel: Entity,
+#[derive(Component)]
+pub(crate) struct Form {
     field: Entity,
     status: Entity,
     controls: Entity,
     body: Entity,
     drawn: Option<(u64, u64)>,
     controls_version: Option<u64>,
+    controls_tab: i32,
+    agents: Vec<(String, String)>,
     next_draw: f64,
 }
 
@@ -32,7 +34,6 @@ pub(super) enum Action {
     PlanningActivity,
     Inspect(u64),
     Permission(bool),
-    Close,
 }
 
 impl native_panel::Actions<Action> for Construction {
@@ -41,59 +42,75 @@ impl native_panel::Actions<Action> for Construction {
     }
 }
 
-fn form(commands: &mut Commands, focus: &mut InputFocus) -> Form {
-    let panel = native_panel::panel(commands, "Feature Planning", 680.);
+#[derive(Component)]
+pub(crate) struct FeatureBody;
+
+pub(crate) fn spawn(parent: &mut ChildSpawnerCommands, tab: &mut i32) -> Entity {
     let mut fields = None;
-    commands.entity(panel).with_children(|content| {
-        let field = native_panel::input(content, "Goal or revision request", "", 0, true);
-        let status = content
-            .spawn((
-                Text::default(),
-                native_panel::panel_font(),
-                TextColor(native_panel::INK),
-                Node {
-                    min_height: px(40.),
-                    ..default()
-                },
-            ))
-            .id();
-        let controls = content
-            .spawn(Node {
-                flex_wrap: FlexWrap::Wrap,
-                column_gap: px(7.),
-                row_gap: px(7.),
-                min_height: px(34.),
-                ..default()
-            })
-            .id();
-        let body = content
-            .spawn((
-                ScrollPosition::default(),
-                tablet_scroll::Area,
-                Node {
-                    height: px(320.),
-                    min_height: px(0.),
-                    overflow: Overflow::scroll_y(),
-                    flex_direction: FlexDirection::Column,
+    let view = parent
+        .spawn(Node {
+            flex_grow: 1.,
+            min_height: px(0.),
+            width: percent(100.),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(9.),
+            ..default()
+        })
+        .with_children(|content| {
+            let field = native_panel::input(content, "Goal or revision request", "", *tab, true);
+            *tab += 1;
+            let controls = content
+                .spawn(Node {
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: px(7.),
                     row_gap: px(7.),
+                    min_height: px(34.),
+                    flex_shrink: 0.,
                     ..default()
-                },
-            ))
-            .id();
-        fields = Some((field, status, controls, body));
-        focus.set(field, FocusCause::Navigated);
-    });
+                })
+                .id();
+            let status = content
+                .spawn((
+                    Text::default(),
+                    native_panel::panel_font(),
+                    TextColor(native_panel::INK),
+                    Node {
+                        min_height: px(26.),
+                        flex_shrink: 0.,
+                        ..default()
+                    },
+                ))
+                .id();
+            let body = content
+                .spawn((
+                    FeatureBody,
+                    ScrollPosition::default(),
+                    Node {
+                        flex_grow: 1.,
+                        min_height: px(0.),
+                        overflow: Overflow::scroll_y(),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(7.),
+                        ..default()
+                    },
+                ))
+                .id();
+            fields = Some((field, status, controls, body));
+        })
+        .id();
     let (field, status, controls, body) = fields.expect("feature form controls");
-    Form {
-        panel,
+    parent.commands().entity(view).insert(Form {
         field,
         status,
         controls,
         body,
         drawn: None,
         controls_version: None,
+        controls_tab: *tab,
+        agents: Vec::new(),
         next_draw: 0.,
-    }
+    });
+    field
 }
 
 pub(crate) fn update(
@@ -105,44 +122,43 @@ pub(crate) fn update(
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
     mut fields: Query<&mut EditableText>,
-    parents: Query<&ChildOf>,
-    mut focus: ResMut<InputFocus>,
-    mut pilot: Query<&mut Pilot, PlayerCamera>,
-    mut cursor: Query<&mut bevy::window::CursorOptions, With<PrimaryWindow>>,
+    mut forms: Query<&mut Form>,
+    (focus, wheel, mut bodies): (
+        Res<InputFocus>,
+        Res<AccumulatedMouseScroll>,
+        Query<(&mut ScrollPosition, &ComputedNode), With<FeatureBody>>,
+    ),
 ) {
     let checkout = repo.0.is_worktree().then(|| repo.0.root.clone());
     if checkout != state.checkout {
-        close(&mut state, &mut commands, &mut focus, &parents);
         state.set_checkout(checkout);
+        state.action = None;
     }
     state.notifications();
-    if party.chat_room().is_some() && state.form.is_some() {
-        close(&mut state, &mut commands, &mut focus, &parents);
-    }
-    if std::mem::take(&mut state.requested)
-        && state.checkout.is_some()
-        && state.form.is_none()
-        && party.chat_room().is_none()
-    {
-        state.form = Some(form(&mut commands, &mut focus));
-        if let Ok(mut pilot) = pilot.single_mut() {
-            pilot.captured = false;
-            pilot.firing = false;
-            pilot.fire_ready = false;
-            pilot.shot = false;
-        }
-        if let Ok(mut cursor) = cursor.single_mut() {
-            cursor.grab_mode = CursorGrabMode::None;
-            cursor.visible = true;
-        }
-    }
-    let Some(field) = state.form.as_ref().map(|form| form.field) else {
+    let Ok(mut form) = forms.single_mut() else {
         return;
     };
-    let action = state.action.take();
-    if keys.just_pressed(KeyCode::Escape) || matches!(action, Some(Action::Close)) {
-        close(&mut state, &mut commands, &mut focus, &parents);
-        return;
+    let field = form.field;
+    let available = state.checkout.is_some() && party.chat_room().is_none();
+    let action = state.action.take().filter(|_| available);
+    if let Ok((mut scroll, node)) = bodies.get_mut(form.body) {
+        let scale = if wheel.unit == MouseScrollUnit::Line {
+            34.
+        } else {
+            1.
+        };
+        let page = if focus.get() == Some(field) {
+            0.
+        } else {
+            let step = i32::from(keys.just_pressed(KeyCode::PageDown))
+                - i32::from(keys.just_pressed(KeyCode::PageUp));
+            node.size().y * node.inverse_scale_factor() * 0.9 * step as f32
+        };
+        let range = tablet_scroll::range(node);
+        let y = (scroll.y - wheel.delta.y * scale + page).clamp(0., range);
+        if scroll.y != y {
+            scroll.y = y;
+        }
     }
     if let Some(action) = action {
         let value = fields
@@ -166,10 +182,7 @@ pub(crate) fn update(
                     .run
                     .as_ref()
                     .ok_or("The harness is unavailable.")
-                    .and_then(|run| {
-                        run.interrupt()
-                            .map_err(|_| "Could not stop the Codex turn.")
-                    })
+                    .and_then(|run| run.interrupt().map_err(|_| "Could not stop the agent."))
                     .map_err(str::to_owned);
                 state.stopping = result.is_ok();
                 result
@@ -193,7 +206,6 @@ pub(crate) fn update(
                 state.show_documents = !state.show_documents;
                 Ok(())
             }
-            Action::Close => unreachable!("close is handled above"),
         };
         state.error = result.err().unwrap_or_default();
         if matches!(action, Action::Plan | Action::Approve(_) | Action::Start) {
@@ -204,9 +216,10 @@ pub(crate) fn update(
     }
     draw(
         &mut commands,
-        &mut state,
+        &mut form,
+        &state,
         &repo.0,
-        &agent,
+        available,
         time.elapsed_secs_f64(),
     );
 }
@@ -225,18 +238,6 @@ fn approve(state: &mut Construction, accept: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn close(
-    state: &mut Construction,
-    commands: &mut Commands,
-    focus: &mut InputFocus,
-    parents: &Query<&ChildOf>,
-) {
-    if let Some(form) = state.form.take() {
-        native_panel::close(commands, form.panel, focus, parents);
-    }
-    state.action = None;
-}
-
 fn button(parent: &mut ChildSpawnerCommands, title: &str, action: Action, index: i32) {
     let control = native_panel::button::<_, Construction>(parent, title, native_panel::INK, action);
     parent.commands().entity(control).insert(TabIndex(index));
@@ -244,26 +245,26 @@ fn button(parent: &mut ChildSpawnerCommands, title: &str, action: Action, index:
 
 fn draw(
     commands: &mut Commands,
-    state: &mut Construction,
+    form: &mut Form,
+    state: &Construction,
     repo: &Repository,
-    agent: &agent_session::Session,
+    available: bool,
     now: f64,
 ) {
-    let Some(form) = &state.form else { return };
     let controls_version = state
         .version
         .wrapping_mul(2)
-        .wrapping_add(u64::from(agent.provider() == agent_engine::CODEX));
+        .wrapping_add(u64::from(available));
     let redraw_controls = form.controls_version != Some(controls_version);
     if redraw_controls {
-        let eligible = agent.provider() == agent_engine::CODEX;
         let feature = &state.feature;
-        let status = if !state.error.is_empty() {
+        let tab = form.controls_tab;
+        let status = if !available {
+            "Open a solo live worktree to plan features.".into()
+        } else if !state.error.is_empty() {
             state.error.clone()
-        } else if !eligible && !feature.phase.active() {
-            "Select Codex in VibePad settings to run feature subagents.".into()
         } else if state.stopping {
-            "Stopping Codex…".into()
+            "Stopping agents…".into()
         } else {
             feature.status.clone()
         };
@@ -272,32 +273,35 @@ fn draw(
             .entity(form.controls)
             .despawn_children()
             .with_children(|controls| {
+                if !available {
+                    return;
+                }
                 if feature.phase.active() {
                     if !state.stopping {
-                        button(controls, "Stop work", Action::Stop, 1);
+                        button(controls, "Stop work", Action::Stop, tab + 1);
                     }
-                } else if eligible {
+                } else {
                     let title = match feature.phase {
-                        Phase::Draft | Phase::Complete => "Ask Architect",
+                        Phase::Draft | Phase::Complete => "Send goal",
                         Phase::Blocked if feature.approval.is_none() => "Retry Architect",
                         _ => "Request revision",
                     };
-                    button(controls, title, Action::Plan, 1);
+                    button(controls, title, Action::Plan, tab + 1);
                     if feature.phase == Phase::Review {
                         button(
                             controls,
                             "Approve plan",
                             Action::Approve(feature.revision),
-                            2,
+                            tab + 2,
                         );
                     }
                     if feature.approval == Some(feature.revision) {
                         match feature.phase {
                             Phase::Approved => {
-                                button(controls, "Start construction", Action::Start, 3)
+                                button(controls, "Start construction", Action::Start, tab + 3)
                             }
                             Phase::Blocked => {
-                                button(controls, "Restart construction", Action::Start, 3)
+                                button(controls, "Restart construction", Action::Start, tab + 3)
                             }
                             _ => {}
                         }
@@ -309,19 +313,18 @@ fn draw(
                     } else {
                         "Show repository documents"
                     };
-                    button(controls, label, Action::Documents, 4);
+                    button(controls, label, Action::Documents, tab + 4);
                     let label = if state.show_activity {
                         "Hide harness activity"
                     } else {
                         "Harness activity"
                     };
-                    button(controls, label, Action::Activity, 5);
+                    button(controls, label, Action::Activity, tab + 5);
                 }
                 if !state.approvals.is_empty() {
-                    button(controls, "Approve once", Action::Permission(true), 6);
-                    button(controls, "Reject", Action::Permission(false), 7);
+                    button(controls, "Approve once", Action::Permission(true), tab + 6);
+                    button(controls, "Reject", Action::Permission(false), tab + 7);
                 }
-                button(controls, "Close", Action::Close, 8);
             });
     }
     let activity_version = state
@@ -329,22 +332,27 @@ fn draw(
         .and_then(|run| run.inspect(|state| state.timeline.version))
         .unwrap_or(0);
     let stamp = (controls_version, activity_version);
-    let body_redrawn = form.drawn != Some(stamp) && (redraw_controls || now >= form.next_draw);
+    let agents = if available {
+        state.roster()
+    } else {
+        Vec::new()
+    };
+    let body_redrawn = (form.drawn != Some(stamp) || form.agents != agents)
+        && (redraw_controls || now >= form.next_draw);
     if body_redrawn {
         commands
             .entity(form.body)
             .despawn_children()
             .with_children(|parent| {
-                draw_body(parent, state, repo);
+                if available {
+                    draw_body(parent, state, repo, &agents, form.controls_tab);
+                }
             });
+        form.drawn = Some(stamp);
+        form.agents = agents;
+        form.next_draw = now + 0.25;
     }
-    if let Some(form) = &mut state.form {
-        form.controls_version = Some(controls_version);
-        if body_redrawn {
-            form.drawn = Some(stamp);
-            form.next_draw = now + 0.25;
-        }
-    }
+    form.controls_version = Some(controls_version);
 }
 
 struct Activity {
@@ -356,19 +364,48 @@ struct Activity {
     files: Vec<agent_engine::activity::Location>,
 }
 
-fn draw_body(parent: &mut ChildSpawnerCommands, state: &Construction, repo: &Repository) {
+fn draw_body(
+    parent: &mut ChildSpawnerCommands,
+    state: &Construction,
+    repo: &Repository,
+    agents: &[(String, String)],
+    tab: i32,
+) {
     if let Some(approval) = state.approvals.first() {
         native_panel::text(parent, &approval.description(), ALERT);
     }
     let feature = &state.feature;
-    if !feature.goal.is_empty() {
-        native_panel::text(parent, &feature.goal, native_panel::INK);
+    if feature.goal.is_empty() {
+        return;
+    }
+    native_panel::text(parent, &feature.goal, native_panel::INK);
+    let status = feature.plan.as_ref().map_or_else(
+        || feature.phase.label().to_owned(),
+        |plan| {
+            let done = feature
+                .reports
+                .values()
+                .filter(|report| report.state == Status::Done)
+                .count();
+            format!(
+                "{} · {done}/{} complete",
+                feature.phase.label(),
+                plan.tasks.len()
+            )
+        },
+    );
+    native_panel::text(parent, &status, native_panel::INK);
+    if !agents.is_empty() {
+        native_panel::text(parent, "Agents", native_panel::INK);
+        for (role, status) in agents {
+            native_panel::text(parent, &format!("{role} · {status}"), MUTED);
+        }
     }
     if let Some(plan) = &feature.plan {
         let heading = if feature.phase == Phase::Planning {
             "Previous checklist".to_owned()
         } else {
-            format!("Plan {} · {}", feature.revision, feature.phase.label())
+            format!("Plan {}", feature.revision)
         };
         native_panel::text(parent, &heading, native_panel::INK);
         for constraint in &plan.constraints {
@@ -393,7 +430,7 @@ fn draw_body(parent: &mut ChildSpawnerCommands, state: &Construction, repo: &Rep
             native_panel::text(parent, &task.scope, MUTED);
             native_panel::text(parent, &task.acceptance, MUTED);
             if let Some(report) = report {
-                native_panel::text(parent, &format!("Foreman · {}", report.evidence), ink);
+                native_panel::text(parent, &report.evidence, ink);
             }
         }
     }
@@ -406,7 +443,7 @@ fn draw_body(parent: &mut ChildSpawnerCommands, state: &Construction, repo: &Rep
         } else {
             "Show Architect activity"
         };
-        button(parent, label, Action::PlanningActivity, 9);
+        button(parent, label, Action::PlanningActivity, tab + 9);
     }
     let history = if state.show_planning_activity {
         &state.planning_history
@@ -418,7 +455,7 @@ fn draw_body(parent: &mut ChildSpawnerCommands, state: &Construction, repo: &Rep
     } else if state.feature.phase.active() {
         native_panel::text(
             parent,
-            "Live harness events. Child history is checked at the end of the run.",
+            "Waiting for events from the selected provider.",
             MUTED,
         );
     } else {
@@ -428,59 +465,38 @@ fn draw_body(parent: &mut ChildSpawnerCommands, state: &Construction, repo: &Rep
             MUTED,
         );
     }
-    let (coverage, entries) = state
+    let entries = state
         .activity_run()
         .and_then(|run| {
             run.inspect(|projection| {
-                let coverage = (projection.child_events.len(), projection.agents.len());
-                let entries = projection
+                projection
                     .timeline
                     .entries
                     .iter()
                     .rev()
                     .take(24)
-                    .map(|entry| {
-                        let owner = if projection.dialogue.thread.as_deref()
-                            == Some(entry.thread.as_str())
-                        {
-                            "Coordinator"
-                        } else {
-                            projection
-                                .assignments
-                                .get(&entry.thread)
-                                .map(String::as_str)
-                                .unwrap_or("Subagent")
-                        };
-                        Activity {
-                            serial: entry.serial,
-                            owner: owner.to_owned(),
-                            title: entry.details.title.clone(),
-                            body: entry.details.body.clone(),
-                            phase: entry.phase.label(),
-                            files: entry.details.locations.clone(),
-                        }
+                    .map(|entry| Activity {
+                        serial: entry.serial,
+                        owner: projection
+                            .assignments
+                            .get(&entry.thread)
+                            .cloned()
+                            .unwrap_or_else(|| "Subagent".into()),
+                        title: entry.details.title.clone(),
+                        body: entry.details.body.clone(),
+                        phase: entry.phase.label(),
+                        files: entry.details.locations.clone(),
                     })
-                    .collect::<Vec<_>>();
-                (coverage, entries)
+                    .collect::<Vec<_>>()
             })
         })
         .unwrap_or_default();
-    if coverage.1 > 0 {
-        native_panel::text(
-            parent,
-            &format!(
-                "Events available from {} of {} child threads.",
-                coverage.0, coverage.1
-            ),
-            MUTED,
-        );
-    }
     for (index, event) in entries.into_iter().enumerate() {
         button(
             parent,
             &format!("{} · {} · {}", event.owner, event.phase, event.title),
             Action::Inspect(event.serial),
-            index as i32 + 10,
+            tab + 10 + index as i32,
         );
         if state.inspect == Some(event.serial) {
             if !event.body.is_empty() {

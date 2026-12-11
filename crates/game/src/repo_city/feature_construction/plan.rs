@@ -1,6 +1,6 @@
-use crate::agent_engine::feature::{Report, ReportState};
+use super::run::{Report, ReportState, Task as RunTask, json_answer};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,7 +135,7 @@ impl Feature {
 
 impl Plan {
     pub fn read(answer: &str) -> Result<Self, String> {
-        let plan: Self = serde_json::from_str(answer).map_err(|error| {
+        let plan: Self = serde_json::from_str(json_answer(answer)).map_err(|error| {
             format!("The Architect did not return a readable checklist: {error}")
         })?;
         if plan.tasks.is_empty() || plan.tasks.len() > 12 || plan.constraints.len() > 12 {
@@ -175,46 +175,32 @@ impl Plan {
     }
 }
 
-pub(super) fn schema(planning: bool) -> Value {
-    if !planning {
-        return json!({"type":"object", "additionalProperties":false,
-            "required":["summary"], "properties":{"summary":{"type":"string"}}});
-    }
-    json!({
-        "type":"object","additionalProperties":false,"required":["tasks","constraints"],
-        "properties":{
-            "constraints":{"type":"array","items":{"type":"string"}},
-            "tasks":{"type":"array","items":{
-                "type":"object","additionalProperties":false,
-                "required":["title","scope","acceptance","prerequisites"],
-                "properties":{
-                    "title":{"type":"string"},
-                    "scope":{"type":"string"},
-                    "acceptance":{"type":"string"},
-                    "prerequisites":{"type":"array","items":{"type":"string"}}
-                }
-            }}
-        }
-    })
-}
-
 pub(super) fn planning_prompt(feature: &Feature, revision_request: &str) -> String {
     let context = json!({
-        "goal":feature.goal, "previous_plan":feature.plan, "revision_request":revision_request,
+        "goal": feature.goal, "previous_plan": feature.plan, "revision_request": revision_request,
     });
     format!(
-        "Coordinate the requested Repo City plan. Spawn exactly one dedicated Architect subagent. Its spawn message MUST start on the first line with \"Repo City assignment: Architect\". Include the goal and revision request. Require the Architect to begin its first visible update and its final answer with that same exact first line so the City can attribute the verified child. Ask it to inspect the checkout and relevant work already in progress, identify affected areas, scope conflicts, architecture and repository constraints, and give concrete acceptance criteria for a proposed plan. Wait for its completion and base your final JSON on its findings. Use 1 to 12 items ordered by dependency. Item IDs are task-1, task-2, etc. A prerequisite can only refer to an earlier item. Independent items should have disjoint write scopes and empty or satisfied prerequisites. Report unresolved constraints plainly. Write the checklist in the goal’s language. This is a read-only planning run.\n\nFeature data:\n{context}"
+        "You are the Architect for this Repo City feature. Inspect the checkout and relevant work already in progress. Identify affected areas, scope conflicts and repository constraints. Return only a JSON object with a constraints array of strings and a tasks array. Each task has title, scope, acceptance and prerequisites (an array of task IDs). Use one to twelve tasks ordered by dependency. Task IDs are task-1, task-2 and so on. A prerequisite can only refer to an earlier task. Independent tasks may run concurrently, so keep their write scopes disjoint. Write in the goal’s language. This is a read-only planning run. Do not edit files.\n\nFeature data:\n{context}"
     )
 }
 
-pub(super) fn construction_prompt(feature: &Feature) -> String {
-    let context = json!({
-        "goal":feature.goal, "approved_revision":feature.approval, "plan":feature.plan,
-        "previous_reports":feature.reports,
-    });
-    format!(
-        "Coordinate only this approved Repo City feature in the current worktree. Respect repository instructions and preserve pre-existing changes. Do not commit, push or deploy. Spawn exactly one Foreman before starting Workers. Start the Foreman spawn message with the exact first line \"Repo City assignment: Foreman\". Tell every subagent to begin its first visible update and its final answer with its assignment line, so the City can attribute the verified child as soon as its output arrives. Give the Foreman the approved plan and ask it to monitor changes, inspect verification evidence, and report a status and evidence against each numbered task. The Foreman may read and test. Give each task a dedicated Worker; the exact first line of its spawn message is \"Repo City assignment: Worker task-1\", substituting its real task ID. Dispatch independent, non-overlapping tasks concurrently when prerequisites allow. Provide each Worker its own approved scope and acceptance check. Task IDs follow checklist order. Use the existing approval rules. Ask the Foreman for short plain-text evidence lines. Relay each evidence line verbatim as the evidence argument to report_feature_task, with the actual Foreman thread ID. Relay blockers as soon as known. When the Foreman returns before the Workers finish, follow up with the same Foreman instead of creating another. Send the final report for each approved task while the Foreman result is current. Get a final Foreman assessment with evidence across every task before your final JSON summary. Do not mark anything done when the evidence is missing or the applicable checks fail.\n\nApproved feature data:\n{context}"
-    )
+pub(super) fn construction_request(feature: &Feature) -> (String, Vec<RunTask>) {
+    let plan = feature.plan.as_ref().expect("approved plan");
+    let context =
+        json!({ "goal": feature.goal, "approved_revision": feature.approval, "plan": plan });
+    let foreman = format!(
+        "You are the Foreman for this Repo City feature. Read the approved plan, inspect relevant source and identify the existing conditions and verification checks. This is a read-only role. Do not edit files. Return a short baseline. After implementation, you will receive the Workers' outcomes and verify their work.\n\nApproved feature:\n{context}"
+    );
+    let workers = plan.tasks.iter().enumerate().map(|(index, task)| {
+        let id = task_id(index);
+        let scope = json!({ "goal": feature.goal, "constraints": plan.constraints, "task_id": id, "task": task });
+        RunTask {
+            id,
+            prompt: format!("Implement the assigned Repo City task and verify its acceptance checks. Stay inside its approved write scope. Preserve existing changes and changes from other Workers. Do not commit, push or deploy. Report what you changed and what you checked.\n\nApproved task:\n{scope}"),
+            prerequisites: task.prerequisites.clone(),
+        }
+    }).collect();
+    (foreman, workers)
 }
 
 #[cfg(test)]
@@ -238,14 +224,14 @@ mod tests {
         assert!(feature.start("worktree:other").is_err());
         feature.start("worktree:old").unwrap();
         assert_eq!(feature.plan.as_ref().unwrap().ids(), ["task-1", "task-2"]);
-        let prompt = construction_prompt(&feature);
-        assert!(prompt.contains("concurrently"));
-        assert!(prompt.contains("exactly one Foreman"));
+        let (foreman, workers) = construction_request(&feature);
+        assert!(foreman.contains("You are the Foreman"));
+        assert_eq!(workers.len(), 2);
+        assert!(workers.iter().all(|worker| worker.prerequisites.is_empty()));
         feature.apply_report(Report {
             task: "task-1".into(),
             state: ReportState::Blocked,
             evidence: "Index test failed".into(),
-            foreman: "foreman".into(),
         });
         assert_eq!(feature.reports["task-1"].state.label(), "Blocked");
         assert_eq!(feature.reports["task-1"].evidence, "Index test failed");

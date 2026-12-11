@@ -31,6 +31,7 @@ enum Update {
     Models(Result<super::models::Catalog, String>),
     Event(Event),
     Turn(Option<String>, &'static str),
+    TurnResult(Result<(), String>),
     Delta {
         id: String,
         text: String,
@@ -97,19 +98,27 @@ impl Engine for Adapter {
         for update in updates.try_iter().take(64) {
             match update {
                 Update::Models(models) => events.push(Event::Models(models)),
-                Update::Event(event) => events.push(event),
+                Update::Event(event) => {
+                    if let Event::Connected(session) = &event {
+                        projection.dialogue.thread = Some(session.clone());
+                    }
+                    events.push(event);
+                }
                 Update::Turn(turn, status) => {
                     if turn.is_none() {
                         projection.streaming_messages.clear();
                         if let Some(thread) = &projection.dialogue.thread {
                             projection.timeline.end_turn(thread);
                         }
+                    } else {
+                        projection.turn_result = None;
                     }
                     projection.turn = turn;
                     events.push(Event::Changed {
                         status: Some(status.into()),
                     });
                 }
+                Update::TurnResult(result) => projection.turn_result = Some(result),
                 Update::Delta { id, text } => {
                     projection.dialogue.message(&id, "assistant", &text, true);
                     projection.streaming_messages.insert(id);
@@ -371,7 +380,7 @@ fn run(
             return Err("Grok needs a CLI login. Run `grok login`, then reconnect.".into());
         }
     }
-    let servers = if provider == super::MUSE {
+    let servers = if provider == super::MUSE && start.role == super::RoleAccess::Chat {
         let executable = std::env::current_exe()
             .map_err(|error| format!("Could not locate Repo City's MCP server: {error}"))?;
         json!([{"name":"repo_city","command":executable,"args":["--notes-mcp","--repo",start.root],"env":[]}])
@@ -597,14 +606,23 @@ fn run(
             (Some("session/request_permission"), Some(id), Some(turn)) if in_session => {
                 turn.delivered(updates, Ok(()))?;
                 let token = id.to_string();
-                permissions.insert(
-                    token.clone(),
-                    Permission {
-                        id: id.clone(),
-                        allow: Permission::option(params, "allow_once"),
-                        reject: Permission::option(params, "reject_once"),
-                    },
-                );
+                let permission = Permission {
+                    id: id.clone(),
+                    allow: Permission::option(params, "allow_once"),
+                    reject: Permission::option(params, "reject_once"),
+                };
+                if start.role != super::RoleAccess::Chat
+                    && (start.role == super::RoleAccess::Review
+                        || start.approval_mode == super::ApprovalMode::Never)
+                {
+                    Permission::answer(
+                        permission,
+                        start.role == super::RoleAccess::Work,
+                        &mut wire,
+                    )?;
+                    continue;
+                }
+                permissions.insert(token.clone(), permission);
                 let tool = &params["toolCall"];
                 let command = tool
                     .pointer("/rawInput/command")
@@ -643,6 +661,16 @@ fn run(
                 let canceled = result
                     .as_ref()
                     .is_ok_and(|result| result["stopReason"] == "cancelled");
+                let result = result.map(|value| match value["stopReason"].as_str() {
+                    Some("end_turn") => Ok(()),
+                    Some("cancelled") => Err("Work stopped.".into()),
+                    Some(reason) => Err(format!("Agent stopped with {reason}.")),
+                    None => Err("Agent returned no completion reason.".into()),
+                });
+                send(
+                    updates,
+                    Update::TurnResult(result.clone().and_then(|result| result)),
+                )?;
                 let result = result.map(|_| ());
                 send(
                     updates,
@@ -745,6 +773,21 @@ fn project(
                 _ => Phase::Running,
             };
             let mut details = Details::new(kind, tool.title.unwrap_or_default());
+            if let Some(command) = value.pointer("/rawInput/command").and_then(Value::as_str) {
+                details.body.extend(command.chars().take(500));
+            }
+            if let Some(content) = value["content"].as_array() {
+                for text in content
+                    .iter()
+                    .take(6)
+                    .filter_map(|item| item.pointer("/content/text").and_then(Value::as_str))
+                {
+                    if !details.body.is_empty() {
+                        details.body.push('\n');
+                    }
+                    details.body.extend(text.chars().take(380));
+                }
+            }
             for position in tool.locations.into_iter().take(16) {
                 let Some(path) = repo_path(root, &position.path) else {
                     continue;
@@ -977,6 +1020,7 @@ sys.stdin.read()
                 approval_mode: super::super::ApprovalMode::Ask,
                 speaking: Arc::default(),
                 diagnostics: None,
+                role: super::super::RoleAccess::Chat,
             };
             let worker = thread::spawn(move || {
                 run(

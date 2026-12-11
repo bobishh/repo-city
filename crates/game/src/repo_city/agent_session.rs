@@ -322,11 +322,16 @@ impl Session {
 
     pub(super) fn feature_settings(
         &self,
-    ) -> Result<(Option<String>, agent_engine::ApprovalMode), String> {
-        if self.provider() != agent_engine::CODEX {
-            return Err("Select Codex in VibePad settings to run feature subagents.".into());
-        }
+    ) -> Result<
+        (
+            agent_engine::Provider,
+            Option<String>,
+            agent_engine::ApprovalMode,
+        ),
+        String,
+    > {
         Ok((
+            self.selected,
             models::preferred(self.selected)?,
             controls::Settings::load()?.approvals,
         ))
@@ -426,6 +431,7 @@ impl Session {
                     speaking: self.speaking.clone(),
                     diagnostics: repository_picker::settings_file()
                         .map(|path| path.with_file_name("voice-status.json")),
+                    role: agent_engine::RoleAccess::Chat,
                 },
             )?);
             self.models.begin();

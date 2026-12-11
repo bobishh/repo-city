@@ -127,28 +127,90 @@ fn run(world: &mut World) {
             return;
         }
         world
-            .resource_mut::<review_tablet::Tablet>()
-            .request_close();
-        let mut construction = world.resource_mut::<Construction>();
-        construction.feature.goal = "Keep the worktree index current".into();
-        construction.feature.revision = 1;
-        construction.feature.phase = Phase::Review;
-        construction.feature.status = "Review the plan before approving it.".into();
-        construction.feature.plan = Some(Plan::read(r#"{"constraints":[],"tasks":[{"title":"Index new source files","scope":"src/index.rs","acceptance":"New files appear in the city","prerequisites":[]},{"title":"Save display settings","scope":"src/settings.rs","acceptance":"Restart restores the setting","prerequisites":[]}]}"#).unwrap());
-        construction.open();
+            .resource_mut::<agent_session::Session>()
+            .select_provider(agent_engine::GROK)
+            .expect("select the disposable ACP fixture");
+        assert!(activate(world, "Features"));
     } else if step == 8 {
-        if !world.resource::<Construction>().blocks_controls() {
+        if world.resource::<review_tablet::Tablet>().page_name() != Some("features") {
             return;
         }
-        if !capture(world, "planning.png") {
+        let mut fields = world.query::<(&Name, &mut EditableText)>();
+        let Some((_, mut goal)) = fields
+            .iter_mut(world)
+            .find(|(name, _)| name.as_str() == "Goal or revision request")
+        else {
+            return;
+        };
+        goal.editor_mut()
+            .set_text("Keep the worktree index current");
+        if !activate(world, "Send goal") {
+            return;
+        }
+    } else if step == 9 {
+        let construction = world.resource::<Construction>();
+        if construction.feature.phase == Phase::Draft {
+            return;
+        }
+        assert!(
+            construction.feature.phase == Phase::Planning,
+            "ACP must leave time for a pending view"
+        );
+        let data = std::fs::read(settings(&root).expect("feature settings"))
+            .expect("goal persisted before reply");
+        let saved: Feature = serde_json::from_slice(&data).expect("saved feature");
+        assert_eq!(saved.goal, "Keep the worktree index current");
+    } else if step == 10 {
+        if world.resource::<Construction>().feature.phase == Phase::Blocked {
+            panic!("{}", world.resource::<Construction>().feature.status);
+        }
+        let visible = world
+            .query::<&Text>()
+            .iter(world)
+            .any(|text| text.0.contains("Index new source files"));
+        if !visible {
+            return;
+        }
+        if !world.resource::<Construction>().show_activity {
+            assert!(activate(world, "Harness activity"));
+            return;
+        }
+        let activity = world
+            .query::<&Text>()
+            .iter(world)
+            .any(|text| text.0.contains("Architect") && text.0.contains("Read README"));
+        if !activity || !capture(world, "planning.png", true) {
             return;
         }
         assert!(activate(world, "Approve plan"));
-    } else if step == 9 {
+    } else if step == 11 {
         if world.resource::<Construction>().feature.phase != Phase::Approved {
             return;
         }
-        assert!(activate(world, "Close"));
+        world
+            .resource_mut::<review_tablet::Tablet>()
+            .request_close();
+    } else if step == 12 {
+        if world.resource::<review_tablet::Tablet>().is_open() {
+            return;
+        }
+        world
+            .resource_mut::<review_tablet::Tablet>()
+            .open_page(review_tablet::Page::Features);
+    } else if step == 13 {
+        if world.resource::<review_tablet::Tablet>().page_name() != Some("features") {
+            return;
+        }
+        let visible = world
+            .query::<&Text>()
+            .iter(world)
+            .any(|text| text.0 == "Start construction");
+        if !visible {
+            return;
+        }
+        world
+            .resource_mut::<review_tablet::Tablet>()
+            .request_close();
         let mut construction = world.resource_mut::<Construction>();
         construction.feature.phase = Phase::Blocked;
         construction.show_documents = true;
@@ -167,37 +229,84 @@ fn run(world: &mut World) {
                 evidence: "Restart restored the setting".into(),
             },
         );
-    } else if matches!(step, 10 | 11) {
-        if world.resource::<Construction>().blocks_controls() {
+    } else if matches!(step, 14 | 15) {
+        if world.resource::<review_tablet::Tablet>().is_open() {
             return;
         }
         let boards = world
             .query::<(&Name, &Transform)>()
             .iter(world)
             .filter(|(name, _)| matches!(name.as_str(), "Chat board" | "Document board"))
-            .map(|(_, board)| board.translation)
+            .map(|(_, board)| *board)
             .collect::<Vec<_>>();
         if boards.len() != 2 {
             return;
         }
-        let midpoint = (boards[0] + boards[1]) / 2.;
+        let midpoint = (boards[0].translation + boards[1].translation) / 2.;
+        let distance = boards.iter().map(|board| board.scale.x).fold(0., f32::max) * 1.60;
         let mut query = world.query_filtered::<&mut Transform, PlayerCamera>();
         let mut camera = query.single_mut(world).expect("city camera");
-        *camera = Transform::from_translation(midpoint + Vec3::new(0., -5., 74.))
+        *camera = Transform::from_xyz(midpoint.x, 3.2, midpoint.z + distance)
             .looking_at(midpoint, Vec3::Y);
-        let filename = if step == 10 {
+        let filename = if step == 14 {
             "documents.png"
         } else {
             "boards.png"
         };
-        if elapsed - world.resource::<Smoke>().started_step < 0.6 || !capture(world, filename) {
+        if elapsed - world.resource::<Smoke>().started_step < 0.6
+            || !capture(world, filename, false)
+        {
             return;
         }
         world.resource_mut::<Construction>().show_documents = false;
+    } else if step == 16 {
+        let origin = Transform::IDENTITY;
+        let repo = world.resource::<Repo>().0.clone();
+        let pose = world
+            .resource_mut::<city_navigation::Navigation>()
+            .open_project_map(origin, &repo, 1440. / 900., false, true);
+        let mut camera = world.query_filtered::<&mut Transform, PlayerCamera>();
+        *camera.single_mut(world).expect("city camera") = pose;
+        assert!(
+            repo.files.len() >= 3_000,
+            "provide at least 3,000 visible files in the smoke checkout"
+        );
+        if elapsed - world.resource::<Smoke>().started_step < 0.6
+            || !capture(world, "map.png", false)
+        {
+            return;
+        }
+    } else if step == 17 {
+        world
+            .resource_mut::<review_tablet::Tablet>()
+            .open_page(review_tablet::Page::Features);
+    } else if step == 18 {
+        if world.resource::<review_tablet::Tablet>().page_name() != Some("features") {
+            return;
+        }
+        let mut fields = world.query::<(&Name, &mut EditableText)>();
+        let Some((_, mut goal)) = fields
+            .iter_mut(world)
+            .find(|(name, _)| name.as_str() == "Goal or revision request")
+        else {
+            return;
+        };
+        goal.editor_mut().set_text("Fixture failure");
+        if !activate(world, "Request revision") {
+            return;
+        }
+    } else if step == 19 {
+        let feature = &world.resource::<Construction>().feature;
+        if feature.phase != Phase::Blocked || !feature.status.contains("refusal") {
+            return;
+        }
+        if !capture(world, "blocked.png", true) {
+            return;
+        }
     } else {
         std::fs::write(
             world.resource::<Smoke>().output.join("passed.txt"),
-            "Created a folder, rejected a collision with the path preserved, and applied code to a new file. Approved the plan and rendered the planning, README, and blocked board views.",
+            "Created a folder, rejected a collision with the path preserved, and applied code to a new file. Submitted a goal through ACP, approved the plan, reopened Features, and captured the boards, full map and a blocked revision.",
         ).expect("feature smoke result");
         world.write_message(AppExit::Success);
         return;
@@ -227,15 +336,19 @@ fn activate(world: &mut World, label: &str) -> bool {
     target.is_some()
 }
 
-fn capture(world: &mut World, filename: &str) -> bool {
+fn capture(world: &mut World, filename: &str, tablet: bool) -> bool {
     let mut state = world.resource_mut::<Smoke>();
     if std::mem::take(&mut state.rendered) {
         return true;
     }
     let step = state.step;
     let path = state.output.join(filename);
-    let target = if let Some(target) = state.image.clone() {
-        target
+    let target = if tablet {
+        world
+            .resource::<tablet_display::Display>()
+            .smoke_screenshot()
+    } else if let Some(target) = state.image.clone() {
+        Screenshot::image(target)
     } else {
         let target = world
             .resource_mut::<Assets<Image>>()
@@ -256,7 +369,7 @@ fn capture(world: &mut World, filename: &str) -> bool {
         return false;
     };
     if world.query::<&Screenshot>().iter(world).next().is_none() {
-        world.spawn(Screenshot::image(target)).observe(
+        world.spawn(target).observe(
             move |event: On<ScreenshotCaptured>, mut state: ResMut<Smoke>| {
                 if state.step == step {
                     let image = event

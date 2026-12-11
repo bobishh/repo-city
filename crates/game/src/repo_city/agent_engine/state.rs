@@ -34,6 +34,7 @@ pub(crate) struct Projection {
     pub dialogue: Dialogue,
     pub streaming_messages: HashSet<String>,
     pub turn: Option<String>,
+    pub turn_result: Option<Result<(), String>>,
     pub presence: Vec<Presence>,
     pub activity: Option<FileActivity>,
     pub agents: HashMap<String, String>,

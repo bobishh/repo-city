@@ -622,19 +622,20 @@ integration is native-only; the deployed browser does not start local agents.
 
 ### Plan and build a feature
 
-Open a live worktree in the City, select Codex as the agent provider, then
-right-click and choose **Feature Planning…**. Enter a goal and ask the Architect
-to review it. Review the checklist, affected areas and acceptance checks.
-Request a revision or approve the current plan. **Start construction** starts
-the coordinator, one Foreman and Workers assigned to the approved tasks.
+Open a solo live worktree and choose **Features** in VibePad. Enter a goal and
+select **Send goal**. The tab saves the feature immediately and shows the
+Architect's progress through the agent provider selected in VibePad settings.
+Review the checklist and acceptance checks, then approve the current plan.
+**Start construction** runs one Foreman and schedules Workers as their approved
+tasks become ready. Reopen **Features** to see the goal, task status, and agents.
 
 The document board shows the goal, checklist and blockers. Choose
-**Show repository documents** in Feature Planning to return to the README or
-staged document. Red and yellow helmets identify observed Foreman and Worker
-activity at files. **Harness activity** shows the available commands, tool
-calls, edits and child-thread history. Select an available source link to fly.
-The plan and Foreman reports are saved locally for this worktree. The activity
-view shows any gaps in the current harness session.
+**Show repository documents** on the Features tab to return to the README or
+staged document. The Chat and Documents boards have street and rooftop displays
+on the project map. Red and yellow helmets identify observed Foreman and Worker
+activity at files. **Harness activity** shows the events supplied by the selected
+provider. Select a recorded source link to fly to it. Repo City saves the plan
+and Foreman reports locally for the active worktree.
 
 ## Sound and preferences
 

@@ -27,6 +27,7 @@ impl Projection {
                 );
                 if primary {
                     self.turn = Some(id);
+                    self.turn_result = None;
                     self.status = "Working".into();
                 }
             }
@@ -53,6 +54,11 @@ impl Projection {
                     .record(&thread, &format!("turn:{id}"), details, phase);
                 if primary {
                     self.turn = None;
+                    self.turn_result = Some(if interrupted {
+                        Err("Work stopped.".into())
+                    } else {
+                        error.clone().map_or(Ok(()), Err)
+                    });
                     self.streaming_messages.clear();
                     self.status = if interrupted {
                         "Work stopped".into()

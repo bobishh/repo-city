@@ -1061,15 +1061,11 @@ pub(super) fn measured_link(
                  references: Query<&Reference>,
                  repo: Res<Repo>,
                  mut navigation: ResMut<Navigation>,
-                 mut tablet: ResMut<review_tablet::Tablet>,
-                 mut construction: Option<ResMut<feature_construction::Construction>>| {
+                 mut tablet: ResMut<review_tablet::Tablet>| {
                     if let Ok(reference) = references.get(event.entity)
                         && navigation.follow(&reference.0, &repo.0)
                     {
                         tablet.request_close();
-                        if let Some(construction) = construction.as_deref_mut() {
-                            construction.request_close();
-                        }
                     }
                 },
             ),
