@@ -370,6 +370,30 @@ mod tests {
     }
 
     #[test]
+    fn worktree_inventory_keeps_source_changes_and_excludes_generated_work() {
+        let fixture = AssetFixture::new("ignored-work");
+        let generated = fixture.0.join(".work");
+        fs::create_dir(&generated).unwrap();
+        for index in 0..2_899 {
+            fs::write(generated.join(format!("artifact-{index}.txt")), "generated").unwrap();
+        }
+        fs::write(fixture.0.join(".gitignore"), "/.work/\n").unwrap();
+        fs::write(fixture.0.join("new-source.rs"), "fn example() {}\n").unwrap();
+
+        let snapshot = Repository::open_worktree(&fixture.0).unwrap();
+        assert_eq!(snapshot.files.len(), 3);
+        let mut changed = snapshot
+            .files
+            .iter()
+            .filter(|file| file.change != Change::Unchanged)
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>();
+        changed.sort_unstable();
+        assert_eq!(changed, [".gitignore", "new-source.rs"]);
+        assert!(generated.join("artifact-2898.txt").is_file());
+    }
+
+    #[test]
     fn create_path_indexes_new_files_and_preserves_existing_entries() {
         let fixture = AssetFixture::new("create-path");
         let frozen = Repository::open(&fixture.0, "HEAD").unwrap();
