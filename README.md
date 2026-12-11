@@ -631,8 +631,9 @@ tasks become ready. Reopen **Features** to see the goal, task status, and agents
 
 The document board shows the goal, checklist and blockers. Choose
 **Show repository documents** on the Features tab to return to the README or
-staged document. The Chat and Documents boards have street and rooftop displays
-on the project map. The Foreman reviews the checklist at the reported facade.
+staged document. Chat and Documents appear as live writing in the sky and
+above the full project map. Aim at either display or hover over it to scroll.
+The Foreman reviews the checklist at the reported facade.
 Workers scan files during reads and open a terminal during commands. During
 edits, one model hammers a crutch and the other welds a bicycle frame mounted
 on the facade. When an agent reports a different file, its robot teleports

@@ -8,7 +8,7 @@ The Foreman checks the initial state, reviews completed work while other Workers
 
 ## Boards
 
-Render two in-world landmarks and reuse their existing content and textures. Size and place them using the city's world bounds and building heights. Give both landmarks readable faces toward the city and the overhead project map. Include their footprint in the project's camera framing. Preserve normal map navigation and other world sets.
+Render the two displays as transparent world-space writing. Place inward-facing pairs in fixed directions around the skyline and put a separate upward-facing pair in the project map frame. Scale them with the city bounds and building heights. Share one texture and scroll offset per display across all faces. Route scroll input to the selected display and preserve camera scrolling elsewhere and the existing display treatment in other world sets.
 
 ## Generated work files
 

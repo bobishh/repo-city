@@ -20,6 +20,7 @@ struct Smoke {
     image: Option<Handle<Image>>,
     monitor_site: Vec3,
     gaze: Vec3,
+    sky_texture: Option<Vec<u8>>,
 }
 
 pub(crate) fn register(app: &mut App, output: PathBuf) {
@@ -32,6 +33,7 @@ pub(crate) fn register(app: &mut App, output: PathBuf) {
         image: None,
         monitor_site: Vec3::ZERO,
         gaze: Vec3::ZERO,
+        sky_texture: None,
     })
     .add_systems(
         Update,
@@ -323,37 +325,104 @@ fn run(world: &mut World) {
             return;
         }
         world.resource_mut::<Construction>().show_documents = true;
-    } else if matches!(step, 20 | 21) {
+    } else if matches!(step, 20 | 22 | 23 | 24) {
         if world.resource::<review_tablet::Tablet>().is_open() {
             return;
         }
+        let expected = match step {
+            23 => Vec3::NEG_X,
+            24 => Vec3::X,
+            _ => Vec3::Z,
+        };
         let boards = world
             .query::<(&Name, &Transform)>()
             .iter(world)
-            .filter(|(name, _)| matches!(name.as_str(), "Chat board" | "Document board"))
-            .map(|(_, board)| *board)
+            .filter(|(name, pose)| {
+                matches!(
+                    name.as_str(),
+                    "Chat board" | "Document board" | "Chat sky writing" | "Document sky writing"
+                ) && pose.local_z().dot(expected) > 0.96
+            })
+            .map(|(name, pose)| (name.as_str().starts_with("Document"), *pose))
             .collect::<Vec<_>>();
         if boards.len() != 2 {
             return;
         }
-        let midpoint = (boards[0].translation + boards[1].translation) / 2.;
-        let distance = boards.iter().map(|board| board.scale.x).fold(0., f32::max) * 1.60;
+        let document = boards.iter().find(|(document, _)| *document).unwrap().1;
+        let sky = (boards[0].1.translation + boards[1].1.translation) * 0.5;
+        let distance = boards
+            .iter()
+            .map(|(_, board)| board.scale.x)
+            .fold(0., f32::max)
+            * 1.77;
+        let area = (sky + expected * distance).with_y(2.2);
+        let tangent = expected.cross(Vec3::Y);
+        let ground = (0_u32..36)
+            .map(|step| {
+                let distance = step.div_ceil(2) as f32 * 3.2;
+                area + tangent * if step % 2 == 0 { distance } else { -distance }
+            })
+            .find(|point| {
+                world.resource::<Repo>().0.files.iter().all(|file| {
+                    let size = listing::block_size(file);
+                    let offset = (point.xz() - Vec2::from_array(file.position)).abs();
+                    point.y > size.y || offset.x > size.x * 0.5 + 2. || offset.y > size.z * 0.5 + 2.
+                })
+            })
+            .expect("a street position outside every file building");
         let mut query = world.query_filtered::<&mut Transform, PlayerCamera>();
-        let mut camera = query.single_mut(world).expect("city camera");
-        *camera = Transform::from_xyz(midpoint.x, 3.2, midpoint.z + distance)
-            .looking_at(midpoint, Vec3::Y);
-        let filename = if step == 20 {
-            "documents.png"
-        } else {
-            "boards.png"
+        *query.single_mut(world).expect("city camera") =
+            Transform::from_translation(ground).looking_at(sky, Vec3::Y);
+        let filename = match step {
+            20 => "documents.png",
+            23 => "sky-east.png",
+            24 => "sky-west.png",
+            _ => "boards.png",
         };
-        if elapsed - world.resource::<Smoke>().started_step < 0.6
+        if elapsed - world.resource::<Smoke>().started_step < 0.5
             || !capture(world, filename, false)
         {
             return;
         }
+        if step == 20 {
+            let pixels = document_pixels(world).expect("document board image");
+            world.resource_mut::<Smoke>().sky_texture = Some(pixels);
+            let mut query = world.query_filtered::<(&mut Transform, &mut Pilot), PlayerCamera>();
+            let (mut camera, mut pilot) = query.single_mut(world).expect("city pilot");
+            *camera = Transform::from_translation(ground).looking_at(document.translation, Vec3::Y);
+            pilot.captured = true;
+            let (window, mut state) = world
+                .query_filtered::<(Entity, &mut Window), With<PrimaryWindow>>()
+                .single_mut(world)
+                .expect("smoke window");
+            state.focused = true;
+            world.write_message(bevy::input::mouse::MouseWheel {
+                unit: bevy::input::mouse::MouseScrollUnit::Line,
+                x: 0.,
+                y: -3.,
+                window,
+                phase: bevy::input::touch::TouchPhase::Moved,
+            });
+        }
+    } else if step == 21 {
+        let pixels = document_pixels(world).expect("document board image");
+        if world.resource::<Smoke>().sky_texture.as_ref() == Some(&pixels) {
+            return;
+        }
+        assert_eq!(
+            pixels,
+            board_pixels(world, "Document map writing").expect("shared map image")
+        );
+        if !capture(world, "sky-scroll.png", false) {
+            return;
+        }
+        world
+            .query_filtered::<&mut Pilot, PlayerCamera>()
+            .single_mut(world)
+            .expect("city pilot")
+            .captured = false;
         world.resource_mut::<Construction>().show_documents = false;
-    } else if step == 22 {
+    } else if step == 25 {
         let origin = Transform::IDENTITY;
         let repo = world.resource::<Repo>().0.clone();
         let pose = world
@@ -370,11 +439,11 @@ fn run(world: &mut World) {
         {
             return;
         }
-    } else if step == 23 {
+    } else if step == 26 {
         world
             .resource_mut::<review_tablet::Tablet>()
             .open_page(review_tablet::Page::Features);
-    } else if step == 24 {
+    } else if step == 27 {
         if world.resource::<review_tablet::Tablet>().page_name() != Some("features") {
             return;
         }
@@ -389,7 +458,7 @@ fn run(world: &mut World) {
         if !activate(world, "Request revision") {
             return;
         }
-    } else if step == 25 {
+    } else if step == 28 {
         let feature = &world.resource::<Construction>().feature;
         if feature.phase != Phase::Blocked || !feature.status.contains("refusal") {
             return;
@@ -408,6 +477,20 @@ fn run(world: &mut World) {
     let mut smoke = world.resource_mut::<Smoke>();
     smoke.step += 1;
     smoke.started_step = elapsed;
+}
+
+fn document_pixels(world: &mut World) -> Option<Vec<u8>> {
+    board_pixels(world, "Document board")
+}
+
+fn board_pixels(world: &mut World, label: &str) -> Option<Vec<u8>> {
+    let material = world
+        .query::<(&Name, &MeshMaterial3d<StandardMaterial>)>()
+        .iter(world)
+        .find_map(|(name, material)| (name.as_str() == label).then(|| material.0.clone()))?;
+    let materials = world.resource::<Assets<StandardMaterial>>();
+    let texture = materials.get(&material)?.base_color_texture.as_ref()?;
+    world.resource::<Assets<Image>>().get(texture)?.data.clone()
 }
 
 fn crew_position(world: &mut World, label: &str) -> Option<Vec3> {
@@ -451,6 +534,10 @@ fn capture(world: &mut World, filename: &str, tablet: bool) -> bool {
     }
     let step = state.step;
     let path = state.output.join(filename);
+    let sky = matches!(
+        filename,
+        "documents.png" | "boards.png" | "sky-east.png" | "sky-west.png" | "sky-scroll.png"
+    );
     let target = if tablet {
         world
             .resource::<tablet_display::Display>()
@@ -492,6 +579,26 @@ fn capture(world: &mut World, filename: &str, tablet: bool) -> bool {
                         .any(|pixel| pixel.0.into_iter().any(|channel| channel > 22))
                     {
                         return;
+                    }
+                    if sky {
+                        let rgb = image.to_rgb8();
+                        let ink = rgb
+                            .enumerate_pixels()
+                            .filter(|(x, y, pixel)| {
+                                let [red, green, blue] = pixel.0;
+                                *x > 120
+                                    && *x + 120 < rgb.width()
+                                    && *y > 100
+                                    && *y < rgb.height() * 2 / 3
+                                    && red > 150
+                                    && green as f32 > red as f32 * 0.73
+                                    && (blue as f32) < green as f32 * 0.85
+                            })
+                            .take(70)
+                            .count();
+                        if ink < 70 {
+                            return;
+                        }
                     }
                     image.save(&path).expect("feature screenshot");
                     state.rendered = true;

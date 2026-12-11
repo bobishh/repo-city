@@ -219,6 +219,35 @@ impl Canvas {
             0,
         )
         .unwrap();
+        self.draw_text(font, text, x, y, size, scale, right, color);
+    }
+
+    pub(super) fn sky_heading(&mut self, text: &str, x: f32, y: f32) {
+        let font = FontRef::from_index(
+            include_bytes!("../../../../assets/fonts/Caveat-Latin.ttf"),
+            0,
+        )
+        .expect("bundled Caveat font");
+        let right = self.width as f32 - 24.;
+        self.draw_text(font, text, x + 1.5, y + 1.5, 83., Vec2::ONE, right, |_| {
+            [0.61, 0.25, 0.11]
+        });
+        self.draw_text(font, text, x, y, 83., Vec2::ONE, right, |_| {
+            [1., 0.83, 0.54]
+        });
+    }
+
+    fn draw_text(
+        &mut self,
+        font: FontRef<'_>,
+        text: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        scale: Vec2,
+        right: f32,
+        color: impl Fn(usize) -> [f32; 3],
+    ) {
         let metrics = font.glyph_metrics(&[]).scale(size);
         let mut scaler = self.context.builder(font).size(size).hint(true).build();
         let mut fallback_context = None::<ScaleContext>;

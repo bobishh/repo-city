@@ -4,6 +4,7 @@ use review_party::BoardContent;
 mod document;
 mod input;
 mod page;
+mod sky;
 use page::Page;
 
 const WIDTH: u32 = 1024;
@@ -21,80 +22,8 @@ fn surfaces(transforms: [Transform; 2], size: Vec2) -> [Vec<Transform>; 2] {
     transforms.map(|transform| vec![transform.with_scale(size.extend(1.))])
 }
 
-struct Landmark {
-    center: Vec2,
-    width: f32,
-    height: f32,
-    base: f32,
-}
-
-impl Landmark {
-    fn displays(&self) -> Vec<Transform> {
-        let [x, z] = self.center.to_array();
-        let y = self.base + self.height * 0.5;
-        let size = Vec3::new(self.width, self.height, 1.);
-        vec![
-            Transform::from_xyz(x, y, z + self.height * 0.5).with_scale(size),
-            Transform::from_xyz(x, y, z - self.height * 0.5)
-                .with_rotation(Quat::from_rotation_y(std::f32::consts::PI))
-                .with_scale(size),
-            Transform::from_xyz(x, self.base + self.height, z)
-                .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
-                .with_scale(size),
-        ]
-    }
-}
-
-fn landmarks(repo: &Repository) -> Option<[Landmark; 2]> {
-    let (min, max) = repo
-        .districts
-        .iter()
-        .map(|district| {
-            let position = Vec2::from_array(district.position);
-            (position, position + Vec2::from_array(district.size))
-        })
-        .reduce(|(min, max), (start, end)| (min.min(start), max.max(end)))?;
-    let extent = max - min;
-    let width = (extent.max_element() * 0.32).max(145.);
-    let ratio = HEIGHT as f32 / WIDTH as f32;
-    let roof = repo
-        .files
-        .iter()
-        .map(|file| listing::block_size(file).y)
-        .fold(0., f32::max);
-    let base = (roof - width * ratio * 0.55).max(2.);
-    let widths = [width, width * 1.24];
-    let gap = width * 0.12;
-    let center = (min.x + max.x) * 0.5;
-    Some(std::array::from_fn(|index| {
-        let width = widths[index];
-        let height = width * ratio;
-        let x = if index == 0 {
-            center - (gap + widths[1]) * 0.5
-        } else {
-            center + (gap + widths[0]) * 0.5
-        };
-        Landmark {
-            center: Vec2::new(x, min.y - gap - height * 0.5),
-            width,
-            height,
-            base,
-        }
-    }))
-}
-
 pub(super) fn project_bounds(repo: &Repository) -> Option<(Vec2, Vec2, f32)> {
-    let boards = landmarks(repo)?;
-    let mut min = Vec2::splat(f32::INFINITY);
-    let mut max = Vec2::splat(f32::NEG_INFINITY);
-    let mut roof: f32 = 0.;
-    for board in boards {
-        let radius = Vec2::new(board.width, board.height) * 0.5;
-        min = min.min(board.center - radius);
-        max = max.max(board.center + radius);
-        roof = roof.max(board.base + board.height);
-    }
-    Some((min, max, roof))
+    sky::Sky::over(repo).map(|sky| sky.map_bounds())
 }
 
 #[derive(Default)]
@@ -122,6 +51,7 @@ struct Board {
     index: usize,
     size: Vec2,
     scrollable: bool,
+    sky: Option<sky::Face>,
 }
 
 #[derive(Resource, Default)]
@@ -145,7 +75,10 @@ impl bevy::app::Plugin for Plugin {
             )
             .add_systems(
                 Update,
-                update.after(review_party::ProjectRoom).after(ScrollInput),
+                (
+                    update.after(review_party::ProjectRoom).after(ScrollInput),
+                    sky::select.after(update),
+                ),
             );
     }
 }
@@ -177,6 +110,7 @@ fn update(
         }
         return;
     };
+    let sky_writing = placement.is_none() && set.representation == "facades";
     if repo.is_changed() || state.panels.is_none() {
         state.readme.select(&repo.0);
         let front = repo
@@ -188,10 +122,8 @@ fn update(
         let center = district.position[0] + district.size[0] / 2.;
         let displays = if let Some(placement) = placement.as_ref() {
             surfaces(placement.transforms, placement.size)
-        } else if set.representation == "facades" {
-            landmarks(&repo.0)
-                .expect("nonempty city")
-                .map(|board| board.displays())
+        } else if sky_writing {
+            sky::Sky::over(&repo.0).expect("nonempty city").faces()
         } else {
             surfaces(
                 [-12., 12.].map(|offset| Transform::from_xyz(center + offset, 7., front - 10.)),
@@ -204,8 +136,8 @@ fn update(
             }
         } else {
             let textures = [
-                images.add(canvas(&set, "Chat").image()),
-                images.add(canvas(&set, "Documents").image()),
+                images.add(page::heading(&set, "Chat", sky_writing).image()),
+                images.add(page::heading(&set, "Documents", sky_writing).image()),
             ];
             let mesh = meshes.add(Rectangle::from_size(Vec2::ONE));
             state.panels = Some(std::array::from_fn(|_| Vec::new()));
@@ -214,15 +146,21 @@ fn update(
                 let material = materials.add(StandardMaterial {
                     base_color_texture: Some(textures[index].clone()),
                     unlit: !set.is_abyss(),
+                    alpha_mode: if sky_writing {
+                        AlphaMode::Blend
+                    } else {
+                        AlphaMode::Opaque
+                    },
                     ..default()
                 });
                 for (face, transform) in transforms.into_iter().enumerate() {
                     let name = match (index, face) {
                         (0, 0) => "Chat board",
                         (1, 0) => "Document board",
-                        (0, 2) => "Chat board roof",
-                        (1, 2) => "Document board roof",
-                        _ => "Board rear display",
+                        (0, sky::DIRECTIONS) => "Chat map writing",
+                        (1, sky::DIRECTIONS) => "Document map writing",
+                        (0, _) => "Chat sky writing",
+                        _ => "Document sky writing",
                     };
                     panels[index].push(
                         commands
@@ -233,6 +171,11 @@ fn update(
                                     index,
                                     size: Vec2::ONE,
                                     scrollable: false,
+                                    sky: sky_writing.then_some(if face == sky::DIRECTIONS {
+                                        sky::Face::Map
+                                    } else {
+                                        sky::Face::Horizon(face)
+                                    }),
                                 },
                                 MeshMaterial3d(material.clone()),
                                 transform,
@@ -339,7 +282,7 @@ fn update(
             if (redraw[index] || offset != state.offsets[index])
                 && let Some(mut image) = images.get_mut(&textures[index])
             {
-                *image = page.image(&set, offset);
+                *image = page.image(&set, offset, sky_writing);
             }
             if redraw[index] {
                 for panel in &panels[index] {
@@ -385,7 +328,7 @@ fn layout_chat(set: &WorldSet, shared: bool, content: &BoardContent) -> Page {
         page.text(&entry.text, 22., BODY, false);
         page.gap(14.);
     }
-    if content.chat.is_empty() {
+    if content.chat.is_empty() && set.representation != "facades" {
         let message = if shared {
             "Messages from this room appear here."
         } else if set.is_library() {
@@ -419,29 +362,4 @@ fn layout_feature(board: &feature_construction::Board) -> Page {
         page.text(&format!("{status} · {task}"), 28., BODY, false);
     }
     page
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn city_boards_scale_to_the_city_and_expose_a_roof_and_two_street_faces() {
-        let mut repo = repository_picker::empty();
-        repo.districts.push(repo_world::District {
-            name: "/".into(),
-            position: [0., 0.],
-            size: [800., 500.],
-        });
-        let [chat, document] = landmarks(&repo).unwrap();
-        assert!(chat.width > 200. && document.width > chat.width);
-        assert!(chat.center.x + chat.width / 2. < document.center.x - document.width / 2.);
-        for board in [chat, document] {
-            let faces = board.displays();
-            assert!(faces[0].translation.z < 0.);
-            assert!(faces[0].local_z().dot(Vec3::Z) > 0.99);
-            assert!(faces[1].local_z().dot(Vec3::NEG_Z) > 0.99);
-            assert!(faces[2].local_z().dot(Vec3::Y) > 0.99);
-        }
-    }
 }

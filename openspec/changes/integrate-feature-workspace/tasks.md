@@ -17,6 +17,7 @@
 - [x] 3.4 Render distinct Foreman and Worker robots at observed work sites.
 - [x] 3.5 Verify the crew appears during construction and leaves when its work ends.
 - [x] 3.6 Verify facade workpieces, tool changes, gaze, and relocation from provider events.
+- [x] 3.7 Verify sky writing from street level and scrolling that updates its map view.
 
 ## 4. Release
 

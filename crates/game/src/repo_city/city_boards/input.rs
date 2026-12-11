@@ -6,7 +6,7 @@ pub(super) fn route(
     mut wheel: ResMut<AccumulatedMouseScroll>,
     camera: Query<(&Camera, &Transform, &Pilot), PlayerCamera>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    boards: Query<(&Board, &Transform)>,
+    boards: Query<(&Board, &Transform, &Visibility)>,
     navigation: Option<Res<city_navigation::Navigation>>,
     picker: Res<file_picker::FilePicker>,
     menu: Res<city_menu::Menu>,
@@ -25,7 +25,9 @@ pub(super) fn route(
         && !menu.is_open()
         && !review.blocked
         && !search.blocks_controls()
-        && !navigation.is_some_and(|navigation| navigation.overview() || navigation.is_flying());
+        && !navigation
+            .as_ref()
+            .is_some_and(|navigation| navigation.is_flying());
     #[cfg(not(target_arch = "wasm32"))]
     let active = active
         && !repository.is_some_and(|picker| picker.blocks_controls())
@@ -40,6 +42,9 @@ pub(super) fn route(
         publish_touch_areas(
             view.map(|((camera, pose, _), _)| (camera, pose)),
             &boards,
+            navigation
+                .as_ref()
+                .is_some_and(|navigation| navigation.overview()),
             &mut previous,
         );
         if let Some((index, distance)) = touch.board.take()
@@ -50,6 +55,9 @@ pub(super) fn route(
             *delta += distance;
         }
     }
+    let overview = navigation
+        .as_ref()
+        .is_some_and(|navigation| navigation.overview());
     let Some(((camera, pose, pilot), window)) = view else {
         return;
     };
@@ -71,7 +79,10 @@ pub(super) fn route(
     if let Some((origin, direction)) = ray
         && let Some((_, index)) = boards
             .iter()
-            .filter_map(|(board, transform)| hit(board, transform, origin, direction))
+            .filter(|(board, _, visibility)| {
+                **visibility != Visibility::Hidden && (board.sky.is_some() || !overview)
+            })
+            .filter_map(|(board, transform, _)| hit(board, transform, origin, direction))
             .min_by(|(a, _), (b, _)| a.total_cmp(b))
     {
         let scale = if wheel.unit == MouseScrollUnit::Line {
@@ -107,16 +118,20 @@ fn hit(
 #[cfg(target_arch = "wasm32")]
 fn publish_touch_areas(
     view: Option<(&Camera, &Transform)>,
-    boards: &Query<(&Board, &Transform)>,
+    boards: &Query<(&Board, &Transform, &Visibility)>,
+    overview: bool,
     previous: &mut String,
 ) {
     let areas = if let Some((camera, pose)) = view {
         let view = GlobalTransform::from(*pose);
         let mut areas: Vec<_> = boards
             .iter()
-            .filter_map(|(board, transform)| {
+            .filter_map(|(board, transform, visibility)| {
                 let offset = pose.translation - transform.translation;
-                if !board.scrollable || transform.local_z().dot(offset) <= 0. {
+                if !board.scrollable
+                    || (overview && !board.sky)
+                    || transform.local_z().dot(offset) <= 0.
+                {
                     return None;
                 }
                 let affine = transform.compute_affine();
