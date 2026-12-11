@@ -177,8 +177,7 @@ impl Projection {
                 );
                 activity.body = detail.clone();
                 activity.locations = files.clone();
-                self.timeline
-                    .record(thread, id, activity, phase(completed, !applied));
+                self.record_activity(thread, id, activity, phase(completed, !applied));
                 if self.approvals.len() >= 32 {
                     self.approvals.clear();
                 }

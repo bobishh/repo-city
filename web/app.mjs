@@ -82,16 +82,28 @@ function partyComparison() {
   const current = active?.repository.review;
   if (!current) return null;
   const [owner, repo] = current.repository.split("/");
-  return { owner, repo, head_sha: current.revision, base_sha: current.baseline, layout_version: 1,
+  return { owner, repo, head_sha: current.revision, base_sha: current.baseline, layout_version: 2,
     ...(current.pull ? { pr_number: current.pull } : {}) };
 }
-review.setPartyRenderer(root => mountReviewParty(root, party, { comparison: partyComparison }));
+const initialRoomInvitation = location.hash.startsWith("#room=") ? location.href : "";
+if (initialRoomInvitation) {
+  const clean = new URL(location.href);
+  clean.hash = "";
+  history.replaceState(null, "", clean);
+}
+document.querySelector("#open-rooms").addEventListener("click", review.partyPanel);
+review.setPartyRenderer(root => mountReviewParty(root, party, { comparison: partyComparison, initialInvitation: initialRoomInvitation }));
 window.addEventListener("blur", () => party.suspend());
 document.addEventListener("visibilitychange", () => { if (document.hidden) party.suspend(); });
 window.addEventListener("pagehide", () => party.dispose());
 window.addEventListener("keydown", event => {
-  if (event.code !== "F8" || event.repeat || event.target !== canvas || !party.state().voice) return;
-  event.preventDefault(); party.talk(true);
+  if (event.repeat || !party.state().room || event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable=true]")) return;
+  if (event.code === "F8" && party.state().voice) {
+    event.preventDefault(); party.talk(true);
+  }
+  if (event.code === "F9") {
+    event.preventDefault(); party.setRoomMicrophoneMuted(!party.state().roomMicrophoneMuted);
+  }
 });
 window.addEventListener("keyup", event => { if (event.code === "F8") { event.preventDefault(); party.talk(false); } });
 let sourceVersion = 0;
@@ -159,8 +171,26 @@ canvas.addEventListener("wheel", event => {
   if (canvas.hasAttribute("data-diff-canvas") && (event.metaKey || event.ctrlKey)) event.preventDefault();
 }, { passive: false });
 
+function switchTabletTab(event, fromCanvas = false) {
+  if (event.metaKey) return false;
+  if (event.ctrlKey && !event.altKey && event.code === "Tab") {
+    return review.cycleTab(event.shiftKey ? -1 : 1, fromCanvas);
+  }
+  if (event.ctrlKey || !event.altKey) return false;
+  if (!event.shiftKey && /^Digit[1-9]$/.test(event.code)) {
+    return review.selectTab(event.code === "Digit9" ? -1 : Number(event.code.slice(-1)) - 1, fromCanvas);
+  }
+  if (event.shiftKey && ["ArrowLeft", "ArrowRight"].includes(event.code)) {
+    return review.cycleTab(event.code === "ArrowLeft" ? -1 : 1, fromCanvas);
+  }
+  return false;
+}
+
 window.addEventListener("keydown", event => {
   if (event.target === canvas && canvas.hasAttribute("data-diff-canvas")) {
+    if (switchTabletTab(event, true)) {
+      event.preventDefault(); event.stopPropagation(); return;
+    }
     if (/^(Arrow|Page)/.test(event.code) || ["Tab", "Home", "End", "Space", "Escape"].includes(event.code) ||
         ((event.metaKey || event.ctrlKey) && ["Equal", "Minus", "NumpadAdd", "NumpadSubtract", "Digit0"].includes(event.code))) event.preventDefault();
     return;
@@ -186,11 +216,7 @@ window.addEventListener("keydown", event => {
       (/^(Arrow|Page)/.test(event.code) || ["Home", "End", "Space"].includes(event.code))) {
     event.preventDefault();
   }
-  if (event.altKey && !event.ctrlKey && !event.metaKey && /^Digit[1-9]$/.test(event.code) && review.selectTab(Number(event.code.slice(-1)) - 1)) {
-    event.preventDefault(); event.stopPropagation(); return;
-  }
-  if (event.code === "Tab" && event.ctrlKey && !event.altKey && !event.metaKey &&
-      review.cycleTab(event.shiftKey ? -1 : 1)) {
+  if (switchTabletTab(event)) {
     event.preventDefault(); event.stopPropagation(); return;
   }
   if (event.code === "KeyP" && (event.metaKey || event.ctrlKey) && !event.altKey && running && (!dialog.open || review.tabletVisible())) {
@@ -318,7 +344,7 @@ function queryFor(repo, ref, base) {
 
 async function openRepository(repo, ref, base, exactBase = false, pinnedComparison) {
   if (submit.disabled) return;
-  if (party.state().room && !pinnedComparison) {
+  if (party.state().room?.comparison && !pinnedComparison) {
     status.textContent = "Leave the party before opening a different comparison.";
     return;
   }
@@ -474,6 +500,7 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
         reviewTablet: review.tablet,
         tabletView: review.tabletView,
         tabletAction: review.tabletAction,
+        dismissTablet: review.dismissTablet,
         takeCanvasRequest() {
           const request = canvasRequest;
           canvasRequest = "";
@@ -666,4 +693,4 @@ if (parameters.get("github") === "connected") {
   history.replaceState(null, "", clean);
 }
 if (initial && !parameters.has("picker")) openRepository(initial, parameters.get("ref"), parameters.get("base"), parameters.get("exact") === "1");
-else if (parameters.get("party")) review.partyPanel();
+else if (initialRoomInvitation) review.partyPanel();

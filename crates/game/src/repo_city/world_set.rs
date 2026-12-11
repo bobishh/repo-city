@@ -6,6 +6,8 @@ pub(crate) mod abyss;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "world_set/city/crew.rs"]
 pub(super) mod city_crew;
+#[path = "world_set/city/highlight.rs"]
+pub(super) mod city_highlight;
 mod library;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod picker;

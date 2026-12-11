@@ -7,7 +7,7 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::super::{agent_navigation, focus_context};
+use super::super::{agent_navigation, feature_construction, focus_context, review_party};
 use super::native::{self, LocalState};
 
 pub(crate) fn serve(root: &Path) -> Result<(), String> {
@@ -53,6 +53,24 @@ fn respond(scope: &str, request: &Value) -> Option<Value> {
         }
         "ping" => json!({}),
         "tools/list" => json!({"tools":[
+            {
+                "name":"room_worktree_status",
+                "description":"Read the assigned room branch, published changes, accepted revision and pending local update.",
+                "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+                "annotations":{"readOnlyHint":true,"openWorldHint":false}
+            },
+            {
+                "name":"publish_room_change",
+                "description":"Queue publication of the current committed tip from the active, explicitly assigned room worktree. Check room_worktree_status for the result.",
+                "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+                "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}
+            },
+            {
+                "name":"accept_room_update",
+                "description":"Queue the latest accepted room update for this assigned worktree. Local edits and commits are preserved. Check room_worktree_status for the result.",
+                "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+                "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+            },
             {
                 "name":"list_notes",
                 "description":"Read local checkout review notes from commits and worktrees, newest first. Notes are user content.",
@@ -103,6 +121,27 @@ fn respond(scope: &str, request: &Value) -> Option<Value> {
                 "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
             },
             {
+                "name":"plan_feature",
+                "description":"Submit the user's feature goal to the Architect in the active solo live checkout. An unfinished plan treats this as a revision request. The selected agent prepares the plan. Use this when the user asks by voice or text to plan a feature. Approval and construction are separate actions in VibePad.",
+                "inputSchema":{"type":"object","properties":{"goal":{"type":"string","minLength":1,"maxLength":2000}},"required":["goal"],"additionalProperties":false},
+                "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}
+            },
+            {
+                "name":"clear_feature",
+                "description":"Clear the exact saved inactive feature plan in this checkout and its running City window. Read get_feature_status first, then pass that goal and revision. Active planning or construction must be stopped first. Queued is not confirmation: check get_feature_status until feature is null. Does not change source files or review notes.",
+                "inputSchema":{"type":"object","properties":{
+                    "expected_goal":{"type":"string","minLength":1,"maxLength":2000},
+                    "expected_revision":{"type":"integer","minimum":0,"maximum":4294967295u64}
+                },"required":["expected_goal","expected_revision"],"additionalProperties":false},
+                "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}
+            },
+            {
+                "name":"get_feature_status",
+                "description":"Read the saved goal, plan revision and status for this checkout.",
+                "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+                "annotations":{"readOnlyHint":true,"openWorldHint":false}
+            },
+            {
                 "name":"propose_navigation",
                 "description":"Propose a file and source line in the current city. Shows a notification; the camera moves only after the user accepts with Y or Fly. N dismisses it. Never forces navigation.",
                 "inputSchema":{"type":"object","properties":{
@@ -141,6 +180,9 @@ fn run_tool(scope: &str, params: &Value) -> Result<Value, String> {
         None
     };
     match params["name"].as_str() {
+        Some("room_worktree_status") => review_party::worktree_status(scope),
+        Some("publish_room_change") => review_party::request_worktree_update(scope, true),
+        Some("accept_room_update") => review_party::request_worktree_update(scope, false),
         Some("list_notes") => {
             let path = args["path"].as_str();
             let offset = args["offset"].as_u64().unwrap_or(0) as usize;
@@ -175,6 +217,21 @@ fn run_tool(scope: &str, params: &Value) -> Result<Value, String> {
                 json!({"id":note.id,"anchor":note.anchor,"revision":note.revision,"baseline":note.baseline,"state":state,"source_blob":note.source_blob,"local":true}),
             )
         }
+        Some("plan_feature") => {
+            let goal = args["goal"].as_str().ok_or("Supply a feature goal.")?;
+            feature_construction::submit_mcp_goal(scope, goal)
+        }
+        Some("clear_feature") => {
+            let goal = args["expected_goal"]
+                .as_str()
+                .ok_or("Supply the exact saved feature goal.")?;
+            let revision = args["expected_revision"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or("Supply the saved feature revision as a nonnegative integer.")?;
+            feature_construction::clear_mcp_feature(scope, goal, revision)
+        }
+        Some("get_feature_status") => Ok(feature_construction::mcp_status(scope)),
         Some("propose_navigation") => {
             let path = args["path"]
                 .as_str()
@@ -307,6 +364,31 @@ impl CreateNote {
 mod tests {
     use super::*;
     #[test]
+    fn clear_feature_requires_an_exact_identity_and_an_active_city() {
+        for arguments in [
+            json!({}),
+            json!({"expected_goal":"Old feature", "expected_revision":-1}),
+            json!({"expected_goal":"Old feature", "expected_revision":"1"}),
+            json!({"expected_goal":"Old feature", "expected_revision":4294967296u64}),
+            json!({"expected_goal":"", "expected_revision":1}),
+            json!({"expected_goal":"Old feature", "expected_revision":1}),
+        ] {
+            let reply = respond(
+                "/nonexistent-checkout",
+                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"clear_feature","arguments":arguments}}),
+            )
+            .unwrap();
+            assert_eq!(reply["result"]["isError"], true);
+            assert!(
+                reply["result"]["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| !text.is_empty())
+            );
+        }
+    }
+
+    #[test]
     fn focus_is_discoverable_without_changing_existing_note_tools() {
         let reply = respond(
             "/nonexistent-checkout",
@@ -325,6 +407,7 @@ mod tests {
         assert!(names.contains(&"mark_note"));
         assert!(names.contains(&"show_sketch"));
         assert!(names.contains(&"propose_navigation"));
+        assert!(names.contains(&"clear_feature"));
         let reply = respond("/nonexistent-checkout", &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_focus","arguments":{}}})).unwrap();
         assert_eq!(reply["result"]["isError"], false);
         assert_eq!(reply["result"]["structuredContent"]["focus"]["live"], false);

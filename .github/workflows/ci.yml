@@ -35,7 +35,7 @@ jobs:
           toolchain: 1.98.0
           components: rustfmt
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
-      - run: cargo fmt -p repo-city -p repo-world -- --check
+      - run: cargo fmt -p repo-city -p repo-world -p repo-city-room-web -- --check
       - run: npm ci && npm test
         working-directory: web
       - run: cargo --config 'profile.dev.package."*".opt-level=0' test -p repo-world --locked

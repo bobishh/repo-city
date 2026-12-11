@@ -1,10 +1,11 @@
 //! Checkout-scoped feature planning and construction.
 use super::*;
-use plan::{Feature, Phase, Plan, Status, task_id};
+use plan::{Feature, Phase, Status, task_id};
 use run::{Run, Signal};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path};
 
+mod mcp;
 mod plan;
 mod run;
 mod smoke;
@@ -17,6 +18,7 @@ pub(super) struct Construction {
     run: Option<Run>,
     planning_run: Option<Run>,
     action: Option<view::Action>,
+    panel: view::PanelState,
     approvals: Vec<agent_engine::Approval>,
     show_documents: bool,
     inspect: Option<u64>,
@@ -26,7 +28,9 @@ pub(super) struct Construction {
     planning_history: String,
     error: String,
     version: u64,
+    file_version: u64,
     stopping: bool,
+    next_mcp: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +77,41 @@ pub(super) struct SiteActivity {
 }
 
 impl Construction {
+    pub(super) fn file_tasks(
+        &self,
+        repo: &Repository,
+    ) -> Option<(
+        (u64, u64),
+        &std::collections::BTreeMap<String, plan::TaskEdit>,
+    )> {
+        (repo.is_worktree() && self.checkout.as_ref() == Some(&repo.root))
+            .then_some(((self.version, self.file_version), &self.feature.file_edits))
+    }
+
+    fn clear_at(&mut self, path: &Path, goal: &str, revision: u32) -> Result<(), String> {
+        mcp::check_identity(&self.feature, goal, revision)?;
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let saved: Feature = serde_json::from_slice(&bytes)
+                    .map_err(|error| format!("Could not read the saved feature: {error}"))?;
+                mcp::check_identity(&saved, goal, revision)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Could not read the saved feature: {error}")),
+        }
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Could not remove the saved feature: {error}")),
+        }
+        *self = Self {
+            checkout: self.checkout.clone(),
+            version: self.version.wrapping_add(1),
+            ..default()
+        };
+        Ok(())
+    }
+
     pub(super) fn site_activity(&self, repo: &Repository) -> Vec<SiteActivity> {
         if self.checkout.as_ref() != Some(&repo.root) || self.feature.phase != Phase::Building {
             return Vec::new();
@@ -248,6 +287,7 @@ impl Construction {
         self.show_activity = false;
         self.show_planning_activity = false;
         self.inspect = None;
+        self.panel = view::PanelState::default();
         self.changed();
     }
 
@@ -295,8 +335,10 @@ impl Construction {
                 ..Feature::default()
             };
         }
-        let revision_request = if new { "" } else { input.trim() };
-        let prompt = plan::planning_prompt(feature, revision_request);
+        if !new && !input.trim().is_empty() {
+            feature.revision_request = input.trim().into();
+        }
+        let prompt = plan::planning_prompt(feature, &feature.revision_request);
         feature.checkout_revision.clone_from(&repo.revision);
         feature.phase = Phase::Planning;
         feature.approval = None;
@@ -304,7 +346,7 @@ impl Construction {
         feature.status = "Waiting for the Architect to connect.".into();
         let (provider, model, approval) = self
             .persist()
-            .and_then(|()| agent.feature_settings())
+            .and_then(|()| agent.feature_settings(agent_engine::RoleAccess::Review))
             .map_err(|error| {
                 self.feature.phase = Phase::Blocked;
                 self.feature.status.clone_from(&error);
@@ -329,7 +371,7 @@ impl Construction {
     }
 
     fn start(&mut self, repo: &Repository, agent: &agent_session::Session) -> Result<(), String> {
-        let (provider, model, approval) = agent.feature_settings()?;
+        let (provider, model, approval) = agent.feature_settings(agent_engine::RoleAccess::Work)?;
         self.feature.start(&repo.revision)?;
         let (prompt, tasks) = plan::construction_request(&self.feature);
         self.feature.reports.clear();
@@ -364,7 +406,10 @@ impl Construction {
     fn finish(&mut self, answer: Result<String, String>, history: String) {
         self.history = history;
         self.approvals.clear();
-        self.stopping = false;
+        let answer = match (std::mem::take(&mut self.stopping), answer) {
+            (true, Ok(_)) => Err("Feature work stopped.".into()),
+            (_, answer) => answer,
+        };
         let feature = &mut self.feature;
         let result = answer.and_then(|answer| {
             let run = self.run.as_ref().ok_or("The feature harness is unavailable.")?;
@@ -379,9 +424,7 @@ impl Construction {
                 if !reviewed {
                     return Err("The harness did not confirm a completed Architect review. Retry planning.".into());
                 }
-                feature.plan = Some(Plan::read(&answer)?);
-                feature.revision = feature.revision.saturating_add(1);
-                feature.phase = Phase::Review;
+                feature.record_plan(&answer)?;
                 return Ok("Review the plan before approving it.".to_owned());
             }
             let verified_workers = run.inspect(|state| {
@@ -413,11 +456,27 @@ impl Construction {
 
     fn notifications(&mut self) {
         let signals = self.run.as_ref().map_or_else(Vec::new, Run::signals);
+        let mut edited = false;
         for signal in signals {
             match signal {
                 Signal::Report(report) => {
                     self.feature.apply_report(report);
                     self.save();
+                }
+                Signal::Edited { task, files } => {
+                    for (path, identity) in files {
+                        if self
+                            .feature
+                            .file_edits
+                            .get(&path)
+                            .is_none_or(|edit| edit.task != task || edit.identity != identity)
+                        {
+                            self.feature
+                                .file_edits
+                                .insert(path, plan::TaskEdit { task, identity });
+                            edited = true;
+                        }
+                    }
                 }
                 Signal::Approval(approval) => {
                     self.approvals.push(approval);
@@ -433,6 +492,13 @@ impl Construction {
                     }
                 }
                 Signal::Finished { answer, history } => self.finish(answer, history),
+            }
+        }
+        if edited {
+            self.file_version = self.file_version.wrapping_add(1);
+            if let Err(error) = self.persist() {
+                self.error = format!("Could not save this feature: {error}");
+                self.changed();
             }
         }
         if self.feature.phase == Phase::Planning
@@ -488,11 +554,69 @@ fn load(root: &Path) -> Feature {
 }
 
 pub(super) use smoke::register as register_smoke;
+
+pub(super) fn submit_mcp_goal(scope: &str, goal: &str) -> Result<serde_json::Value, String> {
+    mcp::submit(scope, goal)
+}
+
+pub(super) fn clear_mcp_feature(
+    scope: &str,
+    goal: &str,
+    revision: u32,
+) -> Result<serde_json::Value, String> {
+    mcp::clear(scope, goal, revision)
+}
+
+pub(super) fn mcp_status(scope: &str) -> serde_json::Value {
+    mcp::status(scope)
+}
 pub(super) use view::{spawn, update};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_a_reviewed_feature_removes_storage_and_the_visible_board() {
+        // Given a reviewed plan saved for this checkout, with a stale client revision.
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("feature.json");
+        let mut state = Construction {
+            checkout: Some(folder.path().into()),
+            feature: Feature {
+                goal: "Obsolete feature".into(),
+                phase: Phase::Review,
+                revision: 3,
+                ..default()
+            },
+            ..default()
+        };
+        std::fs::write(&path, serde_json::to_vec(&state.feature).unwrap()).unwrap();
+        // Then a stale request cannot clear it, and active work cannot be cancelled by deletion.
+        assert!(state.clear_at(&path, "Obsolete feature", 2).is_err());
+        state.feature.phase = Phase::Building;
+        assert!(state.clear_at(&path, "Obsolete feature", 3).is_err());
+        assert!(path.exists());
+        state.feature.phase = Phase::Review;
+        let mut replacement: Feature =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        replacement.goal = "Replacement".into();
+        std::fs::write(&path, serde_json::to_vec(&replacement).unwrap()).unwrap();
+        assert!(state.clear_at(&path, "Obsolete feature", 3).is_err());
+        std::fs::write(&path, serde_json::to_vec(&state.feature).unwrap()).unwrap();
+        // When the matching inactive plan is cleared, both persisted and visible state disappear.
+        state.clear_at(&path, "Obsolete feature", 3).unwrap();
+        assert!(!path.exists());
+        assert!(state.feature.goal.is_empty());
+        assert!(state.action.is_none());
+        let mut repo = repository_picker::empty();
+        repo.root = folder.path().into();
+        repo.revision = "worktree:fixture".into();
+        assert!(state.board(&repo, false).is_none());
+        state.clear_at(&path, "Obsolete feature", 3).unwrap();
+        state.feature.goal = "New feature".into();
+        assert!(state.clear_at(&path, "Obsolete feature", 3).is_err());
+    }
 
     #[test]
     fn a_blocked_feature_is_visible_only_in_its_solo_live_checkout() {

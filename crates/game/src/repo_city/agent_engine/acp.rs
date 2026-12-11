@@ -1,4 +1,4 @@
-//! Desktop ACP client for Grok, Agy and Muse. Ecky 9ea94d7 informed the Grok handshake.
+//! Desktop ACP client. Ecky 9ea94d7 informed the Grok handshake.
 use super::{
     Approval, Command, Engine, Event, Projection, Prompt, Provider, Start,
     activity::{Details, Kind, Location, Phase},
@@ -50,14 +50,13 @@ enum Update {
 
 impl Adapter {
     pub fn start(provider: Provider, start: Start) -> Result<Self, String> {
-        let binary = executable(provider)
-            .ok_or_else(|| format!("Install the {} CLI and sign in to connect.", provider.label))?;
+        let process = launch(provider, start.role)?;
         let (commands, input) = mpsc::sync_channel(16);
         let (updates, events) = mpsc::sync_channel(128);
         let stopped = Arc::new(AtomicBool::new(false));
         let worker_stop = stopped.clone();
         thread::spawn(move || {
-            let result = Wire::open(&binary, provider, &start.root)
+            let result = Wire::spawn(process, provider, &start.root)
                 .and_then(|wire| run(wire, provider, start, &input, &updates, &worker_stop));
             if let Err(error) = result {
                 let _ = updates.send(Update::Event(Event::Error(error)));
@@ -137,7 +136,7 @@ impl Engine for Adapter {
                     id,
                     details,
                     phase,
-                } => projection.timeline.record(&thread, &id, details, phase),
+                } => projection.record_activity(&thread, &id, details, phase),
             }
         }
         events
@@ -168,6 +167,53 @@ pub(crate) fn executable(provider: Provider) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+fn launch(provider: Provider, role: super::RoleAccess) -> Result<Process, String> {
+    let binary;
+    let mut args = Vec::new();
+    let path = if let Some((path, configured_args)) = provider.configured_command() {
+        if !path.is_file() {
+            return Err(format!(
+                "{} executable is unavailable at {}.",
+                provider.label,
+                path.display()
+            ));
+        }
+        #[cfg(windows)]
+        if !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            return Err(format!(
+                "{} needs a Windows .exe executable.",
+                provider.label
+            ));
+        }
+        args.extend(configured_args.iter().map(String::as_str));
+        path
+    } else {
+        binary = executable(provider)
+            .ok_or_else(|| format!("Install the {} CLI and sign in to connect.", provider.label))?;
+        args.extend(builtin_args(provider)?);
+        &binary
+    };
+    let mut command = if role == super::RoleAccess::Review {
+        super::isolation::read_only(path)?
+    } else {
+        Process::new(path)
+    };
+    command.args(args);
+    Ok(command)
+}
+
+fn builtin_args(provider: Provider) -> Result<&'static [&'static str], String> {
+    match provider.id {
+        "agy" => Ok(&["acp", "--sandbox"]),
+        "grok" => Ok(&["agent", "stdio"]),
+        "muse" => Ok(&["acp"]),
+        _ => Err(format!("Unsupported ACP provider {}.", provider.label)),
+    }
+}
+
 struct Wire {
     child: Child,
     input: ChildStdin,
@@ -183,15 +229,15 @@ impl Drop for Wire {
 }
 
 impl Wire {
+    #[cfg(test)]
     fn open(binary: &Path, provider: Provider, root: &Path) -> Result<Self, String> {
-        let args: &[&str] = match provider.id {
-            "agy" => &["acp", "--sandbox"],
-            "grok" => &["agent", "stdio"],
-            "muse" => &["acp"],
-            _ => return Err(format!("Unsupported ACP provider {}.", provider.label)),
-        };
-        let mut child = Process::new(binary)
-            .args(args)
+        let mut command = Process::new(binary);
+        command.args(builtin_args(provider)?);
+        Self::spawn(command, provider, root)
+    }
+
+    fn spawn(mut command: Process, provider: Provider, root: &Path) -> Result<Self, String> {
+        let mut child = command
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -380,7 +426,14 @@ fn run(
             return Err("Grok needs a CLI login. Run `grok login`, then reconnect.".into());
         }
     }
-    let servers = if provider == super::MUSE && start.role == super::RoleAccess::Chat {
+    if provider.configuration.is_some() && init["protocolVersion"] != 1 {
+        return Err("The configured agent does not support ACP protocol version 1.".into());
+    }
+    let load_session =
+        provider.configuration.is_none() || init["agentCapabilities"]["loadSession"] == true;
+    let servers = if start.role == super::RoleAccess::Chat
+        && (provider == super::MUSE || provider.configuration.is_some())
+    {
         let executable = std::env::current_exe()
             .map_err(|error| format!("Could not locate Repo City's MCP server: {error}"))?;
         json!([{"name":"repo_city","command":executable,"args":["--notes-mcp","--repo",start.root],"env":[]}])
@@ -388,7 +441,7 @@ fn run(
         json!([])
     };
     let mut params = json!({"cwd":start.root,"mcpServers":servers});
-    let (session, opened) = if let Some(session) = start.conversation {
+    let (session, opened) = if let Some(session) = start.conversation.filter(|_| load_session) {
         params["sessionId"] = json!(session);
         let opened = wire.call("session/load", params.clone(), stopped)?;
         (session, opened)
@@ -433,12 +486,19 @@ fn run(
     while !stopped.load(Ordering::Acquire) {
         match commands.try_recv() {
             Ok(Command::RefreshModels) if turn.is_none() => {
-                let refreshed = wire
-                    .call("session/load", params.clone(), stopped)
-                    .and_then(|value| super::models::acp(&value))
-                    .and_then(|value| {
-                        value.ok_or_else(|| "Provider did not return a model catalog.".to_owned())
-                    });
+                let refreshed = if load_session {
+                    wire.call("session/load", params.clone(), stopped)
+                        .and_then(|value| super::models::acp(&value))
+                        .and_then(|value| {
+                            value.ok_or_else(|| {
+                                "Provider did not return a model catalog.".to_owned()
+                            })
+                        })
+                } else {
+                    models
+                        .clone()
+                        .ok_or_else(|| "Provider did not return a model catalog.".to_owned())
+                };
                 match refreshed {
                     Ok(refreshed) => {
                         send(updates, Update::Models(Ok(refreshed.catalog.clone())))?;
@@ -658,20 +718,25 @@ fn run(
             }
             (None, Some(id), Some(active)) if id.as_u64() == Some(active.request) => {
                 let result = response(frame);
-                let canceled = result
-                    .as_ref()
-                    .is_ok_and(|result| result["stopReason"] == "cancelled");
-                let result = result.map(|value| match value["stopReason"].as_str() {
-                    Some("end_turn") => Ok(()),
-                    Some("cancelled") => Err("Work stopped.".into()),
-                    Some(reason) => Err(format!("Agent stopped with {reason}.")),
-                    None => Err("Agent returned no completion reason.".into()),
+                let canceled = active.stopping.is_some()
+                    || result
+                        .as_ref()
+                        .is_ok_and(|result| result["stopReason"] == "cancelled");
+                let result = result.and_then(|value| {
+                    if value.get("sessionId").is_some_and(|id| id != &session) {
+                        return Err("Agent completion belongs to a different session.".into());
+                    }
+                    if active.stopping.is_some() {
+                        return Err("Work stopped.".into());
+                    }
+                    match value["stopReason"].as_str() {
+                        Some("end_turn") => Ok(()),
+                        Some("cancelled") => Err("Work stopped.".into()),
+                        Some(reason) => Err(format!("Agent stopped with {reason}.")),
+                        None => Err("Agent returned no completion reason.".into()),
+                    }
                 });
-                send(
-                    updates,
-                    Update::TurnResult(result.clone().and_then(|result| result)),
-                )?;
-                let result = result.map(|_| ());
+                send(updates, Update::TurnResult(result.clone()))?;
                 send(
                     updates,
                     Update::Turn(
@@ -789,12 +854,12 @@ fn project(
                     details.body.extend(text.chars().take(380));
                 }
             }
-            for position in tool.locations.into_iter().take(16) {
+            for position in tool.locations {
                 let Some(path) = repo_path(root, &position.path) else {
                     continue;
                 };
                 let line = position.line.unwrap_or(1).clamp(1, 1_000_000);
-                if phase == Phase::Running {
+                if phase == Phase::Running && details.locations.len() < 16 {
                     send(
                         updates,
                         Update::File {
@@ -861,6 +926,112 @@ fn repo_path(root: &Path, path: &str) -> Option<String> {
 mod tests {
     use super::*;
     use std::{os::unix::fs::PermissionsExt, time::SystemTime};
+
+    #[test]
+    fn configured_agent_launches_with_literal_args_and_owns_its_turns() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().canonicalize().unwrap();
+        let fixture = directory.join("fixture with spaces");
+        std::fs::write(
+            &fixture,
+            concat!(
+                "#!/usr/bin/env python3\n",
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../fixtures/configured-architect/agent.py"
+                ))
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = json!([{
+            "id":"fixture",
+            "label":"Fixture",
+            "executable":fixture,
+            "args":["fixture argument; literal"]
+        }]);
+        let provider = super::super::registry::fixture(&serde_json::to_vec(&config).unwrap())[0];
+        let adapter = Adapter::start(
+            provider,
+            Start {
+                model: None,
+                root: directory,
+                conversation: Some("session-without-resume-support".into()),
+                approval_mode: super::super::ApprovalMode::Ask,
+                speaking: Arc::default(),
+                diagnostics: None,
+                role: super::super::RoleAccess::Chat,
+            },
+        )
+        .unwrap();
+        let mut projection = Projection::default();
+        let wait = |projection: &mut Projection, check: fn(&Projection) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < deadline {
+                let events = adapter.poll(projection);
+                assert!(!events.iter().any(|event| matches!(event, Event::Closed)));
+                if check(projection) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            panic!("ACP fixture timed out");
+        };
+        for (index, text) in [
+            "Plan the feature",
+            "Fixture wrong session",
+            "Fixture cancellation",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("fixture-prompt-{index}");
+            adapter
+                .send(Command::Send(Prompt {
+                    id,
+                    text: text.into(),
+                    context: String::new(),
+                }))
+                .unwrap();
+            if index == 2 {
+                wait(&mut projection, |state| {
+                    state.turn.as_deref() == Some("fixture-prompt-2")
+                });
+                adapter.send(Command::Interrupt).unwrap();
+            }
+            wait(&mut projection, |state| state.turn_result.is_some());
+            assert!(
+                projection
+                    .dialogue
+                    .thread
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("fixture-")
+            );
+            let result = projection.turn_result.take().unwrap();
+            match index {
+                0 => {
+                    assert!(result.is_ok());
+                    assert!(
+                        projection
+                            .dialogue
+                            .messages
+                            .iter()
+                            .any(|message| { message.text.contains("Index new source files") })
+                    );
+                }
+                1 => assert!(result.unwrap_err().contains("different session")),
+                _ => assert_eq!(result.unwrap_err(), "Work stopped."),
+            }
+            assert!(
+                !projection
+                    .dialogue
+                    .messages
+                    .iter()
+                    .any(|message| { message.text.contains("Unrelated response") })
+            );
+        }
+    }
 
     #[test]
     fn model_selection_validates_ids_and_keeps_the_confirmed_model_on_rejection() {

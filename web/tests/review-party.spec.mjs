@@ -1,15 +1,14 @@
 import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-import { createCipheriv, createHash, randomBytes } from "node:crypto";
 
 async function modules(page) {
-  for (const name of ["review-party-client.mjs", "review-party-ui.mjs"]) {
+  for (const name of ["review-party-client.mjs", "review-party-mesh.mjs", "review-party-ui.mjs"]) {
     const body = await readFile(new URL(`../${name}`, import.meta.url), "utf8");
     await page.route(`**/${name}`, route => route.fulfill({ contentType: "text/javascript", body }));
   }
 }
 
-test("party controls create an account-bound invite and follow only a selected view; denied microphone keeps room connected", async ({ page }) => {
+test("party controls create a link and follow only a selected view; denied microphone keeps room connected", async ({ page }) => {
   await modules(page);
   await page.route("**/party-client-fixture", route => route.fulfill({ contentType: "text/html", body: `<!doctype html><html lang="en"><style>
     body { color:#e4f2f2;background:#0a131a;font:16px system-ui;max-width:600px;padding:20px } button,input,fieldset { border-radius:0 } label { display:block } [hidden] { display:none }
@@ -19,19 +18,18 @@ test("party controls create an account-bound invite and follow only a selected v
     const comparison={owner:'owner',repo:'project',head_sha:'a'.repeat(40),base_sha:'b'.repeat(40),layout_version:1};
     let socket;window.captures=0;window.jumps=[];
     class Socket {readyState=1;bufferedAmount=0;constructor(){socket=this;window.socket=this} send(){} close(){} }
-    const client=createReviewParty({WebSocket:Socket,getUserMedia:async()=>{window.captures++;throw Error('Microphone permission denied')},
-      fetch:async(url)=>({ok:true,json:async()=>url.endsWith('/invites')?{invite_url:'/?party=room&invite=secret'}:{room:{id:'room',host_id:'1',comparison},member:{id:'1',login:'alice'},socket_url:'/socket'}}),
+    const client=createReviewParty({async openRoom(){return {manifest:{room:{id:'room',host_id:'1',comparison},member:{id:'1',login:'alice'}},
+      async openEvents(receive){const socket=new Socket();socket.onmessage=event=>receive(JSON.parse(event.data));return {async send(value){socket.send(JSON.stringify(value))}, async invite(){return {invite_url:location.origin+'/#room=fixture'}}, async close(){socket.close()}}}, async close(){}}},getUserMedia:async()=>{window.captures++;throw Error('Microphone permission denied')},
       navigate:anchor=>window.jumps.push(anchor),loadComparison:async()=>{}});
     window.client=client;mountReviewParty(document.querySelector('#party'),client,{comparison:()=>comparison,clipboard:async()=>{}});
     window.deliver=message=>socket.onmessage({data:JSON.stringify(message)});
   </script></html>` }));
   await page.goto("/party-client-fixture");
-  await page.getByRole("button", { name: "Create room", exact: true }).click();
+  await page.getByRole("button", { name: "Create room for this comparison", exact: true }).click();
   await expect(page.getByRole("status").first()).toHaveText("Connected");
   expect(await page.evaluate(() => window.captures)).toBe(0);
-  await page.getByLabel("Invite GitHub account").fill("bob");
   await page.getByRole("button", { name: "Create invitation", exact: true }).click();
-  await expect(page.getByLabel("Share invitation")).toHaveValue(/party=room&invite=secret/);
+  await expect(page.getByLabel("Share invitation")).toHaveValue(/#room=fixture/);
   await page.evaluate(() => window.deliver({type:"roster",members:[{id:"1",login:"alice"},{id:"2",login:"bob",focus:{path:"src/lib.rs",face:"blame",side:"before",line:16}}]}));
   expect(await page.evaluate(() => window.jumps)).toEqual([]);
   await page.getByRole("button", { name: "Fly to view", exact: true }).click();
@@ -55,18 +53,18 @@ test("two browser members exchange real WebRTC audio while push-to-talk and leav
     const deliver = (id, value) => sockets.get(id)?.onmessage?.({ data: JSON.stringify(value) });
     const broadcast = value => { for (const id of sockets.keys()) deliver(id, value); };
     const make = id => createReviewParty({
-      WebSocket: class {
-        readyState=1; bufferedAmount=0;
-        constructor() { sockets.set(id, this); }
-        send(raw) {
-          const message = JSON.parse(raw);
-          if (message.type === "voice") { voices.set(id, message); broadcast({ ...message, from: id }); }
-          if (message.type === "signal") queueMicrotask(() => deliver(message.to, { ...message, from: id }));
-        }
-        close() { sockets.delete(id); }
-      },
+      async openRoom() { return { manifest: { room: { id:"room", host_id:"1", comparison }, member: { id, login:`member${id}` }, ice_servers:[] }, async close() {},
+      async openEvents(receive) {
+        sockets.set(id, { onmessage: event => receive(JSON.parse(event.data)) });
+        return {
+          async send(message) {
+            if (message.type === "voice") { voices.set(id, message); broadcast({ ...message, from: id }); }
+            if (message.type === "signal") queueMicrotask(() => deliver(message.to, { ...message, from: id }));
+          },
+          async close() { sockets.delete(id); },
+        };
+      } }; },
       RTCPeerConnection: class extends RTCPeerConnection { constructor(configuration) { super(configuration); connections.push(this); } },
-      fetch: async () => ({ ok: true, json: async () => ({ room: { id:"room", host_id:"1", comparison }, member: { id, login:`member${id}` }, socket_url:"/socket", ice_servers:[] }) }),
       getUserMedia: async () => {
         const audio = new AudioContext(), oscillator = audio.createOscillator(), destination = audio.createMediaStreamDestination();
         oscillator.connect(destination); oscillator.start(); captures.push({ audio, oscillator, stream: destination.stream }); return destination.stream;
@@ -74,7 +72,7 @@ test("two browser members exchange real WebRTC audio while push-to-talk and leav
       playRemote: () => ({ muted:false, play:async()=>{}, remove(){} }),
     });
     const first = make("1"), second = make("2");
-    await first.create(comparison); await second.join("room", "token");
+    await first.create(comparison); await second.join("https://example.test/#room=fixture");
     broadcast({ type:"roster", members:roster() });
     await first.enableVoice(); await second.enableVoice(); first.talk(true);
     window.audioParty = { first, second, connections, captures };
@@ -94,104 +92,110 @@ test("two browser members exchange real WebRTC audio while push-to-talk and leav
   expect(result).toEqual({ ended: true, closed: true });
 });
 
-function sessionCookie(origin, login) {
-  const name = "__Host-repo-city";
-  const key = createHash("sha256").update("repo-city:github:v1:test-secret").digest();
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv).setAAD(Buffer.from(name));
-  const payload = JSON.stringify({ login, token: "ghu_party_" + login, expires: Date.now() + 60_000 });
-  const ciphertext = Buffer.concat([cipher.update(payload), cipher.final(), cipher.getAuthTag()]);
-  return { name, value: iv.toString("base64url") + "." + ciphertext.toString("base64url"),
-    url: new URL(origin).href.replace(/^http:/, "https:"), httpOnly: true, sameSite: "Lax" };
-}
-
-async function partyPage(browser, origin, login) {
+async function partyPage(browser, origin) {
   const context = await browser.newContext();
-  await context.addCookies([sessionCookie(origin, login)]);
   const page = await context.newPage();
-  const url = new URL("/party-screen", origin);
-  if (process.env.REPO_CITY_TEST_RELAY === "1") url.searchParams.set("relay", "1");
+  const url = new URL("/tests/fixtures/party-screen.html", origin);
+  url.searchParams.set("relay", process.env.REPO_CITY_TEST_MESH_RELAY);
   await page.goto(url.href);
   return { page, context };
 }
 
-test("Phoenix admits two browser sessions and routes WebRTC audio and review cues", async ({ browser, baseURL }) => {
-  test.skip(process.env.REPO_CITY_TEST_PARTY !== "1", "Run against the Phoenix party fixture.");
-  const host = await partyPage(browser, baseURL, "host");
-  const guest = await partyPage(browser, baseURL, "guest");
-
+test("hosted MetaMesh room works from static pages and a QR invitation is single use", async ({ browser, baseURL }) => {
+  test.skip(!process.env.REPO_CITY_TEST_MESH_RELAY, "Set a loopback MetaMesh relay for the browser room test.");
+  const host = await partyPage(browser, baseURL);
+  const first = await partyPage(browser, baseURL);
+  const second = await partyPage(browser, baseURL);
+  const httpRoomRequests = [];
+  for (const { page } of [host, first, second]) {
+    page.on("request", request => {
+      if (/\/(party|github)\//.test(new URL(request.url()).pathname)) httpRoomRequests.push(request.url());
+    });
+  }
   try {
     await host.page.getByRole("button", { name: "Create room", exact: true }).click();
-    await expect(host.page.getByRole("status").first()).toHaveText("Connected");
-    await host.page.getByLabel("Invite GitHub account").fill("guest");
-    await host.page.getByRole("button", { name: "Create invitation", exact: true }).click();
-    const value = host.page.getByLabel("Share invitation");
-    await expect(value).toHaveValue(/party=[0-9a-f-]+#invite=rcparty_/);
-    await guest.page.getByLabel("Invitation link").fill(await value.inputValue());
-    await guest.page.getByRole("button", { name: "Join room", exact: true }).click();
-    await expect(guest.page.getByRole("status").first()).toHaveText("Connected");
-    await expect(host.page.getByRole("button", { name: "Remove guest" })).toBeVisible();
-    expect(await guest.page.evaluate(() => window.pinned.head_sha)).toBe("a".repeat(40));
-    expect(await guest.page.evaluate(() => window.party.sockets[0].protocol)).toBe("repo-city-party");
-
-    const draft = host.page.getByRole("textbox", { name: "Room message" });
-    await draft.fill("Review the last change.");
-    const reject = route => route.fulfill({ status: 503, json: { error: "Chat temporarily unavailable." } });
-    await host.page.route("**/party/rooms/*/events", reject);
+    await expect(host.page.getByRole("status").first()).toHaveText("Connected", { timeout: 30_000 });
+    await host.page.getByRole("button", { name: "Show QR", exact: true }).click();
+    await expect(host.page.getByRole("img", { name: "Room invitation QR code" })).toBeVisible();
+    const link = await host.page.getByLabel("Share invitation").inputValue();
+    expect(new URL(link).hash).toMatch(/^#room=/);
+    await Promise.all([first, second].map(async ({ page }) => {
+      await page.getByLabel("Invitation link").fill(link);
+      await page.getByRole("button", { name: "Join room", exact: true }).click();
+    }));
+    const statuses = () => Promise.all([first, second].map(({ page }) => page.getByRole("status").first().textContent()));
+    await expect.poll(async () => (await statuses()).sort(), { timeout: 30_000 })
+      .toEqual(["Connected", "Room ended · Invitation is unavailable."]);
+    const guest = (await statuses())[0] === "Connected" ? first : second;
+    await host.page.getByRole("textbox", { name: "Room message" }).fill("MetaMesh delivers this message.");
     await host.page.getByRole("button", { name: "Send message", exact: true }).click();
-    await expect(host.page.getByRole("status").first()).toContainText("Chat temporarily unavailable.");
-    await expect(draft).toHaveValue("Review the last change.");
-    await host.page.unroute("**/party/rooms/*/events", reject);
-    await host.page.getByRole("button", { name: "Send message", exact: true }).click();
-    await expect(guest.page.getByLabel("Room chat").getByText("Review the last change.", { exact: true })).toBeVisible();
-    await expect(draft).toHaveValue("");
-
-    await host.page.getByLabel("Sketch title").fill("Review flow");
-    await host.page.getByLabel("Sketch format").selectOption("markdown");
-    await host.page.getByLabel("Sketch source").fill("# Review\n\n```mermaid\nflowchart LR\n A[Change] --> B[Review]\n```");
-    await host.page.getByRole("button", { name: "Share sketch", exact: true }).click();
-    await expect(guest.page.getByLabel("Room sketches").getByText("Review flow", { exact: true })).toBeVisible();
-    await expect(guest.page.getByRole("button", { name: "Share sketch", exact: true })).toBeHidden();
-
-    await host.page.getByLabel("Share live reading focus").check();
-    await host.page.evaluate(() => {
-      window.party.client.update({ focus: {path:"src/lib.rs", face:"blame", line:12, before:true} });
-      window.party.client.shareCue();
-    });
-    await expect(guest.page.getByRole("button", { name: "host: src/lib.rs:12" })).toBeVisible();
-    await expect(guest.page.getByRole("button", { name: "Fly to view" })).toBeEnabled();
-
+    await expect(guest.page.getByText("MetaMesh delivers this message.", { exact: true })).toBeVisible();
+    await host.page.evaluate(() => window.party.client.update({ pose: { position: [1, 2, 3], forward: [0, 0, -1] } }, 1000));
+    await expect.poll(() => guest.page.evaluate(() => window.party.client.state().members.find(member => member.id !== window.party.client.state().member.id)?.pose?.position)).toEqual([1, 2, 3]);
     for (const { page } of [host, guest]) await page.getByRole("button", { name: "Enable voice" }).click();
     await host.page.evaluate(() => window.party.client.talk(true));
     await expect.poll(() => guest.page.evaluate(async () => {
-      const stats = await Promise.all(window.party.peers.map(peer => peer.getStats()));
-      return stats.flatMap(report => [...report.values()]).some(item =>
-        item.type === "inbound-rtp" && item.kind === "audio" && item.bytesReceived > 0);
+      const reports = await Promise.all(window.party.peers.map(peer => peer.getStats()));
+      return reports.some(report => [...report.values()].some(stat => stat.type === "inbound-rtp" && stat.kind === "audio" && stat.bytesReceived > 0));
     }), { timeout: 20_000 }).toBe(true);
-    await host.page.evaluate(() => window.party.client.talk(false));
-
-    if (process.env.REPO_CITY_TEST_RELAY === "1") {
-      expect(await guest.page.evaluate(async () => {
-        const stats = await Promise.all(window.party.peers.map(peer => peer.getStats()));
-        return stats.some(report => [...report.values()].some(transport => {
-          const pair = report.get(transport.selectedCandidatePairId);
-          return pair && report.get(pair.localCandidateId)?.candidateType === "relay"
-            && report.get(pair.remoteCandidateId)?.candidateType === "relay";
-        }));
-      })).toBe(true);
-    }
-
-    await host.page.evaluate(() => window.party.sockets.at(-1).close());
-    await expect.poll(() => host.page.evaluate(() => window.party.sockets.length)).toBe(2);
-    await expect(host.page.getByRole("status").first()).toHaveText("Connected");
-    await expect(guest.page.getByRole("button", { name: "host: src/lib.rs:12" })).toHaveCount(1);
-
-    await host.page.getByRole("button", { name: "Remove guest" }).click();
-    await expect(guest.page.getByRole("status").first()).toContainText("Membership ended");
+    expect(httpRoomRequests).toEqual([]);
+    await host.page.getByRole("button", { name: /^Remove / }).click();
+    await expect(guest.page.getByRole("status").first()).toContainText("membership ended");
     expect(await guest.page.evaluate(() => window.party.captureStopped())).toBe(true);
-    await host.page.getByRole("button", { name: "Close room" }).click();
-    await expect(host.page.getByRole("status").first()).toContainText("Room ended");
-  } finally {
-    await Promise.all([host.context.close(), guest.context.close()]);
-  }
+  } finally { await Promise.all([host.context.close(), first.context.close(), second.context.close()]); }
 });
+
+for (const browserHosts of [false, true]) {
+  test(`${browserHosts ? "Browser" : "Desktop"} hosts a mixed room`, async ({ browser, baseURL }) => {
+    const binary = process.env.REPO_CITY_TEST_NATIVE_BINARY;
+    test.skip(!binary || !process.env.REPO_CITY_TEST_MESH_RELAY, "Set the Rust test binary and isolated MetaMesh relay.");
+    const { spawn } = await import("node:child_process");
+    const { createInterface } = await import("node:readline");
+    const { page, context } = await partyPage(browser, baseURL);
+    let child, output;
+    try {
+      let invitation;
+      if (browserHosts) {
+        await page.getByRole("button", { name: "Create room", exact: true }).click();
+        await expect(page.getByRole("status").first()).toHaveText("Connected", { timeout: 20_000 });
+        await page.getByRole("button", { name: "Create invitation", exact: true }).click();
+        invitation = await page.getByLabel("Share invitation").inputValue();
+      }
+      child = spawn(binary, ["native_browser_room_fixture", "--ignored", "--nocapture"], {
+        env: { ...process.env, REPO_CITY_MESH_RELAY: process.env.REPO_CITY_TEST_MESH_RELAY,
+          ...(invitation ? { REPO_CITY_TEST_BROWSER_INVITE: invitation } : {}) },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      const failure = new Promise((_, reject) => {
+        let stderr = "";
+        child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+        child.on("error", reject);
+        child.on("exit", code => { if (code !== 0) reject(Error(stderr || `Native test exited ${code}`)); });
+      });
+      void failure.catch(() => {});
+      output = createInterface({ input: child.stdout });
+      if (!browserHosts) {
+        const link = await Promise.race([ (async () => {
+          for await (const line of output) if (line.startsWith("https://") && line.includes("#room=")) return line;
+          throw Error("No invitation from the desktop host.");
+        })(), failure ]);
+        await page.getByLabel("Invitation link").fill(link);
+        await page.getByRole("button", { name: "Join room", exact: true }).click();
+        await expect(page.getByRole("status").first()).toHaveText("Connected", { timeout: 20_000 });
+      }
+      await expect(page.getByRole("region", { name: "Party members" })).toContainText("Participant 2");
+      await page.getByRole("textbox", { name: "Room message" }).fill("Hello from the browser");
+      await page.getByRole("button", { name: "Send message", exact: true }).click();
+      await Promise.race([expect(page.getByText("Hello from the desktop", { exact: true })).toBeVisible(), failure]);
+    } finally {
+      if (child) {
+        child.stdin.on("error", () => {});
+        child.stdin.end("done\n");
+        const kill = setTimeout(() => child.kill("SIGTERM"), 3000);
+        child.once("exit", () => clearTimeout(kill));
+      }
+      output?.close();
+      await context.close();
+    }
+  });
+}

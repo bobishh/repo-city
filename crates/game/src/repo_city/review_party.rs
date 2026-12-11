@@ -1,16 +1,60 @@
 //! Shared semantic navigation and camera projection for an authorized review room.
-//! The service owns membership; each client owns its source, progress and drafts.
+//! Clients own their source, progress and drafts.
 use super::*;
 use serde::{Deserialize, Serialize};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) mod chat;
 #[cfg(not(target_arch = "wasm32"))]
+mod check_runner;
+#[cfg(not(target_arch = "wasm32"))]
+mod collaboration;
+#[cfg(not(target_arch = "wasm32"))]
 mod media;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_mesh;
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
+mod room_authority;
+#[cfg(not(target_arch = "wasm32"))]
+mod room_invite;
+// The live adapters can use the host authority after transport verification.
+#[allow(dead_code)]
+mod room_protocol;
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
+mod room_rpc;
+#[allow(dead_code)]
+mod room_state;
 
 pub(super) struct Plugin;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Party {
+    pub(super) fn agent_worktree(&self) -> Option<&std::path::PathBuf> {
+        self.native.agent_worktree()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn worktree_status(scope: &str) -> Result<serde_json::Value, String> {
+    collaboration::mcp_status(scope)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn request_worktree_update(
+    scope: &str,
+    publish: bool,
+) -> Result<serde_json::Value, String> {
+    let intent = if publish {
+        collaboration::Intent::Publish
+    } else {
+        collaboration::Intent::Accept
+    };
+    collaboration::mcp_request(scope, intent)
+}
 #[derive(SystemSet, Clone, Debug, Hash, PartialEq, Eq)]
 pub(super) struct ProjectRoom;
 impl bevy::app::Plugin for Plugin {

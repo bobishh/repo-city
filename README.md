@@ -282,7 +282,7 @@ The first city visit offers a controls tour. Open **H** to take it again.
 | Use the actions menu | Right-click to open or close it. Scroll or use the arrow keys to highlight an action. Click or press **Enter** to select it. |
 | See the city from above | Press **M** for the district, then the whole project. On the project map, click a district first, then a building. The cursor stays free in map views. **M** returns to your original view after a district jump. Fly freely after each move. |
 | Return to a building | **Ctrl+O** goes back in jump history and **Ctrl+I** goes forward. |
-| Browse changes | **Tab** opens and puts away VibePad. **Viewed** limits the list to changes you visited. Select a file to fly there. **Ctrl+Tab** moves to the next control; **Shift+Tab** moves to the previous one. |
+| Browse changes | **Tab** opens and puts away VibePad. **Viewed** limits the list to changes you visited. Select a file to fly there. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle VibePad tabs. |
 | Approach a wall | Far away, left-click a building to fly to its nearest covered lines or the top of its source wall. Press **E** to fly to the aimed face. Scroll to move along the wall. |
 | Thaw or paint lines | **0** equips the heat tool. Click close to a source wall to start or stop heating. Blurred code becomes clear while you aim at the block. In VibePad **Settings**, choose **Immediate** to save the reveal right away or **Delayed** to wait for the reading estimate. **1–9** equip paints; drag from one readable line to another on the same side of the file. |
 | Edit paints and notes | **U** opens paints; **⌘ + scroll** cycles tools on Mac. **J** opens the note you are aiming at or the review list. |
@@ -313,6 +313,10 @@ source line is saved as read only after all its continuations are cleared.
 the end of an automatic flight. It defaults to 14 logical pixels and accepts
 8–32. The city adjusts the approach distance with the viewport height and
 switches from the distant facade texture to detailed code as you approach.
+Added and modified files stay tinted as the facade switches to readable text.
+The tallest buildings grow logarithmically. A scroll step advances the same
+number of lines while the camera travels less along these walls. The detailed
+tiles retain their normal raster resolution as the camera moves closer.
 An automatic flight to a text wall finishes once the aimed lines are drawn.
 Press **Esc** to cancel while source loads or the wall is being prepared.
 Reading a close diff or blame wall uses the same timer and reveals only its visible source lines on the correct comparison side. Flying past or looking away does not complete a block.
@@ -529,6 +533,30 @@ before connecting. Agy, Grok and Muse stream text and ask before tool calls that
 require permission. Muse receives the current checkout's Repo City MCP server
 when a session is created or loaded; no global Muse configuration is changed.
 Voice and steering are available with Codex and Antigravity.
+
+To register another ACP agent, create `agent-providers.json` in the desktop
+preferences directory and restart Repo City. On macOS that directory is
+`~/Library/Application Support/Repo City`. Each entry supplies a unique ID,
+a label, an absolute executable path, and the argument list for ACP over
+stdio. Use a Windows `.exe` for Windows text chat. Repo City passes arguments
+directly to the executable and shows the label in **Settings → Agent provider**.
+
+```json
+[
+  {
+    "id": "local-acp",
+    "label": "Local ACP",
+    "executable": "/absolute/path/to/agent",
+    "args": ["acp"],
+    "construction": false
+  }
+]
+```
+
+Sign in to the CLI before connecting. Configured agents receive the current
+checkout's Repo City MCP tools in Chat. Keep IDs stable for saved selections,
+model preferences, and local conversation history.
+
 **Settings → Agent provider → Model → Refresh models** connects the selected CLI and
 loads its available models. Codex uses its paginated `model/list`; Agy, Grok and
 Muse use the model choices advertised by their ACP session. Open **Model** and
@@ -580,7 +608,7 @@ Repo City waits for any current ACP turn, then opens the same conversation and
 model in **Chat** using Antigravity's terminal. Complete sign-in or workspace
 trust prompts there. Repo City runs `/voice live` once the prompt is ready.
 Chat and the HUD show when the call connects. Hide VibePad with **Esc**
-or **Ctrl+Tab** and reopen it with **Tab** during the call. While the terminal
+and reopen it with **Tab** during the call. While the terminal
 has focus, **Shift+Esc** sends Escape to Antigravity.
 **F5** hangs up while any CLI work continues. Exit the CLI to return to Chat's
 text controls. Spoken turns stay in Antigravity's conversation history.
@@ -625,9 +653,20 @@ integration is native-only; the deployed browser does not start local agents.
 Open a solo live worktree and choose **Features** in VibePad. Enter a goal and
 select **Send goal**. The tab saves the feature immediately and shows the
 Architect's progress through the agent provider selected in VibePad settings.
+VibePad and the local MCP `plan_feature` tool both open a dedicated planning
+session. ACP review uses a checkout copy and requires macOS process isolation,
+which blocks filesystem writes by the agent and its child processes. Choose a CLI
+that can inspect files and answer with its existing sign-in under that restriction.
+If isolation cannot start, the feature draft stays available for retry.
 Review the checklist and acceptance checks, then approve the current plan.
 **Start construction** runs one Foreman and schedules Workers as their approved
-tasks become ready. Reopen **Features** to see the goal, task status, and agents.
+tasks become ready. Set `"construction": true` to let a configured agent write
+to the checkout as a Worker, or select a construction-enabled agent after
+approving the plan. Reopen **Features** to see the goal, task status, and agents.
+Each task and its worker share a bright color across Features, harness activity,
+and the board. A changed building uses that color while the file still matches
+the content recorded after the provider reported a completed edit. Changes
+without a matching content identity use green.
 
 The document board shows the goal, checklist and blockers. Choose
 **Show repository documents** on the Features tab to return to the README or
@@ -677,8 +716,8 @@ On desktop, **Tab → Terminal** opens a persistent shell in the current checkou
 For a GitHub repository or pull request, it opens a local worktree created from
 the inspected commit. Reopening that terminal reuses its worktree and edits.
 It uses Alacritty's terminal emulator and a real PTY, including cursor movement,
-alternate screens, UTF-8, resizing, clipboard paste and Ctrl+C. **Esc** and
-**Ctrl+Tab** put away the tablet while the shell keeps running. **Tab** and
+alternate screens, UTF-8, resizing, clipboard paste and Ctrl+C. **Esc** puts away
+the tablet while the shell keeps running. **Tab** and
 **Shift+Esc** send Tab and Escape to the shell.
 **F6** switches keyboard focus between the shell and tablet controls.
 Exiting the shell starts a new session in the same checkout. Five consecutive
@@ -694,10 +733,14 @@ uses the selected tool: tap to toggle heating or hold to paint.
 
 **Alt+0** opens repository selection. **Shift+F10** opens the actions menu.
 
-In VibePad, **Alt+1…6** selects a tab in its displayed order. Arrow keys move
-focus, **Enter/Space** activates a control, and **Esc** goes back or closes the
-panel. **Tab** puts VibePad away; **Shift+Tab** moves focus. Text fields and the
-terminal keep their editing keys. **Cmd/Ctrl+P** opens Find in VibePad.
+In VibePad, **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle tabs. On macOS desktop,
+**Cmd+Option+Left/Right** also cycles tabs. **Cmd+1…8** selects a tab by position
+and **Cmd+9** selects the last tab. On other desktop platforms, use **Ctrl**
+with the numbers. In the browser, use **Alt+Shift+Left/Right**, **Alt+1…8**
+and **Alt+9**. Arrow keys move focus, **Enter/Space** activates a control,
+and **Esc** goes back or closes the panel. **Tab** puts VibePad away and
+**Shift+Tab** moves focus. Text fields and the terminal keep their editing keys.
+**Cmd/Ctrl+P** opens Find in VibePad.
 
 ## Touch controls
 
@@ -780,24 +823,36 @@ reuse of an id fails. `propose_navigation` accepts `line` and optional `end_line
 the city flies and reveals the range only after **Y** or **Fly**. **N** dismisses it.
 Creating a note never moves the camera. Replace the MCP executable and restart the
 server after updating the app to expose new tools.
+For a solo live worktree, a connected voice or text agent can call
+`plan_feature` with a `goal` while VibePad is closed. `get_feature_status` reads
+the saved goal and its phase from the same checkout. Open **Features** in
+VibePad to review and approve the plan or start construction.
+To discard an inactive plan, read `get_feature_status`, then call `clear_feature`
+with its exact `expected_goal` and integer `expected_revision`. The running City
+consumes this request even when VibePad is closed, deletes the checkout's saved
+plan, and clears its board and activity. A queued response does not confirm
+removal: read `get_feature_status` again until `feature` is `null`. Stop active
+planning or construction first. Stale identities and requests for another City
+window or checkout revision are rejected. Clearing does not edit source or notes.
+
 An addressed note stays in the review list and its paint disappears from
 the city. Local note tools do not publish to GitHub.
 
 ## Cooperative review rooms
 
-Review rooms are in preview. They pin a GitHub
-repository comparison, with or without a pull request. Each participant signs in
-with GitHub and loads source using their own access. Invitations name one GitHub
-account; forwarding a link does not admit a different account. Worktrees and
-private drafts are not shared.
+Start a room with **Rooms** in the browser or **F3** on desktop. The host can
+copy an invitation link or show its QR code. An invitee can open the link in a
+browser or paste it into **Invitation link** on desktop. Anyone with a valid
+unused invitation can join once. The host can revoke unused invitations.
 
-To start a room, open **Chat** in the browser's VibePad or press **F3**
-on desktop. Create a room, enter your teammate's GitHub login, and copy their invitation
-link. Invitees sign in with the named GitHub account and open the link in the
-browser or paste it into **Invitation link** on desktop.
-Enable reading focus to share the current file and wall; select a teammate in
-the roster to fly to their view. **Share current lines** sends a separate cue.
-Joining suspends automatic comment publication.
+The host's client keeps the room open. MetaMesh carries admission, chat, shared
+positions and voice signaling, and can route traffic through its relay. Position
+sharing leaves the microphone off.
+
+Choose **Create room for this comparison** to pin a repository review. Each
+participant loads source using their own repository access. Use live reading
+focus or share a line cue to let other reviewers jump to a code location.
+Joining suspends automatic comment publication for the session.
 
 **Chat** in VibePad shows messages from the current room. On desktop, the same
 tab opens the local agent conversation when flying solo. The chat board shows
@@ -811,15 +866,32 @@ On desktop, `show_sketch` stages Markdown or Mermaid through the local MCP serve
 A room host can choose **Share staged sketch** in Chat, or enter the source on
 the web and choose **Share sketch**.
 
-Voice requires a separate microphone action. Hold **F8** to speak; release to
-mute. Leaving the window disables capture. Individual peers can be muted.
-Browser capture requests echo cancellation. Desktop currently suppresses its
-microphone while playing remote speech, so overlapping speech is not yet full
-duplex. Sending conversation to an agent requires a connected audio adapter
-and each speaker's sharing consent; unavailable adapters are not connected by
-enabling human voice. TURN can relay audio when peers cannot connect directly.
+Voice requires a separate microphone action. Hold **F8** to speak and release to
+stop transmitting. On desktop, **F9** toggles the room microphone and **F5**
+stops local agent voice. You can mute individual peers. WebRTC transports audio
+and can use TURN when peers cannot connect directly.
 
-See [Development](docs/development.md#review-room-service) for hosting settings.
+A supported desktop agent plays privately by default. In the room controls,
+choose **Agent voice: only you** to share it with everyone as a separate audio
+track. The control displays the current audience. Sharing room conversation with
+your agent is a separate action that requires each speaker's consent. The native
+Codex adapter supports these routes. Other providers can keep their local voice
+sessions when room routing is unavailable.
+
+For Git collaboration on desktop, the host supplies a local clone, a dedicated
+shared branch, and a verification command in **Collaboration settings**. Each
+editing participant joins with a clone of the same GitHub repository. Repo City
+creates an assigned branch and worktree for their agent. Use **Publish committed
+changes** or `publish_room_change` to share a committed tip. The host checks a
+combined candidate and advances the shared branch automatically when it passes.
+Verification runs for up to ten minutes with a private home and no network.
+macOS uses its system sandbox. On Linux the host needs Bubblewrap.
+The host can use installed toolchains and cached dependencies.
+Participants can **Accept**, **Defer**, or **Always accept** from the update
+notification. The same preference is in collaboration settings. Local edits or
+conflicts keep an update pending, and browser participants can inspect changes.
+
+See [Development](docs/development.md#metamesh-rooms) for hosting settings.
 
 ## License
 

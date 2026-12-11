@@ -4,6 +4,7 @@ mod content;
 mod focus;
 #[cfg(target_arch = "wasm32")]
 mod geometry;
+mod interaction;
 mod model;
 mod view;
 mod wrap;
@@ -138,6 +139,15 @@ pub(super) fn open(commands: &mut Commands, request: Open) {
     });
 }
 
+/// Return to VibePad while retaining the canvas tab and its current position.
+pub(super) fn suspend(commands: &mut Commands) {
+    commands.queue(|world: &mut World| {
+        if let Some(mut canvas) = world.get_resource_mut::<Canvas>() {
+            canvas.actions.push(Action::Close);
+        }
+    });
+}
+
 pub(super) fn open_diff(
     commands: &mut Commands,
     file: &repo_world::File,
@@ -156,6 +166,8 @@ pub(super) fn active(canvas: Option<Res<Canvas>>) -> bool {
 extern "C" {
     #[wasm_bindgen(js_namespace = repoCity, js_name = canvasTab)]
     fn publish_canvas_tab(title: &str);
+    #[wasm_bindgen(js_namespace = repoCity, js_name = dismissTablet)]
+    fn dismiss_browser_tablet();
 }
 
 impl Canvas {
@@ -285,20 +297,30 @@ impl Canvas {
     fn prepare_reading(&mut self, size: Vec2) {
         let layout = self.layout(size);
         let tiles = &self.model().tiles;
-        let readable = tiles.iter().enumerate().any(|(index, tile)| {
-            let (point, extent) = layout.rect(tiles, index);
-            let visible = (point + extent).min(layout.viewport) - point.max(Vec2::ZERO);
-            !self.metadata_only(&tile.path)
-                && point.y >= 0.
-                && visible
-                    .cmpge(Vec2::new(230., 130.).min(layout.viewport * 0.8))
-                    .all()
-        });
+        let readable = self.model().zoom >= 0.75
+            && tiles.iter().enumerate().any(|(index, tile)| {
+                let (point, extent) = layout.rect(tiles, index);
+                let visible = (point + extent).min(layout.viewport) - point.max(Vec2::ZERO);
+                !self.metadata_only(&tile.path)
+                    && point.y >= 0.
+                    && visible
+                        .cmpge(Vec2::new(230., 130.).min(layout.viewport * 0.8))
+                        .all()
+            });
         if readable {
             return;
         }
-        if let Some(tile) = tiles.iter().find(|tile| !self.metadata_only(&tile.path)) {
-            self.model_mut().pan = layout.pan_to(tile.rect().unwrap()).to_array();
+        if let Some(rect) = tiles
+            .iter()
+            .find(|tile| !self.metadata_only(&tile.path))
+            .and_then(model::Tile::rect)
+        {
+            // An old zoomed-out collection must reopen as readable code, not as strips.
+            if self.model().zoom < 0.75 {
+                self.model_mut().zoom = 1.;
+                self.save_layout();
+            }
+            self.model_mut().pan = self.layout(size).pan_to(rect).to_array();
         }
     }
 
@@ -753,6 +775,7 @@ fn input(
     mut typing: MessageReader<KeyboardInput>,
     mut touches: MessageReader<bevy::input::touch::TouchInput>,
     mut touch_drag: Local<Option<TouchDrag>>,
+    mut code_scroll: Local<interaction::CodeScroll>,
     #[cfg(not(target_arch = "wasm32"))] mut session: Option<ResMut<agent_session::Session>>,
     mut connections: Option<ResMut<connections::Connections>>,
 ) {
@@ -768,6 +791,26 @@ fn input(
         return;
     }
     let size = Vec2::new(window.width(), window.height());
+    if interaction::leave_pressed(&keys, !matches!(canvas.dialog, Dialog::None)) {
+        apply(&mut canvas, &repo.0, size, Action::Close);
+        canvas.shown_in_tablet = false;
+        review.tablet_open = false;
+        review.blocked = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        commands.queue(|world: &mut World| {
+            if let Some(mut tablet) = world.get_resource_mut::<review_tablet::Tablet>() {
+                tablet.request_close();
+            }
+        });
+        #[cfg(target_arch = "wasm32")]
+        dismiss_browser_tablet();
+        typing.clear();
+        touches.clear();
+        *drag = None;
+        *touch_drag = None;
+        canvas.clear_divider_cursor(&mut commands, window_entity);
+        return;
+    }
     let mut actions = std::mem::take(&mut canvas.actions);
     if buttons.just_pressed(MouseButton::Left) {
         canvas.tile_dragged = false;
@@ -935,25 +978,20 @@ fn input(
             }
         }
         if wheel.delta != Vec2::ZERO && !control {
+            let pixels = interaction::wheel_pixels(wheel.delta, wheel.unit);
             if shift {
-                actions.push(Action::Pan(
-                    Vec2::new(-wheel.delta.x - wheel.delta.y, 0.) * 68.,
-                ));
-            } else if wheel.delta.x.abs() > wheel.delta.y.abs() {
+                actions.push(Action::Pan(Vec2::new(-pixels.x - pixels.y, 0.)));
+            } else if pixels.x.abs() > pixels.y.abs() {
                 if hovered.is_none() {
-                    actions.push(Action::Pan(Vec2::new(-wheel.delta.x, 0.) * 68.));
+                    actions.push(Action::Pan(Vec2::new(-pixels.x, 0.)));
                 }
             } else if let Some(path) = hovered {
-                let scale = match wheel.unit {
-                    MouseScrollUnit::Line => 3.,
-                    MouseScrollUnit::Pixel => 0.08,
-                };
-                actions.push(Action::Scroll(
-                    path,
-                    (-wheel.delta.y * scale).round() as isize,
-                ));
+                let rows = code_scroll.take(&path, -pixels.y, layout.row_height());
+                if rows != 0 {
+                    actions.push(Action::Scroll(path, rows));
+                }
             } else {
-                actions.push(Action::Pan(Vec2::new(0., -wheel.delta.y) * 68.));
+                actions.push(Action::Pan(Vec2::new(0., -pixels.y)));
             }
         }
         for event in touches.read() {

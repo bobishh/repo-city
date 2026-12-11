@@ -520,17 +520,27 @@ impl Tablet {
         self.view = view;
     }
 
-    fn cycle(&self, reverse: bool) -> Page {
-        let tabs = Page::NAVIGATION
+    fn tab_action(&self, shortcut: TabShortcut, on_canvas: bool) -> Option<Action> {
+        let pages = Page::NAVIGATION
             .into_iter()
-            .map(|(page, _)| page)
-            .chain(self.document.as_ref().map(|_| Page::Document))
+            .map(|(page, _)| Some(page))
+            .chain(self.document.as_ref().map(|_| Some(Page::Document)))
+            .chain(self.canvas_tab.as_ref().map(|_| None))
             .collect::<Vec<_>>();
-        let current = tabs.iter().position(|page| *page == self.view);
-        let index = current.map_or(if reverse { tabs.len() - 1 } else { 0 }, |index| {
-            (index + if reverse { tabs.len() - 1 } else { 1 }) % tabs.len()
-        });
-        tabs[index]
+        let index = match shortcut {
+            TabShortcut::Number(index) => index,
+            TabShortcut::Last => pages.len() - 1,
+            TabShortcut::Step(reverse) => {
+                let selected = (!on_canvas).then_some(self.view);
+                let current = pages.iter().position(|page| *page == selected);
+                current.map_or(if reverse { pages.len() - 1 } else { 0 }, |index| {
+                    (index + if reverse { pages.len() - 1 } else { 1 }) % pages.len()
+                })
+            }
+        };
+        pages
+            .get(index)
+            .map(|page| page.map_or(Action::ResumeCanvas, Action::Switch))
     }
 
     fn retain_document(&mut self, offset: f32, editor: Option<&source_editor::View>) {
@@ -742,6 +752,65 @@ fn unmodified(keys: &ButtonInput<KeyCode>) -> bool {
     ])
 }
 
+#[derive(Clone, Copy)]
+enum TabShortcut {
+    Number(usize),
+    Last,
+    Step(bool),
+}
+
+fn tab_shortcut(
+    keys: &ButtonInput<KeyCode>,
+    mac: bool,
+    terminal: bool,
+) -> Option<(KeyCode, TabShortcut)> {
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let control = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let command = keys.any_pressed([KeyCode::SuperLeft, KeyCode::SuperRight]);
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+    if control && !command && !alt && keys.just_pressed(KeyCode::Tab) {
+        return Some((KeyCode::Tab, TabShortcut::Step(shift)));
+    }
+    if mac && command && alt && !control && !shift {
+        return [KeyCode::ArrowLeft, KeyCode::ArrowRight]
+            .into_iter()
+            .find(|key| keys.just_pressed(*key))
+            .map(|key| (key, TabShortcut::Step(key == KeyCode::ArrowLeft)));
+    }
+    let chrome_number = if mac {
+        command && !control
+    } else {
+        control && !command
+    };
+    if shift || !(chrome_number && !alt || alt && !control && !command && !terminal) {
+        return None;
+    }
+    [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+    ]
+    .into_iter()
+    .enumerate()
+    .find(|(_, key)| keys.just_pressed(*key))
+    .map(|(index, key)| {
+        (
+            key,
+            if index == 8 {
+                TabShortcut::Last
+            } else {
+                TabShortcut::Number(index)
+            },
+        )
+    })
+}
+
 pub(super) fn update(
     mut commands: Commands,
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -803,9 +872,31 @@ pub(super) fn update(
         ),
     ),
 ) {
-    if canvas_state.as_deref().is_some_and(canvas::Canvas::is_open) {
+    let on_canvas = canvas_state.as_deref().is_some_and(canvas::Canvas::is_open);
+    let visible_tabs = tablet.is_open();
+    let terminal_page = visible_tabs
+        && (tablet.view == Page::Terminal || tablet.view == Page::Agent && tablet.agy_chat);
+    let tab_action = if visible_tabs
+        && windows.single().is_ok_and(|window| window.focused)
+        && !menu.is_open()
+        && !picker.is_open()
+        && !repository.blocks_controls()
+    {
+        tab_shortcut(&keys, cfg!(target_os = "macos"), terminal_page).and_then(|(key, shortcut)| {
+            let action = tablet.tab_action(shortcut, on_canvas)?;
+            keys.clear_just_pressed(key);
+            Some(action)
+        })
+    } else {
+        None
+    };
+    if on_canvas {
+        if let Some(action @ Action::Switch(_)) = tab_action {
+            canvas::suspend(&mut commands);
+            tablet.action = Some(action);
+        }
         review.blocked = true;
-        review.tablet_open = tablet.is_open();
+        review.tablet_open = visible_tabs;
         return;
     }
     let editing = focus
@@ -816,21 +907,7 @@ pub(super) fn update(
         && terminal
             .as_deref()
             .is_some_and(|terminal| terminal.agy_voice(&repo.0.root).is_some());
-    let terminal_page = tablet.is_open()
-        && (tablet.view == Page::Terminal || tablet.view == Page::Agent && tablet.agy_chat);
     let terminal_escape = terminal_page && keys.just_pressed(KeyCode::Escape) && unmodified(&keys);
-    let cycle_tab = tablet.is_open()
-        && keys.just_pressed(KeyCode::Tab)
-        && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
-        && !keys.any_pressed([
-            KeyCode::AltLeft,
-            KeyCode::AltRight,
-            KeyCode::SuperLeft,
-            KeyCode::SuperRight,
-        ]);
-    if cycle_tab {
-        keys.clear_just_pressed(KeyCode::Tab);
-    }
     let previous_page = tablet.view;
     if reading.is_changed() {
         tablet.frost = reading.frost;
@@ -861,35 +938,7 @@ pub(super) fn update(
                 .then_some(Action::ConnectionCity)
         })
         .or_else(|| find_file.then_some(Action::Switch(Page::Search)))
-        .or_else(|| {
-            cycle_tab.then(|| {
-                Action::Switch(
-                    tablet.cycle(keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])),
-                )
-            })
-        })
-        .or_else(|| {
-            if !tablet.is_open()
-                || terminal_page
-                || !keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight])
-            {
-                return None;
-            }
-            [
-                KeyCode::Digit1,
-                KeyCode::Digit2,
-                KeyCode::Digit3,
-                KeyCode::Digit4,
-                KeyCode::Digit5,
-                KeyCode::Digit6,
-                KeyCode::Digit7,
-                KeyCode::Digit8,
-            ]
-            .iter()
-            .position(|key| keys.just_pressed(*key))
-            .and_then(|index| Page::NAVIGATION.get(index))
-            .map(|(page, _)| Action::Switch(*page))
-        })
+        .or(tab_action)
         .or_else(|| {
             help.then_some(if tablet.view == Page::Help {
                 Action::Close
@@ -1617,7 +1666,7 @@ pub(super) fn update(
         terminal.as_deref_mut(),
         &repo.0,
         trace.as_deref(),
-        agent.as_deref().map(agent_session::Session::provider),
+        agent.as_deref(),
         party
             .as_deref()
             .is_some_and(review_party::Party::hosts_room),
@@ -1751,7 +1800,7 @@ fn draw(
     mut terminal: Option<&mut terminal::Terminal>,
     repository: &Repository,
     trace: Option<&trace_import::Trace>,
-    agent: Option<agent_engine::Provider>,
+    agent: Option<&agent_session::Session>,
     hosts_room: bool,
     world: Option<&WorldSet>,
 ) -> (Entity, Entity) {
@@ -2480,7 +2529,7 @@ fn draw_settings(
     tablet: &mut Tablet,
     tab: &mut i32,
     audio: Option<&city_audio::Settings>,
-    agent: Option<agent_engine::Provider>,
+    agent: Option<&agent_session::Session>,
 ) -> Entity {
     let mut first = None;
     let mut inputs = Vec::new();
@@ -2521,18 +2570,25 @@ fn draw_settings(
                 });
             });
             columns.spawn(Node { flex_basis: px(420.), flex_grow: 1., min_width: px(300.), flex_direction: FlexDirection::Column, row_gap: px(20.), ..default() }).with_children(|column| {
-                if let Some(selected) = agent {
+                if let Some(agent) = agent {
+                    let selected = agent.provider();
                     let card = settings_card(column, "Agent provider");
                     column.commands().entity(card).with_children(|form| {
                         form.spawn(Node { column_gap: px(6.), flex_wrap: FlexWrap::Wrap, ..default() }).with_children(|row| {
-                            for provider in agent_engine::PROVIDERS {
+                            for provider in agent_engine::providers() {
                                 let entity = add_button(row, provider.label, Action::AgentProvider(provider), tab);
-                                if provider == selected {
+                                if provider == selected && agent.selection_error().is_none() {
                                     row.commands().entity(entity).insert(BackgroundColor(Color::srgb_u8(23, 79, 87)));
                                 }
                             }
                         });
-                        native_panel::text(form, "Voice is available with Codex.", native_panel::INK);
+                        if let Some(error) = agent_engine::configuration_error() {
+                            native_panel::text(form, error, native_panel::INK);
+                        }
+                        if let Some(error) = agent.selection_error() {
+                            native_panel::text(form, error, native_panel::INK);
+                        }
+                        native_panel::text(form, "Add local ACP agents in agent-providers.json, then restart Repo City.", native_panel::INK);
                         agent_session::settings(form, selected);
                     });
                 }
@@ -2802,6 +2858,62 @@ fn add_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_shortcuts_match_chrome_and_include_the_last_open_tab() {
+        let mut keys = ButtonInput::default();
+        keys.press(KeyCode::SuperLeft);
+        keys.press(KeyCode::AltLeft);
+        keys.press(KeyCode::ArrowLeft);
+        assert!(matches!(
+            tab_shortcut(&keys, true, false),
+            Some((_, TabShortcut::Step(true)))
+        ));
+
+        keys.reset_all();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::Tab);
+        assert!(matches!(
+            tab_shortcut(&keys, true, true),
+            Some((_, TabShortcut::Step(false)))
+        ));
+        keys.press(KeyCode::ShiftLeft);
+        assert!(matches!(
+            tab_shortcut(&keys, true, true),
+            Some((_, TabShortcut::Step(true)))
+        ));
+
+        keys.reset_all();
+        keys.press(KeyCode::SuperLeft);
+        keys.press(KeyCode::Digit9);
+        let (_, last) = tab_shortcut(&keys, true, false).unwrap();
+        let mut tablet = Tablet::default();
+        assert!(matches!(
+            tablet.tab_action(last, false),
+            Some(Action::Switch(Page::Terminal))
+        ));
+        tablet.canvas_tab = Some("Diff Canvas".into());
+        assert!(matches!(
+            tablet.tab_action(last, false),
+            Some(Action::ResumeCanvas)
+        ));
+        assert!(matches!(
+            tablet.tab_action(TabShortcut::Step(false), true),
+            Some(Action::Switch(Page::Files))
+        ));
+
+        keys.reset_all();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::Digit5);
+        let (_, fifth) = tab_shortcut(&keys, false, false).unwrap();
+        assert!(matches!(
+            tablet.tab_action(fifth, false),
+            Some(Action::Switch(Page::Features))
+        ));
+        keys.reset_all();
+        keys.press(KeyCode::Tab);
+        assert!(tab_shortcut(&keys, true, false).is_none());
+    }
 
     #[test]
     fn document_links_keep_each_reading_position_in_the_current_trail() {
@@ -3422,7 +3534,8 @@ mod tests {
         keys.press(KeyCode::Tab);
         app.update();
         assert!(app.world().resource::<Tablet>().is_open());
-        assert!(app.world().resource::<Tablet>().view == Page::Files);
+        // Tab resumes the last page, including its retained search field.
+        assert!(app.world().resource::<Tablet>().view == Page::Search);
 
         // Settings remains reachable from every page without occupying a navigation tab.
         let settings = app
@@ -3452,7 +3565,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(providers, agent_engine::PROVIDERS);
+        assert_eq!(providers, agent_engine::providers().collect::<Vec<_>>());
         assert!(providers.contains(&agent_engine::MUSE));
         assert_eq!(
             app.world().resource::<Tablet>().panel,

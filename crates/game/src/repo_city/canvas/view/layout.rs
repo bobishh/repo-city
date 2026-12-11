@@ -206,12 +206,18 @@ pub(in super::super) fn overview_field(
         let grid = Vec2::new(columns as f32, rows as f32);
         let gap = (viewport / ((grid + 1.) * 4.)).min_element().min(GAP);
         let cell = (viewport - (grid + 1.) * gap) / grid;
-        ((cell / Vec2::new(350., 155.)).min_element(), gap, cell.y)
+        ((cell / Vec2::new(350., 240.)).min_element(), gap, cell.y)
     };
     let rows = (1..=count)
         .max_by(|&a, &b| metrics(a).0.total_cmp(&metrics(b).0))
         .unwrap();
+    // Keep source previews readable when the comparison cannot fit in one screen.
+    // Extra rows remain on the canvas instead of becoming title-only strips.
+    let max_columns = ((viewport.x - GAP) / (280. + GAP)).floor().max(1.) as usize;
+    let columns = count.div_ceil(rows).min(max_columns);
+    let rows = count.div_ceil(columns);
     let (_, gap, height) = metrics(rows);
+    let height = height.max(240.);
     let mut first = 0;
     for row in 0..rows {
         let columns = count / rows + usize::from(row < count % rows);
@@ -266,5 +272,21 @@ mod tests {
         );
         assert!(min.cmpge(Vec2::ZERO).all() && max.cmple(viewport).all());
         assert!((max - min).x > viewport.x * 0.9);
+    }
+    #[test]
+    fn large_comparisons_keep_readable_panes_beyond_the_first_screen() {
+        let base = Rect {
+            origin: Vec2::ZERO,
+            size: Vec2::new(600., 394.),
+        };
+        let viewport = Vec2::new(1280., 720.);
+        let mut field = vec![base; 200];
+        let pan = overview_field(&mut field, &[false; 200], viewport, 1.).unwrap();
+        for rect in &field {
+            assert!(rect.size.cmpge(Vec2::new(280., 240.)).all());
+        }
+        assert!((field[0].origin - pan).cmpge(Vec2::ZERO).all());
+        assert!(field.last().unwrap().end().y - pan.y > viewport.y);
+        assert!((field[0].end().x - pan.x) <= viewport.x);
     }
 }

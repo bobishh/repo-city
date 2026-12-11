@@ -221,7 +221,11 @@ fn path_in_root(root: &Path, path: &str) -> Result<PathBuf, String> {
     }
 }
 
-fn disk_blob(root: &Path, path: &str, baseline: Option<&Blob>) -> Result<Option<Blob>, String> {
+pub(super) fn disk_blob(
+    root: &Path,
+    path: &str,
+    baseline: Option<&Blob>,
+) -> Result<Option<Blob>, String> {
     let file = path_in_root(root, path)?;
     let metadata = match fs::symlink_metadata(&file) {
         Ok(metadata) => metadata,

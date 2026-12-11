@@ -1,7 +1,7 @@
 ## 1. Room and access
 
 - [ ] 1.1 Define the pinned comparison key, membership lease, invitation policy, room message types, and configurable resource-budget admission policy. Do not hard-code a participant-count product limit.
-- [ ] 1.2 Add browser creation, account-bound invitation, access verification, join, reconnect, removal, and close. Verify with mocked GitHub accounts that forwarding an invite or losing private PR access does not expose the room.
+- [ ] 1.2 Add creation, link and QR invitation, join, reconnect, removal, and close. Verify that revoked and consumed invitations fail and that membership does not grant GitHub source access.
 - [ ] 1.3 Verify that a fork PR can be opened at the pinned comparison and remains pinned when GitHub reports a newer head.
 
 ## 2. Shared review
@@ -20,9 +20,11 @@
 - [ ] 3.4 Collect browser `getStats()` and native equivalents. Establish configurable sampling windows, headroom, quality targets, and operational ceilings from load tests. Verify missing metrics remain unknown, peer bandwidth estimates are not summed as independent uplinks, and audio checks do not depend on video-only statistics.
 - [ ] 3.5 Verify adaptive pose rate and media quality, visible voice-only degradation, and resource-budget rejection/recovery without evicting healthy members or delaying access revocation and line cues.
 - [ ] 3.6 Add independent party and agent destinations with visible remote-voice sharing consent. Verify both agents can receive both participants, absent agents receive nothing, agent output never loops into inputs, and human conversation survives agent disconnection.
+- [ ] 3.7 Add a room microphone mute with F9 on desktop. Verify that mute stops active transmission, blocks push-to-talk, and survives reconnect while room playback and the local agent conversation continue.
+- [ ] 3.8 Add opt-in agent voice sharing as a separate room track. Verify private playback by default, visible audience, independent listener mute and volume, shutoff on disable or disconnect, and unavailable sharing for unsupported providers.
 
 ## 4. Mac and rollout
 
-- [ ] 4.1 Reuse Mac GitHub sign-in for room credentials and bring the roster, movement, live focus, and line cues to Mac.
+- [ ] 4.1 Bring MetaMesh invitations, the roster, movement, live focus, and line cues to Mac. Verify that Mac and the browser can each host a room.
 - [ ] 4.2 Run Mac and web clients in the same room. Verify media permission, direct and relayed audio, and the same removal and publishing behavior on both platforms.
 - [ ] 4.3 Document supported clients and controls. Exercise the feature switch and room shutdown before leaving the pilot.

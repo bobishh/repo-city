@@ -394,6 +394,7 @@ pub(super) fn highlight(
     time: Res<Time>,
     repo: Res<Repo>,
     focus: Res<file_facade::ChangesOnly>,
+    tasks: Res<world_set::city_highlight::FileTasks>,
     buildings: Query<(&Facade, &Transform)>,
 ) {
     if live.touched.is_empty() || !repo.0.is_worktree() {
@@ -419,7 +420,12 @@ pub(super) fn highlight(
         if age >= 1. {
             continue;
         }
-        let ink = Color::srgb_u8(89, 235, 220).with_alpha((1. - age) as f32);
+        let ink = world_set::city_highlight::Tint::for_file(file, &tasks)
+            .map_or(
+                Color::srgb_u8(89, 235, 220),
+                world_set::city_highlight::Tint::color,
+            )
+            .with_alpha((1. - age) as f32);
         gizmos.cube(
             Transform::from_translation(pose.translation)
                 .with_scale(pose.scale + Vec3::splat(0.12)),
@@ -679,6 +685,7 @@ mod tests {
         .init_resource::<Assets<StandardMaterial>>()
         .init_resource::<Assets<Image>>()
         .init_resource::<city_stream::Stream>()
+        .init_resource::<city_navigation::Navigation>()
         .insert_resource(Time::<()>::default())
         .add_systems(Update, (update, spawn_city).chain());
         app.update();

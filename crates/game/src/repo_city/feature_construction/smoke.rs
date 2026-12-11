@@ -10,6 +10,8 @@ use bevy::{
 };
 
 const CODE: &str = "pub fn created_in_city() -> bool { true }";
+const GOAL: &str = "Keep the worktree index current";
+const REVISION: &str = "Fixture failure";
 
 #[derive(Resource)]
 struct Smoke {
@@ -21,6 +23,8 @@ struct Smoke {
     monitor_site: Vec3,
     gaze: Vec3,
     sky_texture: Option<Vec<u8>>,
+    configured: Option<agent_engine::Provider>,
+    isolation_unavailable: bool,
 }
 
 pub(crate) fn register(app: &mut App, output: PathBuf) {
@@ -34,6 +38,8 @@ pub(crate) fn register(app: &mut App, output: PathBuf) {
         monitor_site: Vec3::ZERO,
         gaze: Vec3::ZERO,
         sky_texture: None,
+        configured: agent_engine::providers().find(|provider| provider.id == "architect-fixture"),
+        isolation_unavailable: false,
     })
     .add_systems(
         Update,
@@ -41,8 +47,32 @@ pub(crate) fn register(app: &mut App, output: PathBuf) {
     );
 }
 
+fn mcp_call(root: &Path, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let mut child = Command::new(std::env::current_exe().expect("smoke executable"))
+        .arg("--notes-mcp")
+        .arg("--repo")
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start checkout MCP server");
+    let request = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":name,"arguments":arguments}});
+    writeln!(child.stdin.take().expect("MCP stdin"), "{request}").expect("write MCP request");
+    let output = child.wait_with_output().expect("read MCP reply");
+    assert!(output.status.success());
+    let response: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("valid MCP response");
+    response["result"].clone()
+}
+
 fn run(world: &mut World) {
     let step = world.resource::<Smoke>().step;
+    let configured = world.resource::<Smoke>().configured;
     let elapsed = world.resource::<Time>().elapsed_secs();
     assert!(elapsed < 45., "City feature smoke timed out at step {step}");
     let repo = &world.resource::<Repo>().0;
@@ -132,43 +162,101 @@ fn run(world: &mut World) {
         {
             return;
         }
+        if let Some(provider) = configured {
+            if world.resource::<agent_session::Session>().provider() != provider {
+                if world.resource::<review_tablet::Tablet>().page_name() == Some("settings") {
+                    let visible = world
+                        .query::<&Text>()
+                        .iter(world)
+                        .any(|text| text.0 == provider.label);
+                    if visible && capture(world, "configured-settings.png", true) {
+                        assert!(activate(world, provider.label));
+                    }
+                } else {
+                    world
+                        .resource_mut::<review_tablet::Tablet>()
+                        .open_page(review_tablet::Page::Settings);
+                }
+                return;
+            }
+        } else {
+            world
+                .resource_mut::<agent_session::Session>()
+                .select_provider(agent_engine::GROK)
+                .expect("select the disposable ACP fixture");
+        }
         world
-            .resource_mut::<agent_session::Session>()
-            .select_provider(agent_engine::GROK)
-            .expect("select the disposable ACP fixture");
-        assert!(activate(world, "Features"));
+            .resource_mut::<review_tablet::Tablet>()
+            .request_close();
     } else if step == 8 {
-        if world.resource::<review_tablet::Tablet>().page_name() != Some("features") {
+        if world.resource::<review_tablet::Tablet>().is_open() {
             return;
         }
-        let mut fields = world.query::<(&Name, &mut EditableText)>();
-        let Some((_, mut goal)) = fields
-            .iter_mut(world)
-            .find(|(name, _)| name.as_str() == "Goal or revision request")
-        else {
-            return;
-        };
-        goal.editor_mut()
-            .set_text("Keep the worktree index current");
-        if !activate(world, "Send goal") {
-            return;
+        let reply = mcp_call(
+            &root,
+            "plan_feature",
+            serde_json::json!({
+                "goal":GOAL
+            }),
+        );
+        if reply["isError"] == true {
+            let error = reply["content"][0]["text"]
+                .as_str()
+                .expect("MCP failure text");
+            if error == "Open this checkout in Repo City first." {
+                return;
+            }
+            panic!("MCP planning could not start: {error}");
         }
+        assert_eq!(reply["structuredContent"]["status"], "queued");
     } else if step == 9 {
         let construction = world.resource::<Construction>();
         if construction.feature.phase == Phase::Draft {
             return;
         }
+        let unavailable = configured.is_some()
+            && construction.feature.phase == Phase::Blocked
+            && construction
+                .feature
+                .status
+                .contains("Read-only agent isolation is unavailable");
         assert!(
-            construction.feature.phase == Phase::Planning,
-            "ACP must leave time for a pending view"
+            unavailable
+                || construction.feature.phase == Phase::Planning
+                || configured.is_some() && construction.feature.phase == Phase::Review,
+            "{}",
+            construction.feature.status
         );
         let data = std::fs::read(settings(&root).expect("feature settings"))
             .expect("goal persisted before reply");
         let saved: Feature = serde_json::from_slice(&data).expect("saved feature");
-        assert_eq!(saved.goal, "Keep the worktree index current");
+        assert_eq!(saved.goal, GOAL);
+        let reply = mcp_call(&root, "get_feature_status", serde_json::json!({}));
+        let status = &reply["structuredContent"];
+        assert_eq!(status["feature"]["goal"], saved.goal);
+        assert!(status["live"] == true);
+        world
+            .resource_mut::<review_tablet::Tablet>()
+            .open_page(review_tablet::Page::Features);
+        if unavailable {
+            let mut smoke = world.resource_mut::<Smoke>();
+            smoke.isolation_unavailable = true;
+            smoke.step = 26;
+        }
     } else if step == 10 {
-        if world.resource::<Construction>().feature.phase == Phase::Blocked {
-            panic!("{}", world.resource::<Construction>().feature.status);
+        let feature = &world.resource::<Construction>().feature;
+        if feature.phase == Phase::Blocked {
+            if configured.is_some()
+                && feature
+                    .status
+                    .contains("Read-only agent isolation is unavailable")
+            {
+                let mut smoke = world.resource_mut::<Smoke>();
+                smoke.isolation_unavailable = true;
+                smoke.step = 27;
+                return;
+            }
+            panic!("{}", feature.status);
         }
         let visible = world
             .query::<&Text>()
@@ -217,17 +305,29 @@ fn run(world: &mut World) {
         assert!(activate(world, "Start construction"));
     } else if step == 14 {
         let construction = world.resource::<Construction>();
-        if construction.feature.phase == Phase::Approved {
-            return;
+        if configured.is_some() {
+            if !construction.error.contains("disabled for construction") {
+                return;
+            }
+            assert!(construction.feature.phase == Phase::Approved);
+            assert_eq!(
+                construction.feature.approval,
+                Some(construction.feature.revision)
+            );
+            world.resource_mut::<Smoke>().step = 26;
+        } else {
+            if construction.feature.phase == Phase::Approved {
+                return;
+            }
+            assert!(
+                construction.feature.phase == Phase::Building,
+                "{}",
+                construction.feature.status
+            );
+            world
+                .resource_mut::<review_tablet::Tablet>()
+                .request_close();
         }
-        assert!(
-            construction.feature.phase == Phase::Building,
-            "{}",
-            construction.feature.status
-        );
-        world
-            .resource_mut::<review_tablet::Tablet>()
-            .request_close();
     } else if step == 15 {
         if world.resource::<review_tablet::Tablet>().is_open() {
             return;
@@ -447,6 +547,17 @@ fn run(world: &mut World) {
         if world.resource::<review_tablet::Tablet>().page_name() != Some("features") {
             return;
         }
+        let unavailable = world.resource::<Smoke>().isolation_unavailable;
+        if activate(
+            world,
+            if unavailable {
+                "Revise or retry plan"
+            } else {
+                "Revise plan"
+            },
+        ) {
+            return;
+        }
         let mut fields = world.query::<(&Name, &mut EditableText)>();
         let Some((_, mut goal)) = fields
             .iter_mut(world)
@@ -454,23 +565,55 @@ fn run(world: &mut World) {
         else {
             return;
         };
-        goal.editor_mut().set_text("Fixture failure");
-        if !activate(world, "Request revision") {
+        goal.editor_mut().set_text(REVISION);
+        let action = if unavailable {
+            "Retry Architect"
+        } else {
+            "Request revision"
+        };
+        if !activate(world, action) {
             return;
         }
     } else if step == 28 {
         let feature = &world.resource::<Construction>().feature;
-        if feature.phase != Phase::Blocked || !feature.status.contains("refusal") {
+        let unavailable = world.resource::<Smoke>().isolation_unavailable;
+        let expected = if unavailable {
+            "Read-only agent isolation is unavailable"
+        } else if configured.is_some() {
+            "did not return a readable checklist"
+        } else {
+            "refusal"
+        };
+        if feature.phase != Phase::Blocked || !feature.status.contains(expected) {
             return;
+        }
+        if configured.is_some() {
+            let saved = load(&root);
+            if saved.revision_request.is_empty() {
+                return;
+            }
+            assert_eq!(saved.goal, GOAL);
+            assert_eq!(saved.revision_request, REVISION);
+            assert_eq!(saved.revision, u32::from(!unavailable));
+            assert_eq!(saved.approval, None);
+            assert_eq!(
+                saved.plan.as_ref().map(|plan| plan.tasks[0].title.as_str()),
+                (!unavailable).then_some("Index new source files")
+            );
         }
         if !capture(world, "blocked.png", true) {
             return;
         }
     } else {
-        std::fs::write(
-            world.resource::<Smoke>().output.join("passed.txt"),
-            "Created a folder, rejected a collision with the path preserved, and applied code to a new file. Submitted a goal through ACP, approved the plan, reopened Features, and captured three observed robots, the boards, the full map and a blocked revision.",
-        ).expect("feature smoke result");
+        let smoke = world.resource::<Smoke>();
+        let result = if smoke.isolation_unavailable {
+            "Selected a configured ACP agent. MCP and VibePad preserved the checkout draft when isolation was unavailable."
+        } else if configured.is_some() {
+            "Selected a configured ACP agent. MCP produced a validated plan for explicit approval. Start construction rejected the planning-only agent. A malformed VibePad revision preserved the previous plan and revision request."
+        } else {
+            "Created a folder, rejected a collision with the path preserved, and applied code to a new file. Submitted a goal through MCP with VibePad closed, received a plan from the selected ACP provider, approved the plan, reopened Features, and captured three observed robots, the boards, the full map and a blocked revision."
+        };
+        std::fs::write(smoke.output.join("passed.txt"), result).expect("feature smoke result");
         world.write_message(AppExit::Success);
         return;
     }
@@ -607,4 +750,207 @@ fn capture(world: &mut World, filename: &str, tablet: bool) -> bool {
         );
     }
     false
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use serde_json::json;
+    use std::{
+        fs,
+        process::Command,
+        thread,
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
+
+    #[test]
+    fn configured_architect_shares_the_draft_between_mcp_and_vibepad() {
+        const CHILD: &str = "REPO_CITY_CONFIGURED_ARCHITECT_TEST";
+        const TEST: &str = "feature_construction::smoke::tests::configured_architect_shares_the_draft_between_mcp_and_vibepad";
+        let Some(directory) = std::env::var_os(CHILD) else {
+            let directory = tempfile::tempdir().unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, directory.path())
+                .env("VIBE_CITY_CONFIG_DIR", directory.path().join("config"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        };
+        let directory = PathBuf::from(directory).canonicalize().unwrap();
+        let root = directory.join("checkout");
+        fs::create_dir(&root).unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::write(root.join("README.md"), "# Fixture\n").unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/configured-architect/agent.py")
+            .canonicalize()
+            .unwrap();
+        let config = directory.join("config");
+        fs::create_dir(&config).unwrap();
+        let python = Command::new("python3")
+            .args(["-c", "import sys; print(sys.executable)"])
+            .output()
+            .unwrap();
+        assert!(python.status.success());
+        fs::write(
+            config.join("agent-providers.json"),
+            json!([{
+                "id":"architect-fixture","label":"Fixture ACP",
+                "executable":String::from_utf8(python.stdout).unwrap().trim(),
+                "args":[fixture, "fixture argument; literal"]
+            }])
+            .to_string(),
+        )
+        .unwrap();
+
+        let provider = agent_engine::providers()
+            .find(|provider| provider.id == "architect-fixture")
+            .unwrap();
+        let mut agent = agent_session::Session::default();
+        agent.select_provider(provider).unwrap();
+        let mut repo = repository_picker::empty();
+        repo.root = root.clone();
+        repo.revision = "worktree:fixture".into();
+        let scope = root.to_str().unwrap();
+        let focus = focus_context::directory(scope).unwrap();
+        fs::create_dir_all(&focus).unwrap();
+        let process = std::process::id();
+        let observed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        fs::write(focus.join(format!("{process}.json")), json!({
+            "version":1,"repository":scope,"observed_millis":observed,"process":process,
+            "active":true,"comparison":{"revision":repo.revision,"baseline":null,"worktree":true},
+            "aimed_path":null,"selected_path":null,"selected_before":false,"wall_face":null,
+            "focus":null,"tablet_page":null,"source_page":1,"camera_position":[0.,0.,0.],"camera_forward":[0.,0.,-1.]
+        }).to_string()).unwrap();
+
+        let mut app = App::new();
+        app.insert_resource(agent)
+            .insert_resource(Repo(repo))
+            .init_resource::<Construction>()
+            .init_resource::<review_party::Party>()
+            .init_resource::<InputFocus>()
+            .init_resource::<bevy::input::mouse::AccumulatedMouseScroll>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<Time>()
+            .add_systems(Update, super::super::update);
+
+        assert_eq!(submit_mcp_goal(scope, GOAL).unwrap()["status"], "queued");
+        wait_for(&mut app, |state| {
+            matches!(state.feature.phase, Phase::Review | Phase::Blocked)
+        });
+        let first = load(&root);
+        assert_eq!(first.goal, GOAL);
+        let unavailable = first.phase == Phase::Blocked;
+        if unavailable {
+            assert!(
+                first
+                    .status
+                    .contains("Read-only agent isolation is unavailable"),
+                "{}",
+                first.status
+            );
+        } else {
+            assert_eq!(first.revision, 1);
+            assert_eq!(
+                first.plan.as_ref().unwrap().tasks[0].title,
+                "Index new source files"
+            );
+            assert_eq!(first.approval, None);
+        }
+
+        app.world_mut()
+            .run_system_once(|mut commands: Commands| {
+                commands.spawn_empty().with_children(|parent| {
+                    super::super::spawn(parent, &mut 0);
+                });
+            })
+            .unwrap();
+        app.update();
+        if !unavailable {
+            assert!(activate(app.world_mut(), "Approve plan"));
+            app.update();
+            assert!(activate(app.world_mut(), "Start construction"));
+            app.update();
+            let state = app.world().resource::<Construction>();
+            assert!(state.error.contains("disabled for construction"));
+            assert_eq!(state.feature.approval, Some(1));
+        }
+        let edit = if unavailable {
+            "Revise or retry plan"
+        } else {
+            "Revise plan"
+        };
+        assert!(activate(app.world_mut(), edit));
+        app.update();
+        let world = app.world_mut();
+        world
+            .query::<&mut EditableText>()
+            .single_mut(world)
+            .unwrap()
+            .editor_mut()
+            .set_text(REVISION);
+        let request = if unavailable {
+            "Retry Architect"
+        } else {
+            "Request revision"
+        };
+        assert!(activate(world, request));
+        wait_for(&mut app, |state| {
+            state.feature.phase == Phase::Blocked && state.feature.revision_request == REVISION
+        });
+        let saved = load(&root);
+        assert_eq!(saved.goal, first.goal);
+        assert_eq!(saved.revision_request, REVISION);
+        assert_eq!(saved.revision, first.revision);
+        assert_eq!(
+            serde_json::to_value(saved.plan).unwrap(),
+            serde_json::to_value(first.plan).unwrap()
+        );
+        assert!(
+            saved.status.contains(if unavailable {
+                "Read-only agent isolation is unavailable"
+            } else {
+                "did not return a readable checklist"
+            }),
+            "{}",
+            saved.status
+        );
+    }
+
+    fn wait_for(app: &mut App, done: impl Fn(&Construction) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_millis(30));
+            app.update();
+            let state = app.world().resource::<Construction>();
+            if done(state) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Architect fixture timed out: {}",
+                state.feature.status
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
 }

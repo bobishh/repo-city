@@ -128,8 +128,9 @@ fn publish_touch_areas(
             .iter()
             .filter_map(|(board, transform, visibility)| {
                 let offset = pose.translation - transform.translation;
-                if !board.scrollable
-                    || (overview && !board.sky)
+                if *visibility == Visibility::Hidden
+                    || !board.scrollable
+                    || (overview && board.sky.is_none())
                     || transform.local_z().dot(offset) <= 0.
                 {
                     return None;

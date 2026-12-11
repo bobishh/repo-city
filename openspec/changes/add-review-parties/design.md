@@ -1,22 +1,22 @@
 ## Context
 
-Repo City already signs in with its GitHub App on web and Mac. Each client loads a GitHub repository comparison and stores its own review drafts. Phoenix keeps web GitHub credentials in an encrypted session cookie and calls GitHub on behalf of the signed-in reviewer.
+Repo City already signs in with its GitHub App on web and Mac. Each client loads a GitHub repository comparison and stores its own review drafts.
 
 Paket's session at source revision `7027ef350c4428805b2bd8f06f8d24fad57d7688` uses Iroh and MetaMesh gossip to share delivery events and actor poses. Its links encode a street origin, peer address, and room. Its native worker coalesces recent poses and polls independently of the game loop. Its two-peer tests cover receiving a pose and receiving a delivery after a pose burst. Repo City can apply the same coalescing and test pattern to flying and review cues.
 
 ## Goals / Non-Goals
 
-The first supported party is an invite-only review of one pinned GitHub repository comparison, with or without a pull request. An account-bound invitation link opens the same repository, revision and comparison base after access verification. Members can see who's present, share their live reading focus, point to a specific line range, and speak on demand. Supported capacity follows measured network, client, and service budgets; it is not a fixed number of GitHub accounts or a claim of unlimited scale.
+A participant can start an ordinary room and share an invitation link or QR code. A review room can pin a GitHub repository comparison, with or without a pull request. Each reviewer loads the pinned comparison through their own GitHub authorization. Members can see who's present, share their live reading focus, point to a specific line range, and speak on demand. Supported capacity follows measured network, client, and service budgets; it is not a fixed number of GitHub accounts or a claim of unlimited scale.
 
-Worktree sharing, persistent party history, shared draft editing, voice recording, and user discovery outside the invite picker are outside this proposal.
+Shared draft state, persistent party history, voice recording, and user discovery outside the invite picker are outside this proposal.
 
 ## Decisions
 
-### GitHub identities and access
+### Invitation and repository access
 
-Resolve the authenticated numeric account ID through GitHub's `GET /user` and use the login and avatar for display. Resolve each invited login to an ID when issuing the invite. Bind the invite to that ID and the room. A forwarded link cannot admit a different account. Use the browser's existing authenticated session. For Mac, exchange the existing GitHub credential at the service for a short-lived room credential bound to the verified account and room. Peers, invite links, and signaling payloads never receive GitHub credentials. [GitHub authenticated user API](https://docs.github.com/en/rest/users/users#get-the-authenticated-user).
+The host creates an expiring single-use invitation and can copy its link, display its QR code, or revoke it. Opening the link connects directly to the host's authenticated MetaMesh endpoint. Room membership is tied to the endpoint and does not depend on a GitHub login. The room transport specifies the fragment, membership lease, and reconnect behavior. [MetaMesh room design](../verify-metamesh-room-transport/design.md).
 
-Check each member's access with their own GitHub credential, using the same PR and snapshot the client needs to load. Recheck on rejoin and renew access on a short lease during the session. End membership and close media on expiry, access loss, or host removal. The room credential grants party access only. [GitHub pull request API](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request).
+GitHub authorization belongs to each participant's repository client. The application opens the pinned comparison only after the client loads the required snapshots with its own access. Room admission invites participants to the conversation and explicitly shared room state. It grants no GitHub credentials, source access, or permission to publish reviews.
 
 ### One pinned comparison
 
@@ -24,15 +24,15 @@ Store one comparison key with the base repository owner/name, optional PR number
 
 ### Room ownership and updates
 
-Use one hosted authority per room for invites, membership, signaling, and presence. Start from the existing authenticated web entry point and validate the room implementation behind it. The host can admit invited accounts, revoke unused invites, remove members, and close the room. A temporary disconnect leaves a short reconnect window, after which the host's absence ends the room. Members reconnect with the same account and a valid membership.
+The host client maintains the room authority and uses MetaMesh for invitations, membership, presence, shared events, and signaling. The host can revoke unused invitations, remove participants, and close the room. A temporary transport interruption leaves a short reconnect window while the host retains room state. Closing the host session ends the room.
 
-Use an authenticated socket for browser presence and review cues. Desktop uses equivalent room-scoped HTTP event submission and cursor polling; these endpoints enforce the same membership lease. Keep the latest pose per participant with a sequence number, interpolate remote movement on the client, and discard stale updates. Use bounded queues and give joins, removals, focus changes, and shared line ranges priority over pose updates. Paket's render/transport boundary can inform the adapter and tests. Record provenance if implementation copies any code.
-
-Using Paket's peer gossip directly would also require a separate service for identity, read permissions, and revocation. Phoenix runs the room authority on Hetzner with one supervised process per room. It serializes membership changes and enforces access for both transports. Active rooms live in memory and end on a backend restart. Each room has an independent ID and a comparison hash derived from repository ID, base, head, and layout version. The media topology is authorized peer WebRTC mesh with optional STUN/TURN.
+Coalesce poses and interpolate the latest accepted position on each receiving client. Keep bounded queues and prioritize joins, removals, focus changes, and shared line ranges ahead of poses. A MetaMesh relay can route the same room protocol. Human and agent voice use separate WebRTC tracks with STUN/TURN when needed.
 
 ### Push-to-talk
 
 Use WebRTC audio with room-authorized signaling and STUN/TURN. The browser already provides media capture and playback APIs. The Mac implementation must pass an interoperability and microphone permission test before voice becomes available there. Enable the microphone only after the member chooses voice and grants permission. Send audio while push-to-talk is held, and stop the local track on focus loss, leave, removal, or explicit disable. Show who is speaking and let each member mute individual peers. The existing room authority tears down authorized media connections on removal. [W3C WebRTC specification](https://www.w3.org/TR/webrtc/).
+
+Gate only the room microphone track with its mute control. On desktop, F9 toggles the control outside text entry. Keep incoming room playback and the local agent conversation active, and preserve the mute when a room connection reconnects. F5 remains the control for ending the local agent conversation.
 
 Neither the room nor its media relay stores audio, SDP, ICE candidates, or the contents of review cues after use. Evaluate direct peer mesh, TURN-relayed mesh, and an SFU against the capacity model below. TURN addresses reachability; a relay-only ICE policy can avoid sharing direct candidates. It does not remove mesh stream duplication. An SFU forwards media through a server and has a different bandwidth and encryption trust boundary, which must be documented before enabling that topology. [TURN specification](https://www.rfc-editor.org/rfc/rfc8656.html).
 
@@ -40,7 +40,7 @@ Neither the room nor its media relay stores audio, SDP, ICE candidates, or the c
 
 Keep party voice and agent voice as independent destinations. Capture the local microphone once and fan out its clean samples to the enabled destinations. A member who enables party conversation input for their connected agent supplies local microphone audio and authorized remote participants' audio to that agent. Each member controls their own agent destination; two members can enable it and both agents then receive both participants. Expose this routing to everyone in the room before forwarding remote voices. Agent disconnection stops that destination immediately and does not stop human conversation.
 
-Feed decoded remote participant streams before speaker playback; never recapture the loudspeaker mix. Exclude agent-generated speech from all agent inputs and party uplinks to prevent agent feedback loops and duplicate forwarding. Preserve participant identity through the routing boundary. Agent output is local-only in this first version. Validate echo cancellation, simultaneous speech and voice gating before claiming full-duplex interoperability; the current solo voice path pauses capture during agent playback.
+Feed decoded, consenting participant streams to the agent before speaker playback. Keep agent output out of every agent input. Play agent output locally by default. When its owner enables room sharing, publish the provider's audio directly as a separate track identified by its member and agent. Listeners can mute it or adjust its volume independently. The owner sees the current audience and can stop sharing immediately. Providers need to expose audio to enable sharing. Validate echo cancellation, simultaneous speech and voice gating before claiming full-duplex interoperability. The current solo voice path pauses capture during agent playback.
 
 ### Capacity and connection health
 
@@ -54,9 +54,9 @@ For a planning model, let `N` be admitted members, `K` concurrent voice senders,
 | Mesh: one member's voice download | `(K - s_i) b` |
 | Mesh: aggregate voice upload across members | `K (N - 1) b` |
 | Mesh: aggregate voice upload when everyone talks | `N (N - 1) b` |
-| Hosted presence: one member's upload | `8 r p` |
-| Hosted presence: one member's download | `8 (N - 1) r p` |
-| Hosted presence: room service ingress / egress | `8 N r p` / `8 N (N - 1) r p` |
+| MetaMesh presence: one member's upload | `8 r p` |
+| MetaMesh presence: one member's download | `8 (N - 1) r p` |
+| MetaMesh presence: authority ingress / egress | `8 N r p` / `8 N (N - 1) r p` |
 | Candidate SFU: one member's voice upload / download | `s_i b` / `(K - s_i) b` |
 | Candidate SFU: media service ingress / egress | `K b` / `K (N - 1) b` |
 
@@ -64,7 +64,7 @@ The SFU model assumes one upstream stream per talker and forwarding to every oth
 
 For an explicitly illustrative calculation, choose `N = 10`, `K = 2`, and `b = 24,000 bits/s`. This is an assumed Opus payload bitrate within its supported range, not a protocol default or a measured product setting. Mesh upload is 216 kbit/s per talker; download is 24 kbit/s for a talker and 48 kbit/s for a silent listener. Aggregate voice upload is 432 kbit/s; if all ten talk it is 2.16 Mbit/s. An SFU would instead receive 48 kbit/s and forward 432 kbit/s. These figures exclude transport overhead. [Opus over RTP](https://www.rfc-editor.org/rfc/rfc7587.html#section-3.1).
 
-If the same example assumes `r = 10 updates/s` and `p = 120 bytes`, each member sends 9.6 kbit/s of poses and receives 86.4 kbit/s. The room service receives 96 kbit/s and sends 864 kbit/s. These assumed values describe a reproducible calculation, not chosen defaults. Pose fanout can cost more than speech and must adapt too.
+If the same example assumes `r = 10 updates/s` and `p = 120 bytes`, each member sends 9.6 kbit/s of poses and receives 86.4 kbit/s. The host authority receives 96 kbit/s and sends 864 kbit/s. These assumed values describe a reproducible calculation, not chosen defaults. Pose fanout can cost more than speech and must adapt too.
 
 For each member, reserve configurable headroom and account for presence, control traffic, other network use, and measured wire overhead before allocating voice upload `U_i` and download `D_i`. In uniform-bitrate mesh, a member who may transmit needs `(N - 1) b <= U_i`, while receiving needs `(K - s_i) b <= D_i`. For example, the upload-only bound is `N <= 1 + floor(U_i / b)`; it is not sufficient on its own. Check every affected endpoint, service ingress/egress, and client CPU/frame budgets. Full mesh has `N (N - 1) / 2` peer relationships even when few members talk. Measure actual encoder reuse, active decoders, mixing, cryptography, and avatar/presence work rather than assuming an implementation's CPU cost from member count.
 
@@ -82,7 +82,7 @@ The existing review flow saves, exports, and publishes under the active reviewer
 
 ## Risks / Trade-offs
 
-- GitHub access can change while people are in a room. Short leases bound the gap between losing GitHub access and losing party access. A failed renewal ends the current lease.
+- GitHub access can change while people are in a room. The repository client disables the shared review view when GitHub refuses access. Membership expiry and host removal govern room and media access.
 - Versions can disagree on where a building is. Negotiate a supported layout version before rendering other members and use semantic anchors for shared jumps.
 - Media routing can fail on restrictive networks. Test relay connectivity on separate networks and keep shared navigation usable if voice fails.
 - A burst of poses can hide joins or slow navigation. Bound work per frame, coalesce movement, and test reliable room events during bursts.
@@ -96,5 +96,5 @@ The existing review flow saves, exports, and publishes under the active reviewer
 
 ## Open Questions
 
-- Choose the room deployment and media topology after comparing existing hosting, operating cost, and direct/relayed results from two independent networks. Establish configurable quality targets and resource budgets from those measurements.
+- Measure direct and relayed routes from two independent networks. Establish configurable quality targets and resource budgets from those measurements.
 - Measure the Mac audio adapter for device selection, capture permissions, and cross-platform playback before choosing its implementation.

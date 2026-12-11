@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 
-const [base, revision, parties = "false"] = process.argv.slice(2);
+const [base, revision] = process.argv.slice(2);
 const origin = "https://repo-city.meta-uber-engineer.dev";
 
 async function check(path, status = 200, headers = {}, method = "GET") {
@@ -45,8 +45,11 @@ assert.deepEqual(glBytes.subarray(0, 4), Buffer.from([0, 97, 115, 109]));
 const glGlue = Buffer.from(await (await check(`${glGame}/repo_city.js`)).arrayBuffer());
 assert.equal(createHash("sha256").update(glGlue).update(glBytes).digest("hex").slice(0, 24), glBuild);
 assert.equal((await (await check("/github/session")).json()).enabled, true);
-assert.deepEqual(await (await check("/party/config")).json(), {enabled: parties === "true", layout_version: 1});
-if (parties === "true") await (await check("/party/rooms/00000000-0000-4000-8000-000000000000/events", 403)).arrayBuffer();
+for (const name of ["meta_mesh_bg.wasm", "room_host_bg.wasm"]) {
+  const module = await (await check(`/mesh/${name}`)).arrayBuffer();
+  assert(WebAssembly.validate(module), `${name} is valid WASM`);
+}
+await (await check("/party/config", 404)).arrayBuffer();
 const login = await check("/github/login", 303);
 const authorization = new URL(login.headers.get("location"));
 assert.equal(authorization.origin, "https://github.com");
@@ -56,4 +59,4 @@ assert.match(flowCookie, /^__Host-repo-city-oauth=[^;]+/);
 const attributes = flowCookie.split(";").slice(1).map(part => part.trim().toLowerCase());
 for (const required of ["path=/", "secure", "httponly", "samesite=lax"]) assert.ok(attributes.includes(required), required);
 assert.ok(!attributes.some(attribute => attribute.startsWith("domain=")));
-console.log("Verified the VPS revision, assets, gzip WASM, GitHub redirect and room availability.");
+console.log("Verified the VPS revision, assets, gzip WASM, GitHub redirect and MetaMesh browser assets.");

@@ -12,11 +12,23 @@ function fixture(extra = {}) {
     close() { this.readyState = 3; }
     receive(data) { this.onmessage({ data: JSON.stringify(data) }); }
   }
-  const result = { room: { id: "room", host_id: "me", comparison }, member: { id: "me", login: "alice" }, socket_url: "/party/rooms/room/socket", ice_servers: [{ urls: "turn:relay", username: "u", credential: "c" }] };
-  const client = createReviewParty({ fetch: async (url, options) => {
-    requests.push({ url, body: JSON.parse(options?.body ?? "{}") });
-    return { ok: true, json: async () => result };
-  }, WebSocket: Socket, origin: "https://city.test", loadComparison: async value => { assert.deepEqual(value, comparison); }, navigate: value => jumps.push(value), setTimeout: () => 1, clearTimeout() {}, ...extra });
+  const result = { room: { id: "room", host_id: "me", comparison }, member: { id: "me", login: "alice" },  ice_servers: [{ urls: "turn:relay", username: "u", credential: "c" }] };
+  const openEvents = async (_admission, receive, state) => {
+    const socket = new Socket();
+    socket.onmessage = ({ data }) => receive(JSON.parse(data));
+    socket.onclose = ({ code, reason }) => {
+      if (code === 4003) state({ type: "removed", reason });
+      else {
+        state({ type: "reconnecting" });
+        extra.setTimeout?.(() => state({ type: "connected" }), 1000);
+      }
+    };
+    return { async send(value) { socket.send(JSON.stringify(value)); }, async close() { socket.close(); } };
+  };
+  const client = createReviewParty({ async openRoom(input) {
+    requests.push(input);
+    return { manifest: result, openEvents: (...args) => openEvents(result, ...args), async close() {} };
+  }, loadComparison: async value => { assert.deepEqual(value, comparison); }, navigate: value => jumps.push(value), setTimeout: () => 1, clearTimeout() {}, ...extra });
   return { client, requests, jumps, sockets };
 }
 
@@ -24,7 +36,7 @@ test("Given a pinned comparison, creating a room never requests the microphone a
   let captures = 0;
   const { client, requests, sockets, jumps } = fixture({ getUserMedia: async () => { captures++; } });
   await client.create(comparison);
-  assert.equal(requests[0].url, "/party/rooms");
+  assert.deepEqual(requests[0].comparison, comparison);
   sockets[0].receive({ type: "roster", members: [{ id: "me", login: "alice" }, { id: "peer", login: "bob", focus: { path: "src/main.rs", face: "blame", side: "before", line: 9 } }] });
   assert.equal(captures, 0);
   assert.deepEqual(jumps, []);
@@ -33,7 +45,7 @@ test("Given a pinned comparison, creating a room never requests the microphone a
   client.dispose();
 });
 
-test("Given server ICE configuration, peer voice uses TURN and agent input requires both connection and each speaker's consent", async () => {
+test("Given ICE configuration, peer voice uses TURN and agent input requires both connection and each speaker's consent", async () => {
   const peers = [], attached = [], detached = [];
   let agentConnected = true;
   class Stream { constructor(tracks) { this.tracks = tracks; } getTracks() { return this.tracks; } getAudioTracks() { return this.tracks; } }
@@ -73,7 +85,7 @@ test("Given a pose burst, focus and cues stay independent and denied membership 
   await client.create(comparison); client.setLiveFocus(true);
   const pose = { position: [1, 2, 3], forward: [0, 0, -1] };
   for (let i = 0; i < 100; i++) client.update({ pose, focus: { path: "a.rs", before: false, face: "source", line: 1 } }, 1000 + i);
-  assert.equal(sockets[0].sent.filter(value => value.type === "pose").length, 1);
+  assert.equal(sockets[0].sent.filter(value => value.type === "pose").length, 2);
   client.update({ focus: { path: "b.rs", before: true, face: "diff", line: 3 } }, 1100);
   client.shareCue();
   assert.equal(sockets[0].sent.at(-1).cue.path, "b.rs");
@@ -82,9 +94,52 @@ test("Given a pose burst, focus and cues stay independent and denied membership 
   assert.equal(client.state().status, "removed");
 });
 
+test("Agent output follows sharing state and has its own playback controls", async () => {
+  const peers = [], played = [], inputTracks = [];
+  class Stream { constructor(tracks) { this.tracks = tracks; } getAudioTracks() { return this.tracks; } getTracks() { return this.tracks; } }
+  const localMicrophone = { stop() {}, clone: () => ({ stop() {} }) };
+  class Peer {
+    constructor() { peers.push(this); }
+    addTrack() {} addTransceiver() {} close() {}
+    async createOffer() { return { type: "offer", sdp: "audio" }; }
+    async setLocalDescription(description) { this.localDescription = description; }
+  }
+  const { client, sockets } = fixture({
+    RTCPeerConnection: Peer, MediaStream: Stream, getUserMedia: async () => new Stream([localMicrophone]),
+    playRemote: (id, stream) => {
+      const audio = { muted: false, volume: 1, play: async () => {}, remove() {} };
+      played.push({ id, stream, audio });
+      return audio;
+    },
+    agentAdapter: { connected: () => true, attach: ({ stream }) => { inputTracks.push(...stream.getTracks()); } },
+  });
+  await client.create(comparison);
+  const member = { id: "peer", login: "bob", voice: { enabled: true, share_with_agents: true } };
+  sockets[0].receive({ type: "roster", members: [{ id: "me" }, member] });
+  await client.enableVoice();
+  client.setAgentInput(true);
+
+  const microphone = { id: "mic" }, agent = { id: "repo-city-agent-voice" };
+  peers[0].ontrack({ streams: [new Stream([microphone])], track: microphone });
+  peers[0].ontrack({ streams: [new Stream([agent])], track: agent });
+  assert.equal(played[1].audio.muted, true);
+  sockets[0].receive({ type: "voice", from: "peer", enabled: true, share_with_agents: true, agent_output: true });
+  assert.equal(played[1].audio.muted, false);
+  client.setAgentVolume("peer", 30);
+  client.mute("peer", true);
+  assert.equal(played[1].audio.volume, 0.3);
+  assert.equal(played[1].audio.muted, false);
+  assert.equal(played[0].audio.muted, true);
+  assert.ok(inputTracks.includes(microphone));
+  assert.ok(!inputTracks.includes(agent));
+  sockets[0].receive({ type: "voice", from: "peer", enabled: true, share_with_agents: true });
+  assert.equal(played[1].audio.muted, true);
+  client.dispose();
+});
+
 test("Given rejected access, joining leaves no socket or microphone active", async () => {
-  const { client, sockets } = fixture({ fetch: async () => ({ ok: false, status: 403, json: async () => ({ error: "Invitation belongs to another account" }) }) });
-  await assert.rejects(client.join("room", "invite"), /another account/);
+  const { client, sockets } = fixture({ async openRoom() { throw Error("Invitation is unavailable."); } });
+  await assert.rejects(client.join("https://example.test/#room=revoked"), /Invitation is unavailable/);
   assert.equal(sockets.length, 0);
   assert.equal(client.state().status, "error");
 });
@@ -112,5 +167,58 @@ test("Given local capture, push-to-talk gates only party track and focus loss st
   assert.equal(partyTrack.stopped, true);
   assert.equal(client.state().voice, false);
   assert.equal(client.state().status, "connected");
+  client.dispose();
+});
+
+test("Room microphone mute blocks push-to-talk across reconnect without stopping agent input", async () => {
+  const partyTrack = { enabled: false, stop() {} };
+  const micTrack = { enabled: true, stop() {}, clone: () => partyTrack };
+  class Stream { constructor(tracks) { this.tracks = tracks; } getAudioTracks() { return this.tracks; } getTracks() { return this.tracks; } }
+  const timers = new Map(), routes = new Set();
+  const { client, sockets } = fixture({
+    MediaStream: Stream, getUserMedia: async () => new Stream([micTrack]),
+    setTimeout: (callback, delay) => { timers.set(delay, callback); return delay; },
+    agentAdapter: { connected: () => true, attach: ({ participant }) => { routes.add(participant); return () => routes.delete(participant); } },
+  });
+  await client.create(comparison);
+  await client.enableVoice();
+  client.setShareWithAgents(true);
+  client.setAgentInput(true);
+  client.talk(true);
+  assert.equal(partyTrack.enabled, true);
+
+  client.setRoomMicrophoneMuted(true);
+  assert.equal(partyTrack.enabled, false);
+  assert.equal(client.state().speaking, false);
+  assert.equal(micTrack.enabled, true);
+  assert.deepEqual([...routes], ["me"]);
+  client.talk(true);
+  assert.equal(partyTrack.enabled, false);
+
+  sockets[0].onclose({ code: 1006 });
+  await timers.get(1000)();
+  await client.enableVoice();
+  assert.equal(client.state().roomMicrophoneMuted, true);
+  client.talk(true);
+  assert.equal(partyTrack.enabled, false);
+  client.setRoomMicrophoneMuted(false);
+  assert.equal(partyTrack.enabled, false);
+  client.talk(true);
+  assert.equal(partyTrack.enabled, true);
+  client.dispose();
+});
+
+test("Stale pose packets and removed peers cannot update the scene", async () => {
+  const { client, sockets } = fixture();
+  await client.create(comparison);
+  const guest = { id: "2", login: "guest" };
+  sockets[0].receive({ type: "roster", members: [{ id: "me" }, guest] });
+  const pose = { type: "pose", from: "2", pose_seq: 2, position: [1, 2, 3], forward: [0, 0, -1] };
+  sockets[0].receive(pose);
+  sockets[0].receive({ ...pose, pose_seq: 1, position: [0, 0, 0] });
+  assert.deepEqual(client.state().members[1].pose, pose);
+  sockets[0].receive({ type: "roster", members: [{ id: "me" }] });
+  sockets[0].receive({ ...pose, pose_seq: 3 });
+  assert.equal(client.state().members.length, 1);
   client.dispose();
 });

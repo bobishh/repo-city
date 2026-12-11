@@ -417,6 +417,9 @@ pub(super) fn update(
     ),
 ) {
     if canvas::active(canvas_state) {
+        if take_canvas_request() == "suspend" {
+            canvas::suspend(&mut commands);
+        }
         return;
     }
     for (binding, mut editor) in &mut editors {

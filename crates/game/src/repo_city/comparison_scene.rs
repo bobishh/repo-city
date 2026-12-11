@@ -36,12 +36,12 @@ pub(super) fn reading_rows(
 }
 
 pub fn controls(
-    mut commands: Commands,
-    keys: Res<ButtonInput<KeyCode>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
     repo: Res<Repo>,
     mut explorer: ResMut<Explorer>,
     mut camera: Query<&mut Transform, PlayerCamera>,
     mut navigation: ResMut<city_navigation::Navigation>,
+    listing: Res<listing::Listing>,
     picker: Res<file_picker::FilePicker>,
     canvas_state: Option<Res<canvas::Canvas>>,
 ) {
@@ -53,20 +53,20 @@ pub fn controls(
     }
     if keys.just_pressed(KeyCode::KeyG) && (explorer.comparison_mode > 0 || explorer.anchored) {
         if let Some(file) = repo.0.files.get(explorer.selected) {
-            let before = explorer.before;
-            let line = explorer
+            let row = explorer
                 .comparison
                 .as_ref()
                 .and_then(|diff| diff.hunks.get(explorer.hunk))
-                .map(|hunk| {
-                    if before {
-                        hunk.before.start + 1
-                    } else {
-                        hunk.after.start + 1
-                    }
-                });
-            canvas::open_diff(&mut commands, file, line, before);
+                .map_or(0, |hunk| hunk.row);
+            explorer.comparison_mode = 0;
+            explorer.anchored = false;
+            explorer.rebuild = true;
+            *navigation = default();
+            if let Ok(mut camera) = camera.single_mut() {
+                *camera = listing.diff_view(&explorer, file, row);
+            }
         }
+        keys.clear_just_pressed(KeyCode::KeyG);
         return;
     }
     if keys.just_pressed(KeyCode::BracketRight) || keys.just_pressed(KeyCode::BracketLeft) {
@@ -363,6 +363,62 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn g_leaves_the_roof_for_the_diff_wall_without_opening_canvas() {
+        let file = repo_world::File {
+            path: "test.rs".into(),
+            before: None,
+            after: None,
+            change: Change::Modified,
+            position: [0., 0.],
+        };
+        let mut repo = repository_picker::empty();
+        repo.files.push(file);
+        let mut explorer = Explorer::new(0);
+        explorer.set_highlighted(syntax::highlight("test.rs", "let a = 2;\n"));
+        explorer.set_comparison(Some(
+            Comparison::new("test.rs", "let a = 1;\n", "let a = 2;\n").unwrap(),
+        ));
+        explorer.comparison_mode = 1;
+        explorer.anchored = true;
+        let mut app = App::new();
+        app.insert_resource(Repo(repo))
+            .insert_resource(explorer)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<listing::Listing>()
+            .init_resource::<city_navigation::Navigation>()
+            .init_resource::<file_picker::FilePicker>()
+            .init_resource::<canvas::Canvas>()
+            .add_systems(Update, controls);
+        let camera = app
+            .world_mut()
+            .spawn((Camera3d::default(), Transform::default()))
+            .id();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyG);
+        app.update();
+        assert_eq!(app.world().resource::<Explorer>().comparison_mode, 0);
+        assert!(!app.world().resource::<Explorer>().anchored);
+        assert!(!app.world().resource::<canvas::Canvas>().is_open());
+        assert!(
+            !app.world()
+                .resource::<ButtonInput<KeyCode>>()
+                .just_pressed(KeyCode::KeyG)
+        );
+        let repo = app.world().resource::<Repo>();
+        let pose = app.world().get::<Transform>(camera).unwrap();
+        assert_eq!(
+            listing::Face::at_camera(
+                &repo.0.files[0],
+                listing::block_size(&repo.0.files[0]),
+                pose,
+                30.
+            ),
+            Some(listing::Face::Diff)
+        );
+    }
+
     #[test]
     fn eleven_hunks_have_a_reachable_second_page_and_a_return_to_the_first() {
         let first = hunk_page(7, 11);

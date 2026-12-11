@@ -64,78 +64,68 @@ separately in the city.
 ## Build and test
 
 ```sh
-cargo fmt -p repo-world -p repo-city -- --check
+cargo fmt -p repo-world -p repo-city -p repo-city-room-web -- --check
 cargo test -p repo-world -p repo-city --locked
 
 rustup target add wasm32-unknown-unknown
 # Install wasm-bindgen-cli at the wasm-bindgen version in Cargo.lock.
 npm ci --prefix web
 npm test --prefix web
-(cd server && mix deps.get && mix test)
 ./scripts/build-web.sh
 npm exec --prefix web -- playwright install chromium
 npm run test:browser --prefix web
 ```
 
 To serve the browser build locally, run
-`(cd server && PHX_SERVER=true BIND_ADDRESS=127.0.0.1 PORT=18791 mix run --no-halt)` and open
+`PORT=18791 node scripts/serve-web.mjs` and open
 [http://127.0.0.1:18791](http://127.0.0.1:18791). Browser tests run the
 compiled WASM against GitHub API fixtures.
 
+On macOS, run the ACP write protection fixture from a process that can apply
+Seatbelt. It checks the live checkout and external Git directory through direct
+paths, symlinks, and child processes.
+
+```sh
+cargo test -p repo-city --lib --locked protects_checkout_and_external_git_store -- --ignored
+```
+
+To run the native configured Architect smoke, use a disposable Git checkout
+with a tracked `README.md` and an empty file named `city-smoke-sentinel`. In an
+isolated `VIBE_CITY_CONFIG_DIR`, register an agent with ID `architect-fixture`,
+an absolute Python 3 executable, and the arguments
+`["/absolute/path/to/fixtures/configured-architect/agent.py", "fixture argument; literal"]`.
+Leave construction disabled. Run the native binary with
+`--repo /path/to/checkout --live --smoke-feature /path/to/screenshots`.
+Read `passed.txt` in the screenshot directory for the observed outcome.
+
 ## Deploy
 
-### Review room service
+### MetaMesh rooms
 
-Phoenix owns one process per room on the shared Hetzner VPS. The browser uses a
-WebSocket on the application origin and desktop posts events and polls the same
-room over HTTP. `GET /party/config` reports whether room creation and joining are
-enabled. Set `REVIEW_PARTIES_ENABLED` to `true` in Kamal or as a GitHub Actions
-production environment variable.
+The host client maintains room membership, links, chat and shared positions.
+Guests discover the host through the link or QR code and connect over MetaMesh.
+The browser loads the pinned SDK and the shared Rust room authority from the
+static `mesh/` assets. Set `REPO_CITY_MESH_SDK` to a local SDK checkout when it
+lives outside `../mesh`. The script reads the revision pinned in the fixture.
 
-Room IDs identify individual sessions. The comparison ID is a SHA-256 hash of
-the GitHub repository ID, base commit, head commit, and layout version. Invites
-bind to a verified GitHub account. Their secret is in the URL fragment so it
-does not travel in HTTP requests for the page. Phoenix keeps only hashes of
-invite and room secrets. Each participant verifies and loads repository contents
-using their own GitHub authorization.
+Clients use the SDK relay route when required. For isolated tests, build and run
+`./scripts/build-mesh-test-relay.sh ../mesh /path/to/fixture` and start the
+resulting `repo-city-mesh-test-relay` executable. It prints its loopback relay
+URL. Use `REPO_CITY_MESH_RELAY` to select this relay in the desktop host and
+`REPO_CITY_TEST_MESH_RELAY` for the Playwright host. The relay has no room registry
+and does not retain room state.
 
-Membership renews GitHub access every five minutes. Rooms last at most 24 hours
-and the host has a 60-second reconnect window. A backend restart ends active
-rooms. The server holds presence, line cues, the most recent 32 chat messages,
-and the host's current sketch in memory. It discards directed
-SDP and ICE messages after delivery or 30 seconds. Audio travels over WebRTC.
+```sh
+REPO_CITY_TEST_PARTY=1 REPO_CITY_TEST_MESH_RELAY=http://127.0.0.1:<port> \
+  REPO_CITY_TEST_MESH_ASSETS=/path/to/web/dist/mesh \
+  npm run test:browser --prefix web -- review-party.spec.mjs
+```
 
-Kamal runs the TURN relay as the `turn` accessory on the VPS. Set
-`REVIEW_PARTY_TURN_SECRET` as a deployment secret with at least 32 random bytes
-encoded as lowercase hex. The app and relay share this secret. Phoenix uses it
-to issue one-hour TURN credentials to admitted members and refreshes them at
-membership renewal. The relay listens on port 3478 (UDP and TCP) and uses UDP
-ports 49160–49223 for allocations. Allow those ports on the VPS public IPv4
-interface. Use `kamal accessory reboot turn` to rotate the relay configuration
-and redeploy the app with the same secret.
-
-`REVIEW_PARTY_ICE_SERVERS` optionally supplies a JSON array of additional ICE
-servers. For example, use `[{"urls":["stun:stun.example:3478"]}]` for a separate
-STUN service.
-
-`REVIEW_PARTY_ACTIVE_ROOMS` (default 256), `REVIEW_PARTY_ROOM_BYTES` (131072),
-`REVIEW_PARTY_MESSAGES_PER_SECOND` (120), and
-`REVIEW_PARTY_PENDING_INVITES` (256) protect service resources. These safeguards
-are configurable in the Phoenix process environment and do not represent
-measured participant capacity. Phoenix emits request duration, action, and
-status through the `[:repo_city, :party, :request]` telemetry event.
-
-Run the room protocol checks with `(cd server && mix test test/review_party_test.exs)`.
-After building web assets, run the browser room fixture with
-`REPO_CITY_TEST_PARTY=1 npm run test:browser --prefix web -- review-party.spec.mjs`.
-With a running TURN relay, pass its `REVIEW_PARTY_TURN_URLS` and matching secret
-through the environment and set `REPO_CITY_TEST_RELAY=1` to require relay-only
-audio in the Phoenix browser test.
-
-For isolated native development, `VIBE_CITY_PARTY_SERVICE` may select a
-loopback HTTP origin with an unused port. Normal clients use the hosted Repo
-City HTTPS origin. Room tokens authorize only their member and room; GitHub
-tokens are sent only to the service for verified create/join/renew operations.
+Human and shared agent audio travel on independent WebRTC tracks. The room
+transmits signaling over MetaMesh. Clients use STUN by default. Desktop clients
+can select additional STUN or TURN servers through `REVIEW_PARTY_ICE_SERVERS`
+as a JSON array. Each participant uses their own GitHub
+authorization to load repository source, independently of room admission.
 
 ### Application deployment
 
@@ -144,9 +134,9 @@ unit tests and repository-core tests on Linux with a three-minute job limit.
 It does not build desktop packages or publish after a push. Build and verify
 WASM and desktop packages locally from the same release commit.
 
-[Repo City Web](https://repo-city.meta-uber-engineer.dev/) uses the Phoenix
-application in `server/` behind the shared Hetzner `kamal-proxy`. It serves static assets,
-precompressed WASM, `/github/`, and `/party/` from the same origin. The [manual release workflow](../.github/workflows/release.yml) builds
+[Repo City Web](https://repo-city.meta-uber-engineer.dev/) uses the Node server in `scripts/serve-web.mjs` behind the shared Hetzner
+`kamal-proxy`. It serves the site, precompressed WASM, and the GitHub integration
+from the same origin. The [manual release workflow](../.github/workflows/release.yml) builds
 and publishes `ghcr.io/bobishh/repo-city:<commit>`, then deploys that image
 through Kamal. `use_published_image` reuses a verified image tagged with the
 same commit. The VPS checks run against the deployed container. A normal
@@ -177,9 +167,8 @@ in the `production` environment, then deploy. A private PR from a fork
 requires access to the base repository and the head fork. The server keeps
 the user token in an encrypted HttpOnly cookie with an eight-hour lifetime.
 Reuse the current OAuth secret when changing hosts to preserve existing sessions.
-Phoenix uses `PUBLIC_ORIGIN` for callback URLs and origin checks. Its session
-and review contracts follow `web/github-auth.mjs` and `web/pr-review.mjs`
-at `306a6c5`.
+The server uses `PUBLIC_ORIGIN` for callback URLs and origin checks and reuses
+`web/github-auth.mjs` and `web/pr-review.mjs`.
 
 The VPS shares an in-memory cache for public Git trees and blobs under
 `/github/public/`. It fetches those objects anonymously and keys them by
@@ -193,8 +182,8 @@ operator can set the production `REPO_CITY_BROWSER_SCRIPT` secret to enable an
 external browser script at runtime. The JSON value takes an HTTPS `src` and an
 optional `data` object of string attributes, for example
 `{"src":"https://collector.example/client.js","data":{"project":"example"}}`.
-Kamal passes it to Phoenix as `BROWSER_SCRIPT`. Phoenix adds the script to the
-served index. Use only browser-scoped values in `data`, which visitors can read.
+Kamal passes it to the server as `BROWSER_SCRIPT`. The server adds the script
+to the served index. Use only browser-scoped values in `data`, which visitors can read.
 Clear the deployment setting and redeploy to disable the script.
 
 The optional GitHub App needs **Pull requests: write** for explicit PR

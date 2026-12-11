@@ -248,3 +248,21 @@ fn focusing_moves_the_camera_at_the_current_scale() {
         assert!(size.abs_diff_eq(rect.size * fitted.zoom, 0.01));
     }
 }
+
+#[test]
+fn opening_reading_recovers_a_saved_zoom_that_hides_the_code() {
+    use bevy::math::Vec2;
+    let repo = repo("head", &[("a", Change::Modified), ("b", Change::Modified)]);
+    let mut book = Book::new(Scope("reading-recovery".into()), &repo);
+    book.active_mut().place_tiles(Vec2::new(1280., 800.));
+    book.active_mut().zoom = 0.025;
+    let mut canvas = super::super::Canvas {
+        book: Some(book),
+        ..Default::default()
+    };
+    canvas.prepare_reading(Vec2::new(1280., 800.));
+    assert_eq!(canvas.model().zoom, 1.);
+    let layout = canvas.layout(Vec2::new(1280., 800.));
+    let (_, extent) = layout.rect(&canvas.model().tiles, 0);
+    assert!(extent.cmpge(Vec2::new(280., 240.)).all());
+}

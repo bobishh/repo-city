@@ -25,9 +25,13 @@ pub(super) struct Plugin;
 impl bevy::app::Plugin for Plugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Session>()
-            .add_systems(Startup, |mut session: ResMut<Session>| {
-                session.selected = load_provider();
-            })
+            .add_systems(
+                Startup,
+                |mut session: ResMut<Session>| match load_provider() {
+                    Ok(provider) => session.selected = provider,
+                    Err(error) => session.selection_error = Some(error),
+                },
+            )
             .add_systems(Startup, voice_hud::spawn)
             .add_systems(Update, voice_hud::update.after(update))
             .add_systems(
@@ -93,6 +97,7 @@ pub(super) struct Session {
     models: models::Picker,
     root: Option<PathBuf>,
     selected: agent_engine::Provider,
+    selection_error: Option<String>,
     interaction: controls::Settings,
     client: Option<Box<dyn Engine>>,
     projection: Projection,
@@ -320,8 +325,13 @@ impl Session {
             .map_or(self.selected, |client| client.provider())
     }
 
+    pub(super) fn selection_error(&self) -> Option<&str> {
+        self.selection_error.as_deref()
+    }
+
     pub(super) fn feature_settings(
         &self,
+        role: agent_engine::RoleAccess,
     ) -> Result<
         (
             agent_engine::Provider,
@@ -330,6 +340,10 @@ impl Session {
         ),
         String,
     > {
+        if let Some(error) = &self.selection_error {
+            return Err(error.clone());
+        }
+        self.selected.require_role(role)?;
         Ok((
             self.selected,
             models::preferred(self.selected)?,
@@ -340,7 +354,7 @@ impl Session {
         &mut self,
         provider: agent_engine::Provider,
     ) -> Result<(), String> {
-        if self.selected == provider {
+        if self.selected == provider && self.selection_error.is_none() {
             return Ok(());
         }
         if self.agy_terminal {
@@ -356,6 +370,7 @@ impl Session {
         )?;
         self.disconnect();
         self.selected = provider;
+        self.selection_error = None;
         self.projection = Projection {
             dialogue: self
                 .root
@@ -389,6 +404,18 @@ impl Session {
         self.projection.voice.is_some()
     }
 
+    pub(super) fn work_in_progress(&self) -> bool {
+        self.projection.turn.is_some() || self.pending_send.is_some()
+    }
+
+    pub(super) fn room_audio(&self) -> Option<Arc<agent_engine::room_audio::RoomAudio>> {
+        if self.voice_connected && self.voice_active() {
+            self.client.as_ref()?.room_audio()
+        } else {
+            None
+        }
+    }
+
     fn sync_agy_voice(&mut self, voice: terminal::AgyVoice) {
         use terminal::AgyVoice;
         let connected = voice == AgyVoice::Connected;
@@ -415,6 +442,9 @@ impl Session {
     }
 
     fn connect(&mut self) -> Result<(), String> {
+        if let Some(error) = &self.selection_error {
+            return Err(error.clone());
+        }
         if self.agy_terminal {
             return Err("Antigravity is open in the VibePad terminal.".into());
         }
@@ -1032,15 +1062,19 @@ fn update(
     )>,
     mut transcripts: Query<(Entity, &mut Transcript)>,
     editing: Query<(), Or<(With<EditableText>, With<source_editor::View>)>>,
-    (mut terminal, wall_search, windows, mut tablet, canvas): (
+    (mut terminal, wall_search, windows, mut tablet, canvas, party): (
         ResMut<terminal::Terminal>,
         Res<listing::find::Search>,
         Query<&Window, With<PrimaryWindow>>,
         Option<ResMut<review_tablet::Tablet>>,
         Option<Res<canvas::Canvas>>,
+        Option<Res<review_party::Party>>,
     ),
 ) {
-    let root = &repo.0.root;
+    let root = party
+        .as_deref()
+        .and_then(review_party::Party::agent_worktree)
+        .unwrap_or(&repo.0.root);
     if session.root.as_ref() != Some(root) {
         let _ = session.save();
         session.disconnect();
@@ -1627,15 +1661,22 @@ fn provider_path() -> Option<PathBuf> {
     repository_picker::settings_file().map(|path| path.with_file_name("agent-provider"))
 }
 
-fn load_provider() -> agent_engine::Provider {
-    provider_path()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|id| {
-            agent_engine::PROVIDERS
-                .into_iter()
-                .find(|provider| provider.id == id.trim())
-        })
-        .unwrap_or_default()
+fn load_provider() -> Result<agent_engine::Provider, String> {
+    let Some(path) = provider_path() else {
+        return Ok(agent_engine::CODEX);
+    };
+    match std::fs::read_to_string(path) {
+        Ok(id) => agent_engine::providers()
+            .find(|provider| provider.id == id.trim())
+            .ok_or_else(|| {
+                format!(
+                    "Agent {:?} is unavailable. Choose an agent in Settings.",
+                    id.trim()
+                )
+            }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(agent_engine::CODEX),
+        Err(error) => Err(format!("Could not read the selected agent: {error}")),
+    }
 }
 
 fn path(root: &Path, provider: agent_engine::Provider) -> Option<PathBuf> {

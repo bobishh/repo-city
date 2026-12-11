@@ -137,7 +137,7 @@ fn texture(rgba: image::RgbaImage) -> Image {
     image
 }
 
-fn decode_svg(bytes: &[u8]) -> Result<Image, String> {
+pub(super) fn decode_svg(bytes: &[u8]) -> Result<Image, String> {
     use resvg::{tiny_skia, usvg};
     const MAX_SIDE: u32 = 2048;
     static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();

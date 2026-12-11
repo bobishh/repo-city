@@ -28,13 +28,11 @@ registry:
 builder:
   arch: amd64
   context: .
-  dockerfile: server/Dockerfile
+  dockerfile: Dockerfile.web
 
 env:
   clear:
     PUBLIC_ORIGIN: https://repo-city.meta-uber-engineer.dev
-    REVIEW_PARTIES_ENABLED: "<%= ENV.fetch('REVIEW_PARTIES_ENABLED', 'false') %>"
-    REVIEW_PARTY_TURN_URLS: "turn:repo-city.meta-uber-engineer.dev:3478?transport=udp,turn:repo-city.meta-uber-engineer.dev:3478?transport=tcp"
     GITHUB_APP_SLUG: "<%= ENV.fetch('REPO_CITY_GITHUB_APP_SLUG', '') %>"
   secret:
     - GITHUB_CLIENT_ID:REPO_CITY_GITHUB_CLIENT_ID
@@ -42,11 +40,7 @@ env:
 <% if !ENV.fetch('REPO_CITY_BROWSER_SCRIPT', '').empty? %>
     - BROWSER_SCRIPT:REPO_CITY_BROWSER_SCRIPT
 <% end %>
-<% if !ENV.fetch('REVIEW_PARTY_ICE_SERVERS', '').empty? %>
-    - REVIEW_PARTY_ICE_SERVERS
-<% end %>
 <% if !ENV.fetch('REVIEW_PARTY_TURN_SECRET', '').empty? %>
-    - REVIEW_PARTY_TURN_SECRET
 
 accessories:
   turn:

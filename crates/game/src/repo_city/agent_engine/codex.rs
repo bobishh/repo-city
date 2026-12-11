@@ -20,6 +20,9 @@ impl Engine for Adapter {
     fn provider(&self) -> Provider {
         CODEX
     }
+    fn room_audio(&self) -> Option<std::sync::Arc<super::room_audio::RoomAudio>> {
+        Some(self.client.room_audio())
+    }
     fn send(&self, command: Command) -> Result<(), String> {
         use transport::Command as Wire;
         self.client.send(match command {

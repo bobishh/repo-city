@@ -866,6 +866,13 @@ fn install_city(app: &mut App, args: &[String]) {
             .add_systems(
                 Update,
                 feature_construction::update.after(review_tablet::update),
+            )
+            .add_systems(
+                Update,
+                world_set::city_highlight::sync_tasks
+                    .after(feature_construction::update)
+                    .before(world_set::city_highlight::draw_streamed)
+                    .before(city_stream::draw_distant_city),
             );
         #[cfg(not(target_arch = "wasm32"))]
         world_set::city_crew::install(app);
@@ -877,10 +884,14 @@ fn install_city(app: &mut App, args: &[String]) {
             feature_construction::register_smoke(app, output);
         }
     }
-    app.add_systems(
-        Update,
-        city_stream::draw_distant_city.after(city_navigation::navigate),
-    );
+    app.init_resource::<world_set::city_highlight::FileTasks>()
+        .add_systems(
+            Update,
+            (
+                city_stream::draw_distant_city.after(city_navigation::navigate),
+                world_set::city_highlight::draw_streamed.after(spawn_city),
+            ),
+        );
     #[cfg(target_arch = "wasm32")]
     app.add_systems(
         Update,
@@ -1252,6 +1263,7 @@ fn setup(
             ui_font(14.),
             TextColor(Color::srgb(0.7, 0.8, 0.82)),
             BackgroundColor(Color::srgba(0.01, 0.02, 0.03, 0.94)),
+            bevy::ui::widget::TextShadow::default(),
             Node {
                 position_type: PositionType::Absolute,
                 left: px(24.),
@@ -1356,6 +1368,7 @@ fn setup(
         ui_font(14.),
         TextColor(color(set.ink)),
         BackgroundColor(Color::srgba(0.025, 0.045, 0.055, 0.96)),
+        bevy::ui::widget::TextShadow::default(),
         bevy::picking::Pickable::IGNORE,
         Node {
             display: Display::None,
@@ -2235,7 +2248,6 @@ fn targeting(
         nearest.file_distance = f32::INFINITY;
         return;
     }
-    const FILE_REACH: f32 = 1_000.;
     const MIN_FILE_TARGET_PX: f32 = 36.;
     let lamp_active = diving && pilot.scene_focused;
     let mut lamp_distance = world_set::abyss::LAMP_RANGE;
@@ -2256,10 +2268,9 @@ fn targeting(
         || navigation.overview_level() == Some(city_navigation::Overview::District)
     {
         f32::INFINITY
-    } else if diving {
-        SCENE_FAR
     } else {
-        FILE_REACH
+        // Navigation can target visible geometry; washing keeps its own reach check.
+        SCENE_FAR
     };
     let reading = file_facade::reading_plane(&repo.0, &explorer, camera, listing.frame);
     let mut near_distance = f32::INFINITY;
@@ -2322,8 +2333,7 @@ fn targeting(
             nearest.near_source = Some(f.index);
         }
     }
-    if set.is_abyss()
-        && picking_files
+    if picking_files
         && let Some(stream) = stream
         && let Some((aim, hit)) =
             stream.distant_file_at_ray(&repo.0, &focus, origin, direction, distance)
@@ -2776,7 +2786,10 @@ fn hud(
         Res<file_facade::ChangesOnly>,
         Option<Res<city_folders::Folders>>,
     ),
-    mut label: Query<(&mut Text, &mut TextColor, &mut Node), With<TargetLabel>>,
+    mut label: Query<
+        (&mut Text, &mut TextColor, &mut Node, &mut BackgroundColor),
+        With<TargetLabel>,
+    >,
     #[cfg(not(target_arch = "wasm32"))] mut gauges: Query<
         &mut Node,
         (With<ProgressGauge>, Without<Text>, Without<TargetLabel>),
@@ -2785,6 +2798,7 @@ fn hud(
         (
             &mut Text,
             &mut Node,
+            Option<&mut BackgroundColor>,
             Has<TopHud>,
             Has<BottomHud>,
             Has<StatusHud>,
@@ -2795,7 +2809,12 @@ fn hud(
     >,
 ) {
     let file = &repo.0.files[explorer.selected];
-    if let Ok((mut text, mut tint, mut node)) = label.single_mut() {
+    if let Ok((mut text, mut tint, mut node, mut background)) = label.single_mut() {
+        background.set_if_neq(BackgroundColor(if navigation.overview() {
+            Color::NONE
+        } else {
+            Color::srgba(0.025, 0.045, 0.055, 0.96)
+        }));
         let target = if !picker.is_open()
             && (navigation.overview() || listing::Listing::visible(&explorer, &navigation))
         {
@@ -2893,7 +2912,14 @@ fn hud(
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
-    for (mut text, mut node, top, bottom, status, toast, counter) in &mut texts {
+    for (mut text, mut node, background, top, bottom, status, toast, counter) in &mut texts {
+        if bottom && let Some(mut background) = background {
+            background.set_if_neq(BackgroundColor(if navigation.overview() {
+                Color::NONE
+            } else {
+                Color::srgba(0.01, 0.02, 0.03, 0.94)
+            }));
+        }
         if counter {
             text.set_if_neq(Text::new(format!("Files visited {city}/{total}")));
             continue;

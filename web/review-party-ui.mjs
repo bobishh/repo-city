@@ -1,3 +1,5 @@
+import { invitationQr } from "./review-party-mesh.mjs";
+
 const element = (tag, text, attributes = {}) => {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -5,14 +7,10 @@ const element = (tag, text, attributes = {}) => {
   return node;
 };
 
-function inviteToken(url) {
-  return new URLSearchParams(url.hash.slice(1)).get("invite") ?? url.searchParams.get("invite");
-}
-
 // This is a service projection; the existing VibePad adapter renders its pixels.
-export function mountReviewParty(root, client, { comparison = () => null, clipboard = text => navigator.clipboard.writeText(text) } = {}) {
+export function mountReviewParty(root, client, { comparison = () => null, clipboard = text => navigator.clipboard.writeText(text), initialInvitation = "" } = {}) {
   const status = element("p", "Solo", { role: "status" });
-  const pinned = element("p", "Open a repository comparison to create a room.");
+  const pinned = element("p");
   const controls = element("div", undefined, { class: "dialog-actions" });
   const inviteControls = element("div");
   const roster = element("section", undefined, { "aria-label": "Party members" });
@@ -35,15 +33,11 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
   function check(label, action) {
     const node = input(label, media); node.type = "checkbox"; node.addEventListener("change", () => action(node.checked)); return node;
   }
-  const create = button("Create room", () => client.create(comparison()));
+  const create = button("Create room", () => client.create());
+  const createReview = button("Create room for this comparison", () => client.create(comparison()));
   const invitation = input("Invitation link", controls); invitation.type = "url";
-  if (new URL(location.href).searchParams.has("party")) invitation.value = location.href;
-  const join = button("Join room", () => {
-    const url = new URL(invitation.value, location.origin);
-    const token = inviteToken(url), id = url.searchParams.get("party");
-    if (!id || !token) throw new Error("Paste a complete room invitation link.");
-    return client.join(id, token);
-  });
+  invitation.value = initialInvitation;
+  const join = button("Join room", () => client.join(invitation.value.trim()));
   const leave = button("Leave room", () => client.leave());
   const close = button("Close room", () => client.close());
   const chat = element("section", undefined, { "aria-label": "Room chat" });
@@ -72,44 +66,86 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
   const shareSketch = button("Share sketch", () => client.shareSketch(title.value.trim(), source.value.trim(), format.value), publish);
   for (const field of [title, source]) field.addEventListener("input", () => render(client.state()));
   sketches.append(element("h3", "Sketches"), sketchStatus, publish);
-  const login = input("Invite GitHub account", inviteControls); login.autocomplete = "off";
-  const invite = button("Create invitation", async () => {
-    const result = await client.invite(login.value.trim());
-    inviteLink.value = new URL(result.invite_url, location.origin).href;
-    feedback = "Invitation ready. Only that GitHub account can join.";
-  }, inviteControls);
   const inviteLink = input("Share invitation", inviteControls); inviteLink.readOnly = true;
-  const copy = button("Copy invitation", async () => { await clipboard(inviteLink.value); feedback = "Invitation copied."; }, inviteControls);
-  const revoke = button("Revoke invitation", async () => {
-    await client.revokeInvite(inviteToken(new URL(inviteLink.value, location.origin)));
-    inviteLink.value = ""; feedback = "Invitation revoked.";
+  const qr = element("canvas", undefined, { role: "img", "aria-label": "Room invitation QR code" });
+  qr.hidden = true;
+  async function createInvitation() {
+    inviteLink.value = (await client.invite()).invite_url;
+    qr.hidden = true;
+    feedback = "Anyone with this unused invitation can join once.";
+    return inviteLink.value;
+  }
+  const invite = button("Create invitation", createInvitation, inviteControls);
+  const copy = button("Copy invitation", async () => {
+    await clipboard(inviteLink.value || await createInvitation());
+    feedback = "Invitation copied. Anyone with the unused link can join once.";
   }, inviteControls);
+  const showQr = button("Show QR", async () => {
+    if (!qr.hidden) { qr.hidden = true; return; }
+    const [width, ...cells] = await invitationQr(inviteLink.value || await createInvitation());
+    const scale = 4;
+    qr.width = qr.height = width * scale;
+    qr.style.maxWidth = "100%";
+    const context = qr.getContext("2d");
+    context.fillStyle = "white"; context.fillRect(0, 0, qr.width, qr.height);
+    context.fillStyle = "black";
+    cells.forEach((value, index) => {
+      if (value === 0) context.fillRect(index % width * scale, Math.floor(index / width) * scale, scale, scale);
+    });
+    qr.hidden = false;
+  }, inviteControls);
+  const revoke = button("Revoke invitation", async () => {
+    await client.revokeInvite(inviteLink.value);
+    inviteLink.value = ""; qr.hidden = true; feedback = "Invitation revoked.";
+  }, inviteControls);
+  inviteControls.append(qr);
   const focus = check("Share live reading focus", enabled => client.setLiveFocus(enabled));
   const cue = button("Share current lines", () => client.shareCue(), media);
   const voice = button("Enable voice", () => client.enableVoice(), media);
   const stop = button("Disable voice", () => client.disableVoice(), media);
+  const selfMute = check("Mute my microphone for this room", enabled => client.setRoomMicrophoneMuted(enabled));
   const talk = element("p", "Microphone muted.", { role: "status" }); media.append(talk);
+  const collaboration = element("section", undefined, { "aria-label": "Published room changes" }); collaboration.hidden = true;
+  let collaborationState;
   media.append(element("p", "Hold F8 while flying to talk. Release to mute. Leaving the app stops microphone capture."));
   const consent = check("Allow my voice to reach party agents", enabled => client.setShareWithAgents(enabled));
   const agent = check("Send consenting participants to my connected agent", enabled => client.setAgentInput(enabled));
   const agentStatus = element("p", "No connected agent adapter. Human voice remains available."); media.append(agentStatus);
-  root.append(status, pinned, controls, chat, inviteControls, sketches, media, roster, cues);
+  root.append(status, pinned, controls, chat, inviteControls, sketches, media, roster, cues, collaboration);
 
   function render(state) {
     const inRoom = Boolean(state.room), host = state.room?.host_id === state.member?.id;
+    collaboration.hidden = !state.collaboration;
+    if (state.collaboration && JSON.stringify(state.collaboration) !== collaborationState) {
+      collaborationState = JSON.stringify(state.collaboration);
+      const { branch, accepted, changes } = state.collaboration;
+      const { owner, repo } = state.room.comparison;
+      collaboration.replaceChildren(element("p", `${branch} · accepted ${accepted.slice(0, 8)} · ${changes.length} published changes pending`));
+      for (const change of changes) {
+        const path = [owner, repo].map(encodeURIComponent).join("/");
+        collaboration.append(element("a", `View ${change.branch} · ${change.tip.slice(0, 8)}`, {
+          href: `https://github.com/${path}/compare/${change.base}...${change.tip}`, target: "_blank", rel: "noopener noreferrer",
+        }));
+      }
+    }
+    if (!state.collaboration) collaborationState = undefined;
     if (roomId !== state.room?.id) {
       roomId = state.room?.id;
       inviteLink.value = "";
+      qr.hidden = true;
       draft.value = "";
       title.value = source.value = "";
       pendingMessage = undefined;
     }
-    const current = state.room?.comparison ?? comparison();
+    const current = inRoom ? state.room.comparison : comparison();
     const label = state.status === "connected" ? "Connected" : state.status === "connecting" ? "Connecting…" : state.status === "reconnecting" ? "Reconnecting…" : state.status === "solo" ? "Solo" : "Room ended";
     status.textContent = `${label}${feedback || state.error ? ` · ${feedback || state.error}` : ""}`;
-    pinned.textContent = current ? `${current.owner}/${current.repo} · ${current.head_sha.slice(0, 8)}${current.base_sha ? ` against ${current.base_sha.slice(0, 8)}` : ""}` : "Open a repository comparison to create a room.";
+    pinned.textContent = current ? `${current.owner}/${current.repo} · ${current.head_sha.slice(0, 8)}${current.base_sha ? ` against ${current.base_sha.slice(0, 8)}` : ""}` : "";
+    pinned.hidden = !current;
     create.hidden = invitation.closest("label").hidden = join.hidden = inRoom;
-    create.disabled = busy || !current;
+    create.disabled = busy;
+    createReview.hidden = inRoom || !current;
+    createReview.disabled = busy;
     join.disabled = busy;
     leave.hidden = !inRoom; leave.disabled = busy;
     close.hidden = !inRoom || !host; close.disabled = busy;
@@ -129,26 +165,43 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
       }));
     }
     inviteControls.hidden = !inRoom || !host;
-    invite.disabled = busy; copy.disabled = revoke.disabled = busy || !inviteLink.value;
+    invite.disabled = copy.disabled = showQr.disabled = busy;
+    revoke.disabled = busy || !inviteLink.value;
+    showQr.textContent = qr.hidden ? "Show QR" : "Hide QR";
     media.hidden = !inRoom;
+    focus.closest("label").hidden = cue.hidden = !state.reviewReady;
     focus.checked = state.liveFocus; consent.checked = state.shareWithAgents; agent.checked = state.agentInput;
     voice.disabled = busy || state.voice; stop.disabled = !state.voice;
-    talk.textContent = state.speaking ? "Transmitting to party while F8 is held." : "Microphone muted. Hold F8 while flying to talk.";
+    selfMute.checked = state.roomMicrophoneMuted;
+    talk.textContent = state.roomMicrophoneMuted ? "Your room microphone is muted."
+      : state.speaking ? "Transmitting to party while F8 is held."
+      : state.voice ? "Hold F8 while flying to talk." : "Room voice is off.";
     agent.disabled = !state.agentConnected;
-    agentStatus.textContent = state.agentConnected ? "Agent input includes only participants who allow sharing. Agent speech stays local." : "No connected agent adapter. Human voice remains available.";
-    const nextMembers = JSON.stringify([state.members.map(({ id, login, focus, voice }) => ({ id, login, focus, voice })), state.muted]);
+    agentStatus.textContent = state.agentConnected ? "Agent input includes only participants who allow sharing." : "No connected local agent.";
+    const nextMembers = JSON.stringify([state.members.map(({ id, login, focus, voice }) => ({ id, login, focus, voice })), state.muted, state.agentMuted, state.agentVolume]);
     if (nextMembers !== membersKey) {
       membersKey = nextMembers; roster.replaceChildren(element("h3", "Members"));
       for (const person of state.members) {
         const row = element("div"), anchor = person.focus;
         const details = [person.login, person.voice?.speaking ? "speaking" : "", person.voice?.agent_input ? "forwarding consenting voices to agent" : "",
+          person.voice?.agent_output ? "sharing agent voice with room" : "",
           anchor ? `${anchor.path}${anchor.line ? `:${anchor.line}` : ""} · ${anchor.face} · ${anchor.side}` : "not sharing focus"].filter(Boolean).join(" · ");
         row.append(element("p", details));
         if (person.id !== state.member?.id) {
-          const follow = button("Fly to view", () => client.follow(person.id), row); follow.disabled = !anchor;
+          const follow = button("Fly to view", () => client.follow(person.id), row); follow.disabled = !anchor || !state.reviewReady;
           const muted = input(`Mute ${person.login}`, row); muted.type = "checkbox";
           muted.checked = state.muted.includes(person.id);
           muted.addEventListener("change", () => client.mute(person.id, muted.checked));
+          if (person.voice?.agent_output) {
+            const agentMute = input(`Mute agent for ${person.login}`, row);
+            agentMute.type = "checkbox";
+            agentMute.checked = state.agentMuted.includes(person.id);
+            agentMute.addEventListener("change", () => client.setAgentMuted(person.id, agentMute.checked));
+            const volume = input(`Agent volume for ${person.login}`, row);
+            volume.type = "range"; volume.min = 0; volume.max = 100;
+            volume.value = state.agentVolume[person.id] ?? 100;
+            volume.addEventListener("change", () => client.setAgentVolume(person.id, volume.valueAsNumber));
+          }
           if (host) button(`Remove ${person.login}`, () => client.remove(person.id), row);
         }
         roster.append(row);
@@ -159,7 +212,8 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
       cuesKey = nextCues; cues.replaceChildren(element("h3", "Shared locations"));
       for (const anchor of state.cues) button(`${state.members.find(person => person.id === anchor.from)?.login ?? "Member"}: ${anchor.path}:${anchor.line ?? 1}`, () => client.followCue(anchor), cues);
     }
-    roster.hidden = cues.hidden = !inRoom;
+    roster.hidden = !inRoom;
+    cues.hidden = !state.reviewReady;
   }
   const unsubscribe = client.subscribe(render);
   return { refresh: () => render(client.state()), dispose: unsubscribe };

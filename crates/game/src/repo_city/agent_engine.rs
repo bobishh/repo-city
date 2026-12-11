@@ -7,12 +7,16 @@ mod codex;
 mod codex_projection;
 mod codex_protocol;
 mod codex_transport;
+mod isolation;
 pub(super) mod models;
 pub(super) mod opus_codec;
 mod provider_executable;
+mod registry;
+pub(super) mod room_audio;
 mod rtc;
 pub(super) mod state;
 pub(super) use acp::executable as acp_executable;
+pub(super) use registry::{configuration_error, providers};
 
 pub(super) use state::{Dialogue, Projection};
 use std::{
@@ -30,6 +34,7 @@ pub(super) struct Provider {
     pub id: &'static str,
     pub label: &'static str,
     pub capabilities: Capabilities,
+    configuration: Option<&'static registry::Registration>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -49,6 +54,7 @@ pub(super) const CODEX: Provider = Provider {
         steer: true,
         voice: true,
     },
+    configuration: None,
 };
 
 const TEXT_ONLY: Capabilities = Capabilities {
@@ -62,22 +68,46 @@ pub(super) const AGY: Provider = Provider {
         steer: true,
         voice: true,
     },
+    configuration: None,
 };
 pub(super) const GROK: Provider = Provider {
     id: "grok",
     label: "Grok",
     capabilities: TEXT_ONLY,
+    configuration: None,
 };
 pub(super) const MUSE: Provider = Provider {
     id: "muse",
     label: "Muse",
     capabilities: TEXT_ONLY,
+    configuration: None,
 };
 pub(super) const PROVIDERS: [Provider; 4] = [CODEX, AGY, GROK, MUSE];
 
 impl Default for Provider {
     fn default() -> Self {
         CODEX
+    }
+}
+
+impl Provider {
+    fn configured_command(self) -> Option<(&'static std::path::Path, &'static [String])> {
+        let config = self.configuration?;
+        Some((&config.executable, &config.args))
+    }
+
+    pub(super) fn require_role(self, role: RoleAccess) -> Result<(), String> {
+        if role == RoleAccess::Work
+            && self
+                .configuration
+                .is_some_and(|config| !config.construction)
+        {
+            return Err(format!(
+                "{} is disabled for construction. Select a construction agent in Settings.",
+                self.label
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -172,19 +202,57 @@ pub(super) trait Engine: Send + Sync {
     fn provider(&self) -> Provider;
     fn send(&self, command: Command) -> Result<(), String>;
     fn poll(&self, state: &mut Projection) -> Vec<Event>;
+    fn room_audio(&self) -> Option<Arc<room_audio::RoomAudio>> {
+        None
+    }
 }
 
 pub(super) fn connect(provider: Provider, start: Start) -> Result<Box<dyn Engine>, String> {
-    match provider.id {
-        "codex" => Ok(Box::new(codex::Adapter::start(start))),
-        "agy" | "grok" | "muse" => Ok(Box::new(acp::Adapter::start(provider, start)?)),
-        _ => Err(format!("Unknown agent provider {}.", provider.label)),
+    provider.require_role(start.role)?;
+    if provider == CODEX {
+        Ok(Box::new(codex::Adapter::start(start)))
+    } else {
+        Ok(Box::new(acp::Adapter::start(provider, start)?))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registrations_are_explicit_and_construction_is_opt_in() {
+        let executable = std::env::current_exe().unwrap();
+        let entries = serde_json::json!([
+            {"id":"local-acp","label":"Local ACP","executable":executable,"args":["serve","two words"]},
+            {"id":"worker-acp","label":"Worker ACP","executable":executable,"args":[],"construction":true}
+        ]);
+        let configured = registry::fixture(&serde_json::to_vec(&entries).unwrap());
+        let (exe, args) = configured[0].configured_command().unwrap();
+        assert_eq!(exe, executable);
+        assert_eq!(args, ["serve", "two words"]);
+        assert!(configured[0].require_role(RoleAccess::Review).is_ok());
+        assert!(configured[0].require_role(RoleAccess::Work).is_err());
+        assert!(configured[1].require_role(RoleAccess::Work).is_ok());
+    }
+
+    #[test]
+    fn invalid_or_reserved_registration_is_rejected() {
+        let absolute = std::env::current_exe().unwrap();
+        for (id, executable) in [
+            ("codex", absolute.as_path()),
+            ("../acp", &absolute),
+            ("custom", std::path::Path::new("relative/acp")),
+        ] {
+            let config =
+                serde_json::json!([{"id":id,"label":"Custom","executable":executable,"args":[]}]);
+            assert!(registry::parse(&serde_json::to_vec(&config).unwrap()).is_err());
+        }
+        let entry =
+            serde_json::json!({"id":"custom","label":"Custom","executable":absolute,"args":[]});
+        let duplicate = [entry.clone(), entry];
+        assert!(registry::parse(&serde_json::to_vec(&duplicate).unwrap()).is_err());
+    }
 
     #[test]
     fn antigravity_offers_live_voice_and_steering() {

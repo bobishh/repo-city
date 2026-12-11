@@ -30,15 +30,9 @@ export default defineConfig({
     viewport: { width: 1280, height: 800 },
   },
   webServer: {
-    command: partyFixture ? "mix run --no-halt scripts/party_fixture.exs" : "mix run --no-halt",
-    cwd: fileURLToPath(new URL("../server/", import.meta.url)),
-    env: {
-      MIX_ENV: partyFixture ? "test" : "dev",
-      PHX_SERVER: "true",
-      BIND_ADDRESS: "127.0.0.1",
-      PORT: port,
-      PUBLIC_ORIGIN: `http://127.0.0.1:${port}`,
-    },
+    command: "node scripts/serve-web.mjs",
+    cwd: fileURLToPath(new URL("../", import.meta.url)),
+    env: { REPO_CITY_TEST_PARTY: partyFixture ? "1" : "0", PORT: port, BIND_ADDRESS: "127.0.0.1" },
     url: `http://127.0.0.1:${port}`,
     reuseExistingServer: false,
   },

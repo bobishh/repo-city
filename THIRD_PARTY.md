@@ -146,3 +146,8 @@ tiff 0.11.3 and weezl 0.1.12, under MIT or MIT OR Apache-2.0 as declared by
 each package. Distribution bundles include the complete source notices.
 
 SVG preview uses resvg 0.50.0 (MIT OR Apache-2.0). See `licenses/resvg-MIT.txt`.
+
+## Room invitation QR codes
+
+Repo City uses Nayuki’s `qrcodegen` 1.8.0 to encode room invitation links.
+See [the MIT notice](licenses/qrcodegen-MIT.txt).

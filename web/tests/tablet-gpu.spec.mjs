@@ -104,6 +104,25 @@ test("VibePad renders and accepts input after resizing the canvas while it is cl
   await renderedHeading(page, "Settings");
 });
 
+test("VibePad cycles tabs in both directions and jumps to the last tab", async ({ page }) => {
+  await repository(page);
+  const activeTab = page.locator("[data-vibepad-tab][aria-pressed=true]");
+  await page.keyboard.press("Alt+Shift+ArrowRight");
+  await expect.poll(async () => (await state(page)).open).toBe(false);
+  await page.keyboard.press("Tab");
+  await expect(activeTab).toHaveText("Files");
+  await page.keyboard.press("Alt+Shift+ArrowRight");
+  await expect(activeTab).toHaveText("Connections");
+  await page.keyboard.press("Alt+Shift+ArrowLeft");
+  await expect(activeTab).toHaveText("Files");
+  await page.keyboard.press("Alt+Shift+ArrowLeft");
+  await expect(activeTab).toHaveText("Chat");
+  await page.keyboard.press("Alt+Digit1");
+  await expect(activeTab).toHaveText("Files");
+  await page.keyboard.press("Alt+Digit9");
+  await expect(activeTab).toHaveText("Chat");
+});
+
 test("radio station saves from GPU settings while city ambience remains off", async ({ page }) => {
   await repository(page);
   await page.keyboard.press("h", { delay: 180 });

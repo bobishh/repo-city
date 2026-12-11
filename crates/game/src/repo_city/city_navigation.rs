@@ -2262,6 +2262,39 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn city_geometry_click_can_approach_a_visible_building_beyond_stream_radius() {
+        // Given a visible, nonresident City file beyond 1000 units, clicking/E must target it.
+        let (mut app, camera) = district_navigation_app();
+        let world = app.world_mut();
+        world.insert_resource(WorldSet::load(None).unwrap());
+        let mut repo = world.resource_mut::<Repo>();
+        repo.0
+            .files
+            .resize_with(city_stream::EAGER_FILES + 1, || repo_world::File {
+                path: "filler.rs".into(),
+                before: None,
+                after: None,
+                change: Change::Unchanged,
+                position: [0., 0.],
+            });
+        let mut stream = city_stream::Stream::default();
+        stream.reset(&repo.0);
+        world.insert_resource(stream);
+        let target = Vec3::new(5010., 0.6, 5010.);
+        *world.get_mut::<Transform>(camera).unwrap() =
+            Transform::from_xyz(5010., 50., 6110.).looking_at(target, Vec3::Y);
+        world.get_mut::<Pilot>(camera).unwrap().fire_ready = true;
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.update();
+        assert_eq!(app.world().resource::<Nearest>().file.unwrap().index, 1);
+        assert_eq!(app.world().resource::<Explorer>().selected, 1);
+        assert!(app.world().resource::<Navigation>().is_flying());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn leaving_a_reef_chart_steers_back_to_the_dive_origin() {
         let (mut app, camera) = district_navigation_app();
         let origin = Transform::from_xyz(20., 12., 35.);
@@ -2441,7 +2474,7 @@ mod tests {
             position: [180., 160.],
         });
         let roof_height = listing::block_size(&repo.files[0]).y;
-        assert!(roof_height > 1000.);
+        assert!(roof_height > listing::WIDTH * 8.);
         for aspect in [0.6, 1., 1.78] {
             for eye in [
                 district_view(&district, &repo, aspect),
@@ -2500,6 +2533,20 @@ mod tests {
         assert_eq!(app.world().resource::<Explorer>().selected, 0);
         app.world_mut().resource_mut::<Nearest>().near_source = Some(1);
         app.update();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Proximity loading waits for a stable target and then reads off-thread.
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(150));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while app.world().resource::<Explorer>().selected != 1
+                && std::time::Instant::now() < deadline
+            {
+                app.update();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
         assert_eq!(app.world().resource::<Explorer>().selected, 1);
         assert!(!app.world().resource::<Navigation>().guides_camera());
         assert_eq!(*app.world().get::<Transform>(camera).unwrap(), pose);

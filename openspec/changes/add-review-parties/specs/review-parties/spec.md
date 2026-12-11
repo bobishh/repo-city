@@ -1,23 +1,19 @@
 ## ADDED Requirements
 
-### Requirement: Invite a GitHub account to a review party
+### Requirement: Start a room and share an invitation
 
-Repo City SHALL let a signed-in reviewer start a private party for a pinned GitHub repository comparison, including an open or historical pull request, that they can read. Admission SHALL follow measured network, client, and room-service budgets rather than a hard-coded account count. Each invitation link SHALL be time limited, revocable by the host, and bound to one verified GitHub account ID.
+Repo City SHALL let a participant start an ordinary room and optionally pin a GitHub repository comparison, including an open or historical pull request. The host SHALL be able to copy an invitation link or show its QR code. Repo City SHALL create and redeem invitations over MetaMesh. Each invitation SHALL be time limited, single use, and revocable by the host. Anyone holding a valid unused invitation can join, and the invite UI SHALL make that audience clear. Admission SHALL follow measured network and client budgets.
 
-#### Scenario: Invited reviewer joins
+#### Scenario: Another participant joins the host's room
 
-- **WHEN** the invited account opens a valid invitation and can read the pinned comparison with its own GitHub authorization
-- **THEN** Repo City joins the party and adds that account to the roster
+- **GIVEN** a host has started an ordinary room
+- **WHEN** another participant scans the host's QR code or opens the copied invitation link
+- **THEN** Repo City connects to the host through MetaMesh and adds the participant to the roster without requiring a GitHub account
 
-#### Scenario: Another account opens a forwarded link
+#### Scenario: Invitation is already used, expired, or revoked
 
-- **WHEN** a different account opens an invitation issued to another GitHub account
-- **THEN** Repo City denies entry without showing the party's repository, participants, or presence
-
-#### Scenario: Invitation expires or is revoked
-
-- **WHEN** the invitee opens an expired or revoked invitation
-- **THEN** Repo City shows the reason and keeps the invitee outside the room
+- **WHEN** a participant opens an invitation that cannot be redeemed
+- **THEN** Repo City reports that the invitation is unavailable and keeps the participant outside the room
 
 ### Requirement: Adapt party traffic to available resources
 
@@ -48,7 +44,7 @@ Repo City SHALL evaluate room admission and voice availability using the deploye
 
 ### Requirement: Keep participants on a pinned comparison
 
-Members SHALL enter the shared view only after loading its exact repository base and head and selecting a compatible layout. Each member SHALL load source through their own GitHub access. The room SHALL verify continued access before renewing membership.
+When a room pins a comparison, members SHALL enter its shared repository view only after loading the exact base and head under their own repository authorization and selecting a compatible layout. Repo City SHALL suspend repository navigation if the required access or snapshot becomes unavailable. Ordinary rooms SHALL allow conversation independently of a repository.
 
 #### Scenario: PR head changes during review
 
@@ -57,13 +53,13 @@ Members SHALL enter the shared view only after loading its exact repository base
 
 #### Scenario: Invitee cannot open a private comparison
 
-- **WHEN** GitHub denies the invited account access or that account cannot load the pinned snapshot
-- **THEN** it receives an access or snapshot error before any room metadata, source, or voice is shared
+- **WHEN** GitHub denies access or the pinned snapshot cannot be loaded
+- **THEN** Repo City reports the error and keeps the repository view unavailable
 
 #### Scenario: A member loses GitHub read access
 
-- **WHEN** a renewal cannot confirm the member's continued access
-- **THEN** their membership, presence stream, and access to party voice end by the current lease's expiry
+- **WHEN** the repository integration reports that read access has ended
+- **THEN** Repo City closes the shared repository view and disables repository navigation
 
 ### Requirement: Share live presence and review focus
 
@@ -125,9 +121,19 @@ Where voice is available, Repo City SHALL request microphone access only when a 
 - **WHEN** the transmitting client leaves the room or loses window focus
 - **THEN** audio transmission stops and any later transmission requires a fresh push-to-talk press
 
+### Requirement: Mute the local microphone for the room
+
+Repo City SHALL provide a room microphone mute control. On desktop, F9 SHALL toggle it outside text entry. While muted, the local microphone SHALL send no audio to the room, including during push-to-talk. Room playback and the local agent conversation SHALL continue. A reconnect SHALL preserve the room microphone mute.
+
+#### Scenario: Mute the room microphone while talking to an agent
+
+- **GIVEN** a desktop member is transmitting to a room and has an active local agent conversation
+- **WHEN** the member presses F9 outside text entry
+- **THEN** microphone transmission to the room stops, the member still hears the room, and the local agent continues to receive the member's speech
+
 ### Requirement: Route conversation independently to party and agent
 
-Repo City SHALL provide independent party and local agent audio destinations. An enabled and connected agent MAY receive both the local participant and remote participants after the room visibly indicates that the conversation is forwarded to that agent and participants have enabled sharing their voice with party agents. Disconnected or disabled agents SHALL receive no audio. Agent-generated speech SHALL NOT be fed to any agent input or sent to the party. Human conversation SHALL continue when an agent disconnects.
+Repo City SHALL provide independent party and local agent audio destinations. An enabled and connected agent MAY receive both the local participant and remote participants after the room visibly indicates that the conversation is forwarded to that agent and participants have enabled sharing their voice with party agents. Disconnected or disabled agents SHALL receive no audio. Agent-generated speech SHALL NOT be fed to any agent input. Human conversation SHALL continue when an agent disconnects.
 
 #### Scenario: Two participants connect their agents
 
@@ -141,9 +147,19 @@ Repo City SHALL provide independent party and local agent audio destinations. An
 - **WHEN** one participant has no connected agent
 - **THEN** the participants still hear each other and no audio is sent to that absent agent
 
+### Requirement: Share agent voice with the room on demand
+
+Repo City SHALL play a connected agent's voice privately by default. A member whose provider exposes agent audio SHALL be able to explicitly share that voice with the room as a separate track identified by member and agent. Repo City SHALL show the current audience and stop transmitting the track when sharing is disabled or the agent disconnects. Listeners SHALL be able to mute the track and adjust its volume independently. Sharing the agent's output SHALL leave the room microphone mute and all room-to-agent consent settings intact. Repo City SHALL show when the provider does not support sharing agent audio.
+
+#### Scenario: Change who hears the agent
+
+- **GIVEN** a member is in a room with a supported local agent and the room microphone is muted
+- **WHEN** the member enables agent voice sharing and later disables it
+- **THEN** the member hears the agent throughout, the room hears the agent only while sharing is enabled, and the member's microphone stays muted for the room
+
 ### Requirement: Keep draft notes and publication under the author's control
 
-Party traffic SHALL contain only membership, presence, opt-in reading focus, explicitly shared locations, and voice transport. Focus indicators and line cues SHALL carry location metadata without source text or diffs. Draft bodies and reading progress SHALL stay with the reviewer. Entering a party SHALL suspend auto-publication for the session. Each GitHub publication SHALL require the author to choose the existing publish action.
+Party traffic MAY carry membership, presence, opt-in reading focus, explicitly shared locations, chat, shared sketches, collaboration metadata, and voice signaling. Focus indicators and line cues SHALL carry location metadata without source text or diffs. Draft bodies and reading progress SHALL stay with the reviewer. Entering a party SHALL suspend auto-publication for the session. Each GitHub publication SHALL require the author to choose the existing publish action.
 
 #### Scenario: Paint code while talking
 
@@ -152,7 +168,7 @@ Party traffic SHALL contain only membership, presence, opt-in reading focus, exp
 
 ### Requirement: Reconnect or end a party
 
-Repo City SHALL allow a previously admitted account to resume while its membership is still valid. Closing the party or the end of the host's reconnect window SHALL terminate room access and remove temporary room cues.
+Repo City SHALL allow a previously admitted endpoint to resume while its membership is still valid. Closing the party or the end of the host's reconnect window SHALL terminate room access and remove temporary room cues.
 
 #### Scenario: Brief interruption
 
@@ -162,4 +178,4 @@ Repo City SHALL allow a previously admitted account to resume while its membersh
 #### Scenario: Host closes the room
 
 - **WHEN** the host closes the room
-- **THEN** members return to the pinned comparison in solo mode, their drafts stay available, and outstanding invites no longer admit anyone
+- **THEN** members return to solo mode, their drafts stay available, and outstanding invites no longer admit anyone

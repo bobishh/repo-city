@@ -2,6 +2,7 @@
 use std::collections::HashMap;
 
 use super::*;
+use world_set::city_highlight::{FileTasks, Tint, WALL_ALPHA};
 
 const CELL: f32 = 160.;
 pub(super) const RADIUS: f32 = 640.;
@@ -11,7 +12,8 @@ const DISTRICT_LIMIT: usize = 256;
 const SPAWNS_PER_FRAME: usize = 24;
 const REMOVALS_PER_FRAME: usize = 48;
 const DISTRICT_VERTICES: usize = 4;
-const BUILDING_VERTICES: usize = 12;
+const BUILDING_VERTICES: usize = 16;
+const DISTANT_CHUNK_SIZE: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(super) enum Item {
@@ -241,6 +243,69 @@ mod tests {
     }
 
     #[test]
+    fn city_geometry_distant_walls_show_added_and_modified_files() {
+        let mut repo = repository_picker::empty();
+        repo.files = [
+            Change::Added,
+            Change::Removed,
+            Change::Modified,
+            Change::Unchanged,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, change)| repo_world::File {
+            path: format!("{index}.rs"),
+            before: None,
+            after: None,
+            change,
+            position: [index as f32 * 20., 0.],
+        })
+        .collect();
+        let set = WorldSet::load(None).unwrap();
+        let mesh = distant_city(
+            &repo,
+            &file_facade::ChangesOnly::default(),
+            &set,
+            &FileTasks::default(),
+        );
+        let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
+            mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("far colors missing")
+        };
+        let neutral = Color::srgb_u8(
+            code_texture::FACADE_GLASS[0],
+            code_texture::FACADE_GLASS[1],
+            code_texture::FACADE_GLASS[2],
+        )
+        .to_linear()
+        .to_f32_array();
+        for (file, building) in repo
+            .files
+            .iter()
+            .zip(colors.chunks_exact(BUILDING_VERTICES))
+        {
+            let status = set.change(&file.change).to_linear().to_f32_array();
+            assert!(
+                building[..4].iter().all(|color| *color == status),
+                "roof rim must keep {:?}",
+                file.change
+            );
+            for color in &building[8..] {
+                if matches!(file.change, Change::Added | Change::Modified) {
+                    assert!(
+                        color[1] > neutral[1] && color[1] > color[0] && color[1] > color[2],
+                        "distant {:?} building should have green walls",
+                        file.change
+                    );
+                } else {
+                    assert_eq!(*color, neutral);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn free_flight_draws_distant_districts_and_buildings_beyond_the_stream_limit() {
         let mut repo = repository_picker::empty();
         repo.districts.push(repo_world::District {
@@ -263,25 +328,39 @@ mod tests {
             .insert_resource(WorldSet::load(None).unwrap())
             .init_resource::<city_navigation::Navigation>()
             .init_resource::<file_facade::ChangesOnly>()
+            .init_resource::<FileTasks>()
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .add_systems(Update, draw_distant_city);
         app.update();
         let world = app.world_mut();
-        let (_, mesh) = world
-            .query_filtered::<(Entity, &Mesh3d), With<DistantCity>>()
-            .single(world)
-            .expect("distant city is visible while flying freely");
-        let handle = mesh.0.clone();
+        let chunks: Vec<_> = world
+            .query::<(&DistantCity, &Mesh3d)>()
+            .iter(world)
+            .map(|(chunk, mesh)| (chunk.files.clone(), mesh.0.clone()))
+            .collect();
         let meshes = world.resource::<Assets<Mesh>>();
+        let handle = &chunks.iter().find(|(files, _)| files.start == 0).unwrap().1;
         let Some(bevy::mesh::VertexAttributeValues::Float32x3(vertices)) = meshes
-            .get(&handle)
+            .get(handle)
+            .unwrap()
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("distant city must contain the district vertices")
+        };
+        assert!(vertices[0][0] > 3999.);
+        let handle = &chunks
+            .iter()
+            .find(|(files, _)| files.contains(&FILE_LIMIT))
+            .unwrap()
+            .1;
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(vertices)) = meshes
+            .get(handle)
             .unwrap()
             .attribute(Mesh::ATTRIBUTE_POSITION)
         else {
             panic!("distant city must contain districts and buildings");
         };
-        assert!(vertices[0][0] > 3999.);
         assert!(
             vertices
                 .iter()
@@ -345,6 +424,7 @@ mod tests {
             &repo,
             app.world().resource::<file_facade::ChangesOnly>(),
             &set,
+            &FileTasks::default(),
         );
         let colors = match mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap() {
             bevy::mesh::VertexAttributeValues::Float32x4(colors) => colors.clone(),
@@ -363,7 +443,12 @@ mod tests {
                     .advance_by(Duration::from_millis(65));
                 app.update();
                 let filter = app.world().resource::<file_facade::ChangesOnly>();
-                assert!(move_distant_buildings(&mut mesh, &repo, filter));
+                assert!(move_distant_buildings(
+                    &mut mesh,
+                    &repo.files,
+                    repo.districts.len(),
+                    filter
+                ));
                 let Some(bevy::mesh::VertexAttributeValues::Float32x3(vertices)) =
                     mesh.attribute(Mesh::ATTRIBUTE_POSITION)
                 else {
@@ -382,7 +467,7 @@ mod tests {
                         "map roof {index} must move with the body while filter is {enabled}"
                     );
                 }
-                let rebuilt = distant_city(&repo, filter, &set);
+                let rebuilt = distant_city(&repo, filter, &set, &FileTasks::default());
                 let Some(bevy::mesh::VertexAttributeValues::Float32x3(rebuilt_vertices)) =
                     rebuilt.attribute(Mesh::ATTRIBUTE_POSITION)
                 else {
@@ -406,7 +491,19 @@ mod tests {
 
 /// The city silhouette stays visible while detailed buildings enter and leave the stream.
 #[derive(Component)]
-pub(super) struct DistantCity;
+pub(super) struct DistantCity {
+    files: std::ops::Range<usize>,
+}
+
+impl DistantCity {
+    fn districts<'a>(&self, repo: &'a Repository) -> &'a [repo_world::District] {
+        if self.files.start == 0 {
+            &repo.districts
+        } else {
+            &[]
+        }
+    }
+}
 
 pub(super) fn district_at_ray(repo: &Repository, origin: Vec3, direction: Vec3) -> Option<usize> {
     district_at_point(repo, district_ground_point(origin, direction)?)
@@ -435,11 +532,17 @@ pub(super) fn draw_distant_city(
     mut commands: Commands,
     repo: Res<Repo>,
     focus: Res<file_facade::ChangesOnly>,
+    tasks: Res<FileTasks>,
     set: Res<WorldSet>,
     navigation: Res<city_navigation::Navigation>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    maps: Query<(Entity, &Mesh3d, &MeshMaterial3d<StandardMaterial>), With<DistantCity>>,
+    maps: Query<(
+        Entity,
+        &DistantCity,
+        &Mesh3d,
+        &MeshMaterial3d<StandardMaterial>,
+    )>,
     mut previous_progress: Local<Option<f32>>,
 ) {
     let enabled = repo.0.files.len() > EAGER_FILES;
@@ -449,25 +552,34 @@ pub(super) fn draw_distant_city(
         Color::WHITE
     };
     let progress = focus.animation_progress();
-    if enabled
-        && !repo.is_changed()
-        && let Ok((_, handle, material)) = maps.single()
-    {
-        if let Some(existing) = materials.get(&material.0)
-            && existing.base_color != tint
+    if enabled && !repo.is_changed() && !maps.is_empty() {
+        let move_buildings = *previous_progress != Some(progress);
+        let recolor = set.representation == "facades" && tasks.is_changed();
+        if let Some((_, _, _, material)) = maps.iter().next()
+            && materials
+                .get(&material.0)
+                .is_some_and(|existing| existing.base_color != tint)
             && let Some(mut existing) = materials.get_mut(&material.0)
         {
             existing.base_color = tint;
         }
-        if *previous_progress == Some(progress) {
-            return;
+        for (_, chunk, handle, _) in &maps {
+            let recolor = recolor && tasks.affects(chunk.files.clone());
+            if (move_buildings || recolor)
+                && let Some(mut mesh) = meshes.get_mut(&handle.0)
+            {
+                let files = &repo.0.files[chunk.files.clone()];
+                let districts = chunk.districts(&repo.0);
+                if move_buildings {
+                    move_distant_buildings(&mut mesh, files, districts.len(), &focus);
+                }
+                if recolor {
+                    recolor_distant_buildings(&mut mesh, files, districts.len(), &set, &tasks);
+                }
+            }
         }
-        if let Some(mut mesh) = meshes.get_mut(&handle.0)
-            && move_distant_buildings(&mut mesh, &repo.0, &focus)
-        {
-            *previous_progress = Some(progress);
-            return;
-        }
+        *previous_progress = Some(progress);
+        return;
     }
     if !enabled && maps.is_empty() {
         return;
@@ -477,17 +589,30 @@ pub(super) fn draw_distant_city(
     }
     if enabled {
         *previous_progress = Some(progress);
-        commands.spawn((
-            DistantCity,
-            bevy::light::NotShadowCaster,
-            Mesh3d(meshes.add(distant_city(&repo.0, &focus, &set))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color: tint,
-                unlit: true,
-                cull_mode: None,
-                ..default()
-            })),
-        ));
+        let material = materials.add(StandardMaterial {
+            base_color: tint,
+            unlit: true,
+            cull_mode: None,
+            ..default()
+        });
+        for start in (0..repo.0.files.len()).step_by(DISTANT_CHUNK_SIZE) {
+            let chunk = DistantCity {
+                files: start..(start + DISTANT_CHUNK_SIZE).min(repo.0.files.len()),
+            };
+            let mesh = distant_chunk(
+                &repo.0.files[chunk.files.clone()],
+                chunk.districts(&repo.0),
+                &focus,
+                &set,
+                &tasks,
+            );
+            commands.spawn((
+                chunk,
+                bevy::light::NotShadowCaster,
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(material.clone()),
+            ));
+        }
     }
 }
 
@@ -505,7 +630,8 @@ fn distant_building_heights(
 
 fn move_distant_buildings(
     mesh: &mut Mesh,
-    repo: &Repository,
+    files: &[repo_world::File],
+    districts: usize,
     focus: &file_facade::ChangesOnly,
 ) -> bool {
     let Some(bevy::mesh::VertexAttributeValues::Float32x3(vertices)) =
@@ -513,19 +639,18 @@ fn move_distant_buildings(
     else {
         return false;
     };
-    let first = repo.districts.len() * DISTRICT_VERTICES;
-    if vertices.len() != first + repo.files.len() * BUILDING_VERTICES {
+    let first = districts * DISTRICT_VERTICES;
+    if vertices.len() != first + files.len() * BUILDING_VERTICES {
         return false;
     }
-    for (file, building) in repo
-        .files
+    for (file, building) in files
         .iter()
         .zip(vertices[first..].chunks_exact_mut(BUILDING_VERTICES))
     {
         let [roof, floor] = distant_building_heights(file, focus, listing::block_size(file));
         for (corners, height) in building
             .chunks_exact_mut(DISTRICT_VERTICES)
-            .zip([roof, roof, floor])
+            .zip([roof, roof, roof, floor])
         {
             for corner in corners {
                 corner[1] = height;
@@ -535,7 +660,92 @@ fn move_distant_buildings(
     true
 }
 
-fn distant_city(repo: &Repository, focus: &file_facade::ChangesOnly, set: &WorldSet) -> Mesh {
+fn distant_tones(file: &repo_world::File, set: &WorldSet, tasks: &FileTasks) -> [[f32; 4]; 4] {
+    let glass = code_texture::FACADE_GLASS.map(|value| f32::from(value) / 255.);
+    let neutral = color(glass).to_linear().to_f32_array();
+    if set.is_abyss() {
+        let tint = match file.change {
+            Change::Unchanged => code_texture::Coverage::Closed
+                .accent()
+                .map(|value| f32::from(value) / 255.),
+            Change::Added => set.added,
+            Change::Removed => set.removed,
+            Change::Modified => set.accent,
+        };
+        let trim = color(
+            Vec3::from_array(glass)
+                .lerp(Vec3::from_array(tint), 0.52)
+                .to_array(),
+        )
+        .to_linear()
+        .to_f32_array();
+        return [
+            trim,
+            neutral,
+            trim,
+            color(set.shell).to_linear().to_f32_array(),
+        ];
+    }
+    let tint = Tint::for_file(file, tasks);
+    let status = match tint {
+        Some(task @ Tint::Task(_)) => task.color(),
+        _ => set.change(&file.change),
+    };
+    let wall = tint.map_or(neutral, |tint| {
+        Vec4::from_array(neutral)
+            .lerp(tint.color().to_linear().to_vec4(), WALL_ALPHA)
+            .to_array()
+    });
+    [status.to_linear().to_f32_array(), wall, wall, wall]
+}
+
+fn recolor_distant_buildings(
+    mesh: &mut Mesh,
+    files: &[repo_world::File],
+    districts: usize,
+    set: &WorldSet,
+    tasks: &FileTasks,
+) -> bool {
+    let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+    else {
+        return false;
+    };
+    let first = districts * DISTRICT_VERTICES;
+    if colors.len() != first + files.len() * BUILDING_VERTICES {
+        return false;
+    }
+    for (file, building) in files
+        .iter()
+        .zip(colors[first..].chunks_exact_mut(BUILDING_VERTICES))
+    {
+        for (face, color) in building
+            .chunks_exact_mut(DISTRICT_VERTICES)
+            .zip(distant_tones(file, set, tasks))
+        {
+            face.fill(color);
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+fn distant_city(
+    repo: &Repository,
+    focus: &file_facade::ChangesOnly,
+    set: &WorldSet,
+    tasks: &FileTasks,
+) -> Mesh {
+    distant_chunk(&repo.files, &repo.districts, focus, set, tasks)
+}
+
+fn distant_chunk(
+    files: &[repo_world::File],
+    districts: &[repo_world::District],
+    focus: &file_facade::ChangesOnly,
+    set: &WorldSet,
+    tasks: &FileTasks,
+) -> Mesh {
     use bevy::{
         asset::RenderAssetUsages,
         mesh::{Indices, PrimitiveTopology},
@@ -552,21 +762,19 @@ fn distant_city(repo: &Repository, focus: &file_facade::ChangesOnly, set: &World
         0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7,
     ];
     let walls = [
-        0, 8, 9, 0, 9, 1, 1, 9, 10, 1, 10, 2, 2, 10, 11, 2, 11, 3, 3, 11, 8, 3, 8, 0,
+        8, 12, 13, 8, 13, 9, 9, 13, 14, 9, 14, 10, 10, 14, 15, 10, 15, 11, 11, 15, 12, 11, 12, 8,
     ];
-    let vertices = repo.files.len() * BUILDING_VERTICES + repo.districts.len() * DISTRICT_VERTICES;
+    let vertices = files.len() * BUILDING_VERTICES + districts.len() * DISTRICT_VERTICES;
     let mut positions = Vec::with_capacity(vertices);
     let mut colors = Vec::with_capacity(vertices);
     let mut indices = Vec::with_capacity(
-        repo.files.len() * (roof.len() + roof_trim.len() + walls.len())
-            + repo.districts.len() * roof.len(),
+        files.len() * (roof.len() + roof_trim.len() + walls.len()) + districts.len() * roof.len(),
     );
     let ink = |rgb: [f32; 3]| {
         let linear = color(rgb).to_linear();
         [linear.red, linear.green, linear.blue, 1.]
     };
-    let glass = code_texture::FACADE_GLASS.map(|value| f32::from(value) / 255.);
-    for district in &repo.districts {
+    for district in districts {
         let size = Vec2::from_array(district.size);
         let min = Vec2::from_array(district.position);
         let center = min + size * 0.5;
@@ -578,24 +786,18 @@ fn distant_city(repo: &Repository, focus: &file_facade::ChangesOnly, set: &World
         }
         indices.extend(roof.map(|index| first + index));
     }
-    for file in &repo.files {
+    for file in files {
         let size = listing::block_size(file);
-        let tint = match file.change {
-            Change::Unchanged => code_texture::Coverage::Closed
-                .accent()
-                .map(|value| f32::from(value) / 255.),
-            Change::Added => set.added,
-            Change::Removed => set.removed,
-            Change::Modified => set.accent,
-        };
+        let [trim, roof_color, wall_top, wall_bottom] = distant_tones(file, set, tasks);
         let first = positions.len() as u32;
         let center = Vec2::from_array(file.position);
         let [top, floor] = distant_building_heights(file, focus, size);
-        let trim = Vec3::from_array(glass).lerp(Vec3::from_array(tint), 0.52);
+        // Keep the Git or task trim distinct from the facade tint.
         for (height, scale, tone) in [
-            (top, DISTANT_HALF_WIDTH, ink(trim.to_array())),
-            (top, 0.456, ink(glass)),
-            (floor, DISTANT_HALF_WIDTH, ink(set.shell)),
+            (top, DISTANT_HALF_WIDTH, trim),
+            (top, 0.456, roof_color),
+            (top, DISTANT_HALF_WIDTH, wall_top),
+            (floor, DISTANT_HALF_WIDTH, wall_bottom),
         ] {
             for corner in corners {
                 let point = center + corner * size.xz() * scale;

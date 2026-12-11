@@ -44,6 +44,12 @@ for (const world of ["code-city", "repo-polis"]) {
     const open = servicePanel(page).getByRole("button", { name: "Open canvas", exact: true, includeHidden: true });
     await gpuClick(page, open);
     await expect(scene).toHaveAttribute("data-diff-canvas", /src\/light\.rs/);
+    await scene.focus();
+    await page.keyboard.press("Alt+Shift+ArrowRight");
+    await expect(scene).not.toHaveAttribute("data-diff-canvas");
+    await expectOpen(page, "Changed files");
+    await page.keyboard.press("Alt+Digit9");
+    await expect(scene).toHaveAttribute("data-diff-canvas", /src\/light\.rs/);
     await expect(scene).toHaveAttribute("data-diff-canvas", /old\.rs/);
     await expect(scene).not.toHaveAttribute("data-diff-canvas", /stable\.rs/);
     await expect(page.locator("#city-header")).toBeHidden();
@@ -151,9 +157,17 @@ for (const world of ["code-city", "repo-polis"]) {
     if (!pull) {
       await page.keyboard.press("Tab", { delay: 120 });
       await expectClosed(page);
+      // G keeps the city on its physical diff wall. Canvas is an explicit choice.
       await page.keyboard.press("g", { delay: 120 });
+      await expect(scene).not.toHaveAttribute("data-diff-canvas");
+      await page.keyboard.press("Tab", { delay: 120 });
+      await expectOpen(page, "Changed files");
+      await gpuClick(page, open);
       await expect(scene).toHaveAttribute("data-diff-canvas", /src\/light\.rs/);
-      await expect.poll(async () => Boolean((await layout()).focus)).toBe(true);
+      await expect.poll(async () => (await layout()).moving).toBe(false);
+      const [sourceX, sourceY] = (await layout()).tiles[files.indexOf("src/light.rs")];
+      await page.mouse.click(sourceX + 70, sourceY + 12, { delay: 100 });
+      await expect.poll(async () => (await layout()).focus).toBe("src/light.rs");
       await expect.poll(async () => (await layout()).moving).toBe(false);
       await clickControl("Show all");
       await expect.poll(async () => {
@@ -165,6 +179,13 @@ for (const world of ["code-city", "repo-polis"]) {
       await expect.poll(async () => (await layout()).focus).toBe("zz-assets/uid_cache.bin");
       await expect.poll(async () => (await layout()).moving).toBe(false);
       expect((await layout()).tiles[binaryIndex][3]).toBeCloseTo(height, 1);
+    } else {
+      await gpuClick(page, open);
+      await expect(scene).toHaveAttribute("data-diff-canvas");
     }
+    await scene.focus();
+    await page.keyboard.press("Tab", { delay: 120 });
+    await expect(scene).not.toHaveAttribute("data-diff-canvas");
+    await expectClosed(page);
   });
 }

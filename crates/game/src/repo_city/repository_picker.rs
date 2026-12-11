@@ -801,21 +801,10 @@ pub(super) fn spawn(
     images: &mut Assets<Image>,
     brand: Option<(&str, TextFont)>,
 ) {
-    use bevy::{
-        asset::RenderAssetUsages,
-        image::{CompressedImageFormats, ImageSampler, ImageType},
-    };
     let icon = brand.is_none().then(|| {
-        Image::from_buffer(
-            include_bytes!("../../../../web/assets/apple-touch-icon.png"),
-            ImageType::Extension("png"),
-            CompressedImageFormats::NONE,
-            true,
-            ImageSampler::linear(),
-            RenderAssetUsages::default(),
-        )
-        .map(|icon| images.add(icon))
-        .expect("project robot icon")
+        super::image_preview::decode_svg(include_bytes!("../../../../web/assets/robot-head.svg"))
+            .map(|icon| images.add(icon))
+            .expect("project robot icon")
     });
     let (title, wordmark) = brand.unwrap_or_else(|| (APP_NAME, desktop_splash::wordmark_font()));
     commands

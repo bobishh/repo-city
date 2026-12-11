@@ -358,8 +358,14 @@ fn layout_feature(board: &feature_construction::Board) -> Page {
         );
     }
     page.gap(12.);
-    for (task, status) in &board.tasks {
-        page.text(&format!("{status} · {task}"), 28., BODY, false);
+    for (index, (task, status)) in board.tasks.iter().enumerate() {
+        let tone = world_set::city_highlight::task_color(index).to_srgba();
+        page.text(
+            &format!("{status} · {task}"),
+            28.,
+            [tone.red, tone.green, tone.blue],
+            false,
+        );
     }
     page
 }

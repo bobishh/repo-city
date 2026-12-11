@@ -1,6 +1,6 @@
 //! Public provider events projected into local dialogue and measured file activity.
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Dialogue {
@@ -47,6 +47,77 @@ pub(crate) struct Projection {
     pub voice: Option<String>,
     pub status: String,
     pub timeline: super::activity::Timeline,
+    pub edits: Option<EditEvents>,
+}
+
+/// Keep full provider edit events separate from the bounded activity display.
+#[derive(Default)]
+pub(crate) struct EditEvents {
+    pending: HashMap<(String, String), BTreeSet<String>>,
+    pub completed: BTreeSet<String>,
+}
+
+impl Projection {
+    pub(crate) fn record_activity(
+        &mut self,
+        thread: &str,
+        item: &str,
+        details: super::activity::Details,
+        phase: super::activity::Phase,
+    ) {
+        use super::activity::{Kind, Phase};
+        if let Some(edits) = &mut self.edits {
+            let key = (thread.to_owned(), item.to_owned());
+            if details.kind == Kind::Edit || edits.pending.contains_key(&key) {
+                let paths = edits.pending.entry(key.clone()).or_default();
+                paths.extend(
+                    details
+                        .locations
+                        .iter()
+                        .map(|location| location.path.clone()),
+                );
+                if phase != Phase::Running {
+                    if let Some(paths) = edits.pending.remove(&key)
+                        && phase == Phase::Completed
+                        && !details.failed
+                    {
+                        edits.completed.extend(paths);
+                    }
+                }
+            }
+        }
+        self.timeline.record(thread, item, details, phase);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent_engine::activity::{Details, Kind, Location, Phase};
+
+    #[test]
+    fn sparse_edit_completion_keeps_paths_beyond_the_activity_display_limit() {
+        let mut projection = Projection {
+            edits: Some(EditEvents::default()),
+            ..Default::default()
+        };
+        let mut editing = Details::new(Kind::Edit, "Edit files");
+        editing.locations = (0..24)
+            .map(|index| Location {
+                path: format!("{index}.rs"),
+                line: 1,
+            })
+            .collect();
+        projection.record_activity("worker", "edit", editing, Phase::Running);
+        projection.record_activity(
+            "worker",
+            "edit",
+            Details::new(Kind::Tool, "Edit complete"),
+            Phase::Completed,
+        );
+        assert_eq!(projection.timeline.entries[0].details.locations.len(), 16);
+        assert_eq!(projection.edits.as_ref().unwrap().completed.len(), 24);
+    }
 }
 
 impl Dialogue {

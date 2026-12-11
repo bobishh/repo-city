@@ -80,18 +80,24 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
       if ("tablet" in dialog.dataset) { event.preventDefault(); close(); }
     }
   });
-  function selectTab(index) {
-    if (!tablet.visible()) return false;
-    const tab = dialog.querySelectorAll("[data-vibepad-tab]")[index];
+  function selectTab(index, fromCanvas = false) {
+    if (!tablet.visible() && !fromCanvas) return false;
+    const tab = [...dialog.querySelectorAll("[data-vibepad-tab]")].at(index);
     if (!tab) return false;
+    if (fromCanvas) {
+      if (tab.hasAttribute("data-canvas-tab")) return true;
+      onCanvas("suspend");
+    }
     tab.click(); return true;
   }
-  function cycleTab(step) {
-    if (!tablet.visible()) return false;
+  function cycleTab(step, fromCanvas = false) {
+    if (!tablet.visible() && !fromCanvas) return false;
     const tabs = [...dialog.querySelectorAll("[data-vibepad-tab]")];
-    const index = tabs.findIndex(tab => tab.getAttribute("aria-pressed") === "true");
+    const index = tabs.findIndex(tab => fromCanvas
+      ? tab.hasAttribute("data-canvas-tab")
+      : tab.getAttribute("aria-pressed") === "true");
     const next = index < 0 ? (step < 0 ? tabs.length - 1 : 0) : (index + step + tabs.length) % tabs.length;
-    return selectTab(next);
+    return selectTab(next, fromCanvas);
   }
   function tabViews() {
     return [
@@ -127,6 +133,7 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
       tab.dataset.vibepadTab = "";
       tab.setAttribute("aria-pressed", String(active));
       tabs.append(tab);
+      return tab;
     };
     for (const [label, id, open] of views) addTab(label, page === id, open);
     const closeTab = (label, close) => {
@@ -144,7 +151,7 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
       });
     }
     if (canvasTab) {
-      addTab(canvasTab, false, () => onCanvas("resume"));
+      addTab(canvasTab, false, () => onCanvas("resume")).dataset.canvasTab = "";
       closeTab(canvasTab, () => {
         onCanvas("close_tab");
         canvasTab = "";
@@ -430,8 +437,10 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
       ["Cmd/Ctrl+P", "Find a file"],
       ["Z / X", "Collapse or expand the aimed code block"],
       ["H", "Open or put away Help"],
-      ["Alt+1–5 / Arrows / Enter", "Select a VibePad tab, move through controls, or activate"],
+      ["Alt+1–8 / Alt+9", "Select a VibePad tab by position or jump to last"],
+      ["Arrows / Enter", "Move through controls or activate"],
       ["Ctrl+Tab / Ctrl+Shift+Tab", "Cycle VibePad tabs where the browser passes these keys"],
+      ["Alt+Shift+← / →", "Cycle VibePad tabs"],
       [", / .", "Previous or next saved connection"],
       ["Right-click / long press", "Open actions for the aimed road or source import"],
       ["F / G / B", "Filter changed files, open diff, or open blame"],

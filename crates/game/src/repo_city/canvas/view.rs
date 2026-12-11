@@ -62,7 +62,7 @@ struct Pane {
     drawn: PaneKey,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct PaneKey {
     rows: usize,
     code_width: usize,
@@ -74,6 +74,19 @@ struct PaneKey {
     focus: bool,
     selection: Option<review_notes::Anchor>,
     change: Option<Change>,
+}
+
+impl PaneKey {
+    fn can_reuse(&self, next: &Self, moving: bool) -> bool {
+        self == next
+            || (moving
+                && self.content == next.content
+                && self.viewport == next.viewport
+                && self.positioned == next.positioned
+                && self.focus == next.focus
+                && self.selection == next.selection
+                && self.change == next.change)
+    }
 }
 
 pub(super) fn render(
@@ -524,7 +537,7 @@ fn sync_panes(
                 change: change.cloned(),
             };
             if let Some(existing) = panes.get(path) {
-                if existing.drawn == drawn {
+                if existing.drawn.can_reuse(&drawn, canvas.reading.moving()) {
                     if let Ok(mut node) = nodes.get_mut(existing.entity)
                         && (node.width != px(extent.x) || node.height != px(extent.y))
                     {
@@ -1343,5 +1356,33 @@ mod tests {
             layout.tile_at(Vec2::new(10., 80.), &model.tiles, None),
             None
         );
+    }
+    #[test]
+    fn moving_panes_reuse_content_until_geometry_settles() {
+        let key = PaneKey {
+            rows: 24,
+            code_width: 80,
+            footer: true,
+            zoom: 1.,
+            content: 1,
+            viewport: default(),
+            positioned: true,
+            focus: false,
+            selection: None,
+            change: None,
+        };
+        let resized = PaneKey {
+            rows: 12,
+            code_width: 40,
+            footer: false,
+            ..key.clone()
+        };
+        assert!(key.can_reuse(&resized, true));
+        assert!(!key.can_reuse(&resized, false));
+        let changed = PaneKey {
+            content: 2,
+            ..resized
+        };
+        assert!(!key.can_reuse(&changed, true));
     }
 }

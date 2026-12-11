@@ -75,6 +75,10 @@ main:has(dialog[open]) #change-review-route { visibility: hidden; }
   position: absolute; top: calc(100% + 8px); left: 0; max-width: min(46ch, 100%);
   margin: 0; padding: 6px 8px; background: #081418e8; color: #c8dedb; font-size: .75rem;
 }
+main:has(#repo-city[data-overview]) #city-hint {
+  background: transparent;
+  text-shadow: 0 1px 3px #020508, 0 0 6px #020508;
+}
 #logo {
   display: flex;
   align-items: center;
@@ -333,6 +337,7 @@ form button:focus-visible, form summary:focus-visible, form a:focus-visible { ou
   #repo-city { touch-action: none; }
   #city-header { inset: 0 0 auto; gap: 6px 12px; padding: 7px 12px; }
   [data-playing] #city-header { background: #09161bf2; border-bottom: 1px solid #29404a; }
+  [data-playing] main:has(#repo-city[data-overview]) #city-header { background: transparent; border-bottom-color: transparent; }
   [data-playing] #logo { min-height: 30px; }
   [data-playing] .wordmark { font-size: clamp(1.7rem, 6vw, 2rem); }
   #city-repository { padding-left: 0; font-size: .7rem; }

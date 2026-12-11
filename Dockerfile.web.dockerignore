@@ -1,0 +1,9 @@
+**
+!Dockerfile.web
+!scripts/serve-web.mjs
+!scripts/github-inventory.mjs
+!web/github-auth.mjs
+!web/github-public.mjs
+!web/pr-review.mjs
+!web/dist/
+!web/dist/**

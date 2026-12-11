@@ -185,9 +185,18 @@ const NAVIGATION: &[(&str, &str)] = &[
     ("Cmd+P", "Find a file"),
     ("P", "Preview aimed text or image"),
     ("Tab", "Open or put away VibePad"),
+    ("Ctrl+Tab / Ctrl+Shift+Tab", "Next or previous VibePad tab"),
+    #[cfg(target_os = "macos")]
+    ("Cmd+Option+← / →", "Previous or next VibePad tab"),
+    #[cfg(target_os = "macos")]
     (
-        "Alt+1–5 / Ctrl+Tab / Ctrl+Shift+Tab",
-        "Select or cycle VibePad tabs",
+        "Cmd+1–8 / Cmd+9",
+        "Select VibePad tab by position or jump to last",
+    ),
+    #[cfg(not(target_os = "macos"))]
+    (
+        "Ctrl+1–8 / Ctrl+9",
+        "Select VibePad tab by position or jump to last",
     ),
     ("Arrows / Enter", "Move through controls and activate"),
     ("Ctrl+O / Ctrl+I", "Previous or next building"),

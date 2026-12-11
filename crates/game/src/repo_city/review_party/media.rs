@@ -1,6 +1,6 @@
 //! Native room media. Room-authorized SDP/ICE travels through the room adapter.
 //! Audio capture opens only after Enable; push-to-talk gates every outgoing frame.
-use super::super::agent_engine::{audio, opus_codec};
+use super::super::agent_engine::{audio, opus_codec, room_audio::RoomAudio};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -29,13 +29,24 @@ use webrtc::{
     track::track_local::{TrackLocal, track_local_static_sample::TrackLocalStaticSample},
 };
 
+const AGENT_TRACK: &str = "repo-city-agent-voice";
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Source {
+    Microphone,
+    Agent,
+}
+
+type RemoteFrame = (String, Source, Vec<i16>);
+
 pub(super) enum Command {
     Enable { id: String, ice: Vec<Value> },
     Members(Vec<Value>),
-    Ice(Vec<Value>),
     Signal { from: String, signal: Value },
     Talk(bool),
     Mute { peer: String, muted: bool },
+    AgentVolume { peer: String, percent: u8 },
+    Agent(Option<Arc<RoomAudio>>),
     Stop,
 }
 pub(super) enum Event {
@@ -97,6 +108,7 @@ impl Drop for Client {
 struct Peer {
     connection: Arc<RTCPeerConnection>,
     track: Arc<TrackLocalStaticSample>,
+    agent_track: Arc<TrackLocalStaticSample>,
     pending: Vec<RTCIceCandidateInit>,
 }
 impl Peer {
@@ -104,7 +116,7 @@ impl Peer {
         id: &str,
         ice: Vec<RTCIceServer>,
         events: mpsc::SyncSender<Event>,
-        samples: mpsc::SyncSender<(String, Vec<i16>)>,
+        samples: mpsc::SyncSender<RemoteFrame>,
     ) -> Result<Self, String> {
         let mut engine = MediaEngine::default();
         let capability = RTCRtpCodecCapability {
@@ -171,6 +183,11 @@ impl Peer {
                 let Ok(mut playout) = opus_codec::Playout::new() else {
                     return;
                 };
+                let source = if track.id() == AGENT_TRACK || track.stream_id() == AGENT_TRACK {
+                    Source::Agent
+                } else {
+                    Source::Microphone
+                };
                 loop {
                     match tokio::time::timeout(Duration::from_millis(10), track.read_rtp()).await {
                         Ok(Ok((packet, _))) => playout.push(
@@ -182,13 +199,13 @@ impl Peer {
                         Err(_) => {}
                     }
                     for pcm in playout.drain(std::time::Instant::now()) {
-                        let _ = samples.try_send((sender.clone(), pcm));
+                        let _ = samples.try_send((sender.clone(), source, pcm));
                     }
                 }
             })
         }));
         let track = Arc::new(TrackLocalStaticSample::new(
-            capability,
+            capability.clone(),
             "microphone".into(),
             "vibe-city-party".into(),
         ));
@@ -197,85 +214,105 @@ impl Peer {
             .await
             .map_err(|error| error.to_string())?;
         tokio::spawn(async move { while rtp.read_rtcp().await.is_ok() {} });
+        let agent_track = Arc::new(TrackLocalStaticSample::new(
+            capability,
+            AGENT_TRACK.into(),
+            AGENT_TRACK.into(),
+        ));
+        let rtp = connection
+            .add_track(agent_track.clone() as Arc<dyn TrackLocal + Send + Sync>)
+            .await
+            .map_err(|error| error.to_string())?;
+        tokio::spawn(async move { while rtp.read_rtcp().await.is_ok() {} });
         Ok(Self {
             connection,
             track,
+            agent_track,
             pending: vec![],
         })
     }
     async fn offer(&self) -> Result<Value, String> {
-        let offer = self
-            .connection
-            .create_offer(None)
-            .await
-            .map_err(|error| error.to_string())?;
-        self.connection
-            .set_local_description(offer.clone())
-            .await
-            .map_err(|error| error.to_string())?;
-        Ok(json!({"type":"offer","sdp":offer.sdp}))
+        offer(&self.connection).await
     }
+
     async fn signal(&mut self, value: Value) -> Result<Option<Value>, String> {
-        match value["type"].as_str() {
-            Some("ice") => {
-                if value["candidate"].is_null() {
-                    return Ok(None);
-                }
-                let candidate: RTCIceCandidateInit =
-                    serde_json::from_value(value["candidate"].clone())
-                        .map_err(|error| error.to_string())?;
-                if self.connection.remote_description().await.is_some() {
-                    self.connection
-                        .add_ice_candidate(candidate)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                } else if self.pending.len() < 64 {
-                    self.pending.push(candidate);
-                }
-                Ok(None)
-            }
-            Some(kind @ ("offer" | "answer")) => {
-                let sdp = value["sdp"]
-                    .as_str()
-                    .ok_or("Invalid peer session description.")?
-                    .to_owned();
-                let description = if kind == "offer" {
-                    RTCSessionDescription::offer(sdp)
-                } else {
-                    RTCSessionDescription::answer(sdp)
-                }
-                .map_err(|error| error.to_string())?;
-                self.connection
-                    .set_remote_description(description)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                for candidate in self.pending.drain(..) {
-                    self.connection
-                        .add_ice_candidate(candidate)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                }
-                if kind == "offer" {
-                    let answer = self
-                        .connection
-                        .create_answer(None)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    self.connection
-                        .set_local_description(answer.clone())
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    Ok(Some(json!({"type":"answer","sdp":answer.sdp})))
-                } else {
-                    Ok(None)
-                }
-            }
-            _ => Err("Unsupported room media signal.".into()),
-        }
+        signal(&self.connection, &mut self.pending, value).await
     }
 }
 
-fn ice_servers(values: Vec<Value>) -> Vec<RTCIceServer> {
+pub(super) async fn offer(connection: &RTCPeerConnection) -> Result<Value, String> {
+    let offer = connection
+        .create_offer(None)
+        .await
+        .map_err(|error| error.to_string())?;
+    connection
+        .set_local_description(offer.clone())
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(json!({"type":"offer","sdp":offer.sdp}))
+}
+pub(super) async fn signal(
+    connection: &RTCPeerConnection,
+    pending: &mut Vec<RTCIceCandidateInit>,
+    value: Value,
+) -> Result<Option<Value>, String> {
+    match value["type"].as_str() {
+        Some("ice") => {
+            if value["candidate"].is_null() {
+                return Ok(None);
+            }
+            let candidate: RTCIceCandidateInit = serde_json::from_value(value["candidate"].clone())
+                .map_err(|error| error.to_string())?;
+            if connection.remote_description().await.is_some() {
+                connection
+                    .add_ice_candidate(candidate)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            } else if pending.len() < 64 {
+                pending.push(candidate);
+            }
+            Ok(None)
+        }
+        Some(kind @ ("offer" | "answer")) => {
+            let sdp = value["sdp"]
+                .as_str()
+                .ok_or("Invalid peer session description.")?
+                .to_owned();
+            let description = if kind == "offer" {
+                RTCSessionDescription::offer(sdp)
+            } else {
+                RTCSessionDescription::answer(sdp)
+            }
+            .map_err(|error| error.to_string())?;
+            connection
+                .set_remote_description(description)
+                .await
+                .map_err(|error| error.to_string())?;
+            for candidate in pending.drain(..) {
+                connection
+                    .add_ice_candidate(candidate)
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            if kind == "offer" {
+                let answer = connection
+                    .create_answer(None)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                connection
+                    .set_local_description(answer.clone())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok(Some(json!({"type":"answer","sdp":answer.sdp})))
+            } else {
+                Ok(None)
+            }
+        }
+        _ => Err("Unsupported room media signal.".into()),
+    }
+}
+
+pub(super) fn ice_servers(values: Vec<Value>) -> Vec<RTCIceServer> {
     values
         .into_iter()
         .filter_map(|value| {
@@ -315,12 +352,18 @@ fn run(
     let mut peers: HashMap<String, Peer> = HashMap::new();
     let mut muted = HashSet::new();
     let mut allowed = HashSet::new();
-    let mut playback: HashMap<String, std::collections::VecDeque<Vec<i16>>> = HashMap::new();
+    let mut agent_volume = HashMap::<String, u8>::new();
+    let mut consenting = HashSet::new();
+    let mut agent_sharing = HashSet::new();
+    let mut room_audio: Option<Arc<RoomAudio>> = None;
+    let mut playback: HashMap<(String, Source), std::collections::VecDeque<Vec<i16>>> =
+        HashMap::new();
     let mut next_playback = std::time::Instant::now();
     let gate = Arc::new(AtomicBool::new(false));
     let mut opening = None::<audio::Opening>;
     let mut devices = None::<audio::Devices>;
     let mut encoder = opus_codec::Encoder::new()?;
+    let mut agent_encoder = opus_codec::Encoder::new()?;
     while active.load(Ordering::Acquire) {
         match commands.recv_timeout(Duration::from_millis(5)) {
             Err(mpsc::RecvTimeoutError::Disconnected) | Ok(Command::Stop) => break,
@@ -333,22 +376,24 @@ fn run(
                 ice = ice_servers(servers);
                 opening = Some(audio::Opening::start(gate.clone()));
             }
-            Ok(Command::Ice(servers)) => {
-                ice = ice_servers(servers);
-                for peer in peers.values() {
-                    let mut configuration = runtime.block_on(peer.connection.get_configuration());
-                    configuration.ice_servers = ice.clone();
-                    runtime
-                        .block_on(peer.connection.set_configuration(configuration))
-                        .map_err(|error| error.to_string())?;
-                }
-            }
             Ok(Command::Talk(held)) => talking.store(held, Ordering::Release),
             Ok(Command::Mute { peer, muted: value }) => {
                 if value {
                     muted.insert(peer);
                 } else {
                     muted.remove(&peer);
+                }
+            }
+            Ok(Command::AgentVolume { peer, percent }) => {
+                agent_volume.insert(peer, percent.min(100));
+            }
+            Ok(Command::Agent(audio)) => {
+                if let Some(old) = &room_audio {
+                    old.set_room_playback(None);
+                }
+                room_audio = audio;
+                if let Some(audio) = &room_audio {
+                    audio.set_room_playback(Some(gate.clone()));
                 }
             }
             Ok(Command::Members(members)) => {
@@ -359,6 +404,14 @@ fn run(
                     .filter(|peer| *peer != id)
                     .map(str::to_owned)
                     .collect();
+                let consenting_now = voice_members(&members, "share_with_agents");
+                if !consenting.is_subset(&consenting_now)
+                    && let Some(audio) = &room_audio
+                {
+                    audio.clear_room_input();
+                }
+                consenting = consenting_now;
+                agent_sharing = voice_members(&members, "agent_output");
                 let removed = peers
                     .keys()
                     .filter(|peer| !allowed.contains(*peer))
@@ -422,62 +475,141 @@ fn run(
                 if !talking.load(Ordering::Acquire) || !active.load(Ordering::Acquire) {
                     continue;
                 }
-                let encoded = encoder.encode(&frame)?;
-                for peer in peers.values() {
-                    let sample = Sample {
-                        data: encoded.clone().into(),
-                        duration: Duration::from_millis(20),
-                        ..Default::default()
-                    };
-                    runtime
-                        .block_on(peer.track.write_sample(&sample))
-                        .map_err(|error| error.to_string())?;
+                if room_audio
+                    .as_ref()
+                    .is_none_or(|audio| !audio.agent_playing.load(Ordering::Acquire))
+                {
+                    send_audio(
+                        &runtime,
+                        &mut encoder,
+                        &frame,
+                        peers.values().map(|peer| &peer.track),
+                    )?;
                 }
             }
-            // Use decoded remote tracks directly; never recapture speaker output.
-            // Party input is not routed to Codex until an independently consented adapter exists.
-            for (peer, pcm) in incoming.try_iter().take(128) {
-                if !muted.contains(&peer) && allowed.contains(&peer) {
-                    let frames = playback.entry(peer).or_default();
-                    if frames.len() >= 8 {
+            for (peer, source, pcm) in incoming.try_iter().take(128) {
+                if allowed.contains(&peer)
+                    && (source == Source::Microphone || agent_sharing.contains(&peer))
+                {
+                    let frames = playback.entry((peer, source)).or_default();
+                    if frames.len() >= 5 {
                         frames.pop_front();
                     }
                     frames.push_back(pcm);
                 }
             }
-            playback.retain(|peer, _| allowed.contains(peer) && !muted.contains(peer));
+            playback.retain(|(peer, source), _| {
+                allowed.contains(peer)
+                    && (*source == Source::Microphone || agent_sharing.contains(peer))
+            });
             if std::time::Instant::now() >= next_playback {
                 next_playback = std::time::Instant::now() + Duration::from_millis(20);
-                let frames = playback
-                    .values_mut()
-                    .filter_map(std::collections::VecDeque::pop_front)
-                    .collect::<Vec<_>>();
-                if !frames.is_empty() {
-                    let mut mixed = vec![0i32; opus_codec::FRAME_SAMPLES];
-                    for frame in &frames {
-                        for (sample, value) in mixed.iter_mut().zip(frame) {
-                            *sample += i32::from(*value);
+                if let Some(audio) = &room_audio
+                    && let Some(frame) = audio.agent_frame()
+                {
+                    send_audio(
+                        &runtime,
+                        &mut agent_encoder,
+                        &frame,
+                        peers.values().map(|peer| &peer.agent_track),
+                    )?;
+                }
+                let mut speakers = Mix::default();
+                let mut agent = Mix::default();
+                for ((peer, source), queue) in &mut playback {
+                    let Some(frame) = queue.pop_front() else {
+                        continue;
+                    };
+                    match source {
+                        Source::Microphone => {
+                            if consenting.contains(peer) {
+                                agent.add(&frame, 100);
+                            }
+                            if !muted.contains(peer) {
+                                speakers.add(&frame, 100);
+                            }
+                        }
+                        Source::Agent => {
+                            speakers.add(&frame, *agent_volume.get(peer).unwrap_or(&100))
                         }
                     }
-                    let count = frames.len() as i32;
-                    devices.append(
-                        &mixed
-                            .into_iter()
-                            .map(|sample| {
-                                (sample / count).clamp(i16::MIN as i32, i16::MAX as i32) as i16
-                            })
-                            .collect::<Vec<_>>(),
-                    );
+                }
+                if let Some(frame) = speakers.finish() {
+                    devices.append(&frame);
+                }
+                if let (Some(audio), Some(frame)) = (&room_audio, agent.finish()) {
+                    audio.publish_room(frame);
                 }
             }
         }
     }
     talking.store(false, Ordering::Release);
     gate.store(true, Ordering::Release);
+    if let Some(audio) = room_audio {
+        audio.set_room_playback(None);
+    }
     for peer in peers.into_values() {
         let _ = runtime.block_on(peer.connection.close());
     }
     Ok(())
+}
+
+fn voice_members(members: &[Value], property: &str) -> HashSet<String> {
+    members
+        .iter()
+        .filter(|member| member["voice"][property] == true)
+        .filter_map(|member| member["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn send_audio<'a>(
+    runtime: &tokio::runtime::Runtime,
+    encoder: &mut opus_codec::Encoder,
+    pcm: &[i16],
+    tracks: impl Iterator<Item = &'a Arc<TrackLocalStaticSample>>,
+) -> Result<(), String> {
+    let sample = Sample {
+        data: encoder.encode(pcm)?.into(),
+        duration: Duration::from_millis(20),
+        ..Default::default()
+    };
+    runtime.block_on(async {
+        for track in tracks {
+            track
+                .write_sample(&sample)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    })
+}
+
+#[derive(Default)]
+struct Mix {
+    sum: Vec<i32>,
+    sources: i32,
+}
+
+impl Mix {
+    fn add(&mut self, pcm: &[i16], volume: u8) {
+        if volume == 0 {
+            return;
+        }
+        self.sum.resize(opus_codec::FRAME_SAMPLES, 0);
+        self.sources += 1;
+        for (sum, sample) in self.sum.iter_mut().zip(pcm) {
+            *sum += i32::from(*sample) * i32::from(volume) / 100;
+        }
+    }
+
+    fn finish(self) -> Option<Vec<i16>> {
+        (self.sources > 0).then(|| {
+            self.sum
+                .into_iter()
+                .map(|sample| (sample / self.sources) as i16)
+                .collect()
+        })
+    }
 }
 
 #[cfg(test)]

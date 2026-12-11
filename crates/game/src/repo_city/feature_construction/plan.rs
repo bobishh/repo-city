@@ -36,13 +36,33 @@ impl Phase {
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Feature {
     pub goal: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub revision_request: String,
     pub phase: Phase,
     pub plan: Option<Plan>,
     pub revision: u32,
     pub approval: Option<u32>,
     pub checkout_revision: String,
     pub reports: BTreeMap<String, TaskReport>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub file_edits: BTreeMap<String, TaskEdit>,
     pub status: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct TaskEdit {
+    pub task: usize,
+    pub identity: String,
+}
+
+impl TaskEdit {
+    pub fn matches(&self, file: &repo_world::File) -> bool {
+        file.after
+            .as_ref()
+            .and_then(repo_world::Blob::edit_identity)
+            .as_deref()
+            == Some(self.identity.as_str())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -88,7 +108,23 @@ pub(super) fn task_id(index: usize) -> String {
     format!("task-{}", index + 1)
 }
 
+pub(super) fn worker_task(role: &str) -> Option<usize> {
+    let task = role.strip_prefix("Worker task-")?;
+    let ordinal = task.split(" / ").next()?.parse::<usize>().ok()?;
+    ordinal.checked_sub(1)
+}
+
 impl Feature {
+    pub fn record_plan(&mut self, answer: &str) -> Result<(), String> {
+        let plan = Plan::read(answer)?;
+        self.plan = Some(plan);
+        self.file_edits.clear();
+        self.revision_request.clear();
+        self.revision = self.revision.saturating_add(1);
+        self.phase = Phase::Review;
+        Ok(())
+    }
+
     pub fn approve(&mut self, revision: u32) -> Result<(), String> {
         if self.phase != Phase::Review || self.plan.is_none() || revision != self.revision {
             return Err("Review the current plan revision before approving it.".into());
@@ -208,6 +244,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_worker_color_requires_the_recorded_content_and_preserves_old_plans() {
+        let mut feature = Feature {
+            goal: "Keep the checklist".into(),
+            ..Default::default()
+        };
+        let mut saved = serde_json::to_value(&feature).unwrap();
+        saved["edited_files"] = serde_json::json!({"source.rs": 0});
+        feature = serde_json::from_value(saved).unwrap();
+        assert_eq!(feature.goal, "Keep the checklist");
+        assert!(feature.file_edits.is_empty());
+
+        let mut file = repo_world::File {
+            path: "source.rs".into(),
+            before: None,
+            after: Some(repo_world::Blob {
+                id: format!("worktree:{}", "a".repeat(64)),
+                size: 12,
+                mode: "100644".into(),
+            }),
+            change: repo_world::Change::Modified,
+            position: [0., 0.],
+        };
+        let recorded = file.after.as_ref().unwrap().edit_identity().unwrap();
+        let edit = TaskEdit {
+            task: 0,
+            identity: recorded,
+        };
+        assert!(edit.matches(&file));
+        file.after.as_mut().unwrap().id = format!("worktree:{}", "b".repeat(64));
+        assert!(!edit.matches(&file));
+    }
+
+    #[test]
     fn only_the_current_approved_plan_can_start_in_its_checkout_revision() {
         let plan = Plan::read(r#"{"constraints":[],"tasks":[{"title":"Index files","scope":"src/index.rs","acceptance":"New files appear","prerequisites":[]},{"title":"Save preferences","scope":"src/prefs.rs","acceptance":"Restart restores the setting","prerequisites":[]}]}"#).unwrap();
         let mut feature = Feature {
@@ -235,5 +304,30 @@ mod tests {
         });
         assert_eq!(feature.reports["task-1"].state.label(), "Blocked");
         assert_eq!(feature.reports["task-1"].evidence, "Index test failed");
+    }
+
+    #[test]
+    fn malformed_revision_preserves_a_saved_draft_and_success_requires_new_approval() {
+        let valid = r#"{"constraints":[],"tasks":[{"title":"Index files","scope":"src/index.rs","acceptance":"New files appear","prerequisites":[]}]}"#;
+        let mut feature = Feature {
+            goal: "Keep the worktree index current".into(),
+            phase: Phase::Planning,
+            revision_request: "Cover file deletions too".into(),
+            plan: Some(Plan::read(valid).unwrap()),
+            revision: 1,
+            ..Feature::default()
+        };
+        assert!(feature.record_plan("{").is_err());
+        let saved = serde_json::to_vec(&feature).unwrap();
+        let mut feature: Feature = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(feature.revision, 1);
+        assert_eq!(feature.revision_request, "Cover file deletions too");
+        assert_eq!(feature.plan.as_ref().unwrap().tasks[0].title, "Index files");
+        feature.record_plan(valid).unwrap();
+        assert_eq!(feature.revision, 2);
+        assert!(feature.revision_request.is_empty());
+        assert!(feature.approve(1).is_err());
+        assert!(feature.start("").is_err());
+        assert!(feature.approve(2).is_ok());
     }
 }

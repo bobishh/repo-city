@@ -790,7 +790,6 @@ impl FileChange {
             .collect();
         let files = changes
             .into_iter()
-            .take(16)
             .filter_map(|change| {
                 relative(root, &change.path).map(|path| Location {
                     path,

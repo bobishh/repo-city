@@ -34,6 +34,22 @@ pub struct Blob {
     pub size: usize,
     pub mode: String,
 }
+impl Blob {
+    /// Stable content identity for a file measured in a worktree snapshot.
+    pub fn edit_identity(&self) -> Option<String> {
+        let digest = self.id.strip_prefix("worktree:")?;
+        (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then(|| format!("{}:{digest}", self.mode))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn worktree_edit_identity(root: &Path, path: &str) -> Option<String> {
+    worktree::disk_blob(root, path, None)
+        .ok()
+        .flatten()?
+        .edit_identity()
+}
 #[derive(Clone, Debug)]
 pub struct File {
     pub path: String,

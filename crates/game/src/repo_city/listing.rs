@@ -157,8 +157,16 @@ fn estimated_rows(file: &repo_world::File) -> Option<usize> {
 
 fn size_from_rows(rows: usize) -> Vec3 {
     let rows = rows.max(1) as f32;
-    let aspect = rows * texture_row_height(1.) + HEADING_RATIO;
-    Vec3::new(WIDTH, WIDTH * aspect, WIDTH)
+    const LINEAR_ROWS: f32 = 4000.;
+    const COMPRESSION_ROWS: f32 = 1000.;
+    let extra_rows = (rows - LINEAR_ROWS).max(0.);
+    let scaled_rows =
+        rows.min(LINEAR_ROWS) + COMPRESSION_ROWS * (extra_rows / COMPRESSION_ROWS).ln_1p();
+    Vec3::new(WIDTH, height_from_rows(scaled_rows), WIDTH)
+}
+
+fn height_from_rows(rows: f32) -> f32 {
+    WIDTH * (rows * texture_row_height(1.) + HEADING_RATIO)
 }
 
 pub(super) fn view(file: &repo_world::File, count: usize, frame: ReadingFrame) -> Transform {
@@ -195,6 +203,10 @@ impl Wall {
         let down = (self.y(count as f32 - margin) - y).min(0.);
         let up = (self.y(margin) - y).max(0.);
         y + delta.clamp(down, up)
+    }
+
+    fn scroll_distance(&self, y: f32, count: usize, pending: f32, rows: f32) -> f32 {
+        self.reading_height(y, count, pending + rows * self.row_height) - y
     }
 }
 
@@ -337,8 +349,10 @@ fn facade_rows(height: f32, print: code_texture::FacadePrint) -> usize {
     }
 }
 
-fn fits_wall_preview(rows: usize) -> bool {
-    rows <= code_texture::MAX_PREVIEW_HEIGHT
+fn fits_wall_preview(file: &repo_world::File, print: code_texture::FacadePrint) -> bool {
+    // The preview budget follows the source size even when the facade is compressed.
+    let linear_height = estimated_rows(file).map_or(WIDTH, |rows| height_from_rows(rows as f32));
+    facade_rows(linear_height, print) <= code_texture::MAX_PREVIEW_HEIGHT
 }
 
 pub(super) fn scale_facade(
@@ -413,7 +427,7 @@ pub(super) fn draw_overview(
         let print = code_texture::FacadePrint::for_path(&file.path);
         let rows = facade_rows(block_size(file).y, print);
         let reading = progress(index);
-        let preview = active == Some(index) && fits_wall_preview(rows);
+        let preview = active == Some(index) && fits_wall_preview(file, print);
         let atlas = |open: bool| &palette.facades[print as usize][usize::from(open)];
         if let Some(reading) = reading.filter(|reading| !preview && reading.opened < reading.rows) {
             let open = materials.get(atlas(true)).expect("open facade atlas");
@@ -1382,7 +1396,7 @@ pub(super) fn controls(
     picker: Res<file_picker::FilePicker>,
     review: Res<review_notes::Review>,
     mut progress: Option<ResMut<progress::Progress>>,
-    (mut commands, canvas_state): (Commands, Option<Res<canvas::Canvas>>),
+    canvas_state: Option<Res<canvas::Canvas>>,
 ) {
     if picker.is_open()
         || review.blocked
@@ -1412,18 +1426,6 @@ pub(super) fn controls(
     .or(listing.destination)
     .or(listing.viewing)
     .unwrap_or(Face::Source);
-    if keys.just_pressed(KeyCode::KeyG) && canvas_state.is_some() {
-        let aspect = listing.frame.viewport.x / listing.frame.viewport.y.max(1.);
-        let source_line = listing
-            .visible_wall_lines(file, &camera, &explorer, aspect)
-            .and_then(|(_, lines)| lines.into_iter().find(|line| line.readable));
-        let (line, before) = source_line.map_or((None, explorer.before), |visible| {
-            (Some(visible.line.number), visible.before)
-        });
-        canvas::open_diff(&mut commands, file, line, before);
-        listing.scroll_remaining = 0.;
-        return;
-    }
     let count_for = |face| {
         if face == Face::Diff {
             diff_rows(&explorer)
@@ -1558,12 +1560,10 @@ pub(super) fn controls(
         if count > 0 {
             let side = WallSide::new(file, count, active, size);
             let y = side.look_height(&camera);
-            let delta =
-                (scroll * 4. + step * TILE_ROWS as f32).clamp(-72., 72.) * side.wall.row_height;
+            let rows = (scroll * 4. + step * TILE_ROWS as f32).clamp(-72., 72.);
             listing.scroll_remaining =
                 side.wall
-                    .reading_height(y, count, listing.scroll_remaining + delta)
-                    - y;
+                    .scroll_distance(y, count, listing.scroll_remaining, rows);
         }
     }
     if listing.scroll_remaining != 0. {
@@ -1822,6 +1822,18 @@ impl WallSide {
         Vec2::new(vertical_stretch.min(1.), vertical_stretch.recip().min(1.))
     }
 
+    fn text_strip(&self) -> (f32, f32) {
+        let width = self.width * self.glyph_scale().x;
+        let inset = (self.width - width) * code_texture::text_start(Face::Source)
+            / code_texture::LISTING_WIDTH as f32;
+        (width, inset)
+    }
+
+    fn tile_glyph_scale(&self) -> Vec2 {
+        // The mesh sets the physical width of the strip. Rasterize letters at normal density.
+        Vec2::new(1., self.glyph_scale().y)
+    }
+
     fn ray_hit(&self, camera: &Transform, facing_limit: f32, range: f32) -> Option<(Vec3, f32)> {
         let normal = self.normal();
         let facing = camera.forward().dot(normal);
@@ -1988,8 +2000,9 @@ impl WallSide {
         // Keep the line numbers on screen even if the full listing does not fit.
         let visible_width =
             2. * distance * ReadingFrame::slope() * (frame.viewport.x / frame.viewport.y);
-        let content = (self.width * self.glyph_scale().x).min(visible_width * 0.95);
-        let leading = (self.width - content) / 2.;
+        let (width, inset) = self.text_strip();
+        let content = width.min(visible_width * 0.95);
+        let leading = (self.width - content) / 2. - inset;
         let target = self.top.with_y(y) - Vec3::Y.cross(self.normal()) * leading;
         let eye = target.with_y(height) + self.normal() * distance;
         Transform::from_translation(eye).looking_at(target, Vec3::Y)
@@ -2180,12 +2193,20 @@ impl WallRender<'_, '_, '_> {
             ..default()
         };
         let mut pose = layer.pose(side, y);
+        let width = if layer == Layer::Tile {
+            let (width, inset) = side.text_strip();
+            let offset = inset + (width - side.width) / 2.;
+            pose.translation += Vec3::Y.cross(side.normal()) * offset;
+            width
+        } else {
+            side.width
+        };
         if self.abyss {
             pose.translation -= side.normal() * (PANEL_OFFSET - 0.004);
         }
         let mut entity = self.commands.spawn((
             ListingSurface(side.face),
-            Mesh3d(self.meshes.add(Rectangle::new(side.width, height))),
+            Mesh3d(self.meshes.add(Rectangle::new(width, height))),
             pose,
         ));
         let material = if let Some(data) = cover {
@@ -2781,7 +2802,7 @@ pub(super) fn draw(
             .map(|(_, paint)| *paint)
     };
     let print = code_texture::FacadePrint::for_path(&file.path);
-    if !set.is_abyss() && fits_wall_preview(facade_rows(size.y, print)) {
+    if !set.is_abyss() && fits_wall_preview(file, print) {
         render.preview(&source, source_tiles, source_count, || {
             code_texture::listing_preview(
                 source_count,
@@ -2845,7 +2866,11 @@ pub(super) fn draw(
                 source.wall.row(source.look_height(camera), source_count),
                 source_count,
                 |rows| {
-                    code_texture::listing(&source_rows(rows), Face::Source, source.glyph_scale())
+                    code_texture::listing(
+                        &source_rows(rows),
+                        Face::Source,
+                        source.tile_glyph_scale(),
+                    )
                 },
                 Some(TileDetails {
                     mask: &mask,
@@ -2861,7 +2886,9 @@ pub(super) fn draw(
                 diff.visible_rows(camera, diff_count, aspect),
                 diff.wall.row(diff.look_height(camera), diff_count),
                 diff_count,
-                |rows| code_texture::listing(&diff_lines[rows], Face::Diff, diff.glyph_scale()),
+                |rows| {
+                    code_texture::listing(&diff_lines[rows], Face::Diff, diff.tile_glyph_scale())
+                },
                 Some(TileDetails {
                     mask: &|_| u32::MAX,
                     phosphor: set.is_abyss().then_some(&|rows| {
@@ -2898,7 +2925,7 @@ pub(super) fn draw(
                             })
                             .collect::<Vec<_>>(),
                         Face::Blame,
-                        blame.glyph_scale(),
+                        blame.tile_glyph_scale(),
                         attribution.notes(),
                     )
                 },
@@ -4247,7 +4274,8 @@ mod tests {
         );
         let far = camera.with_translation(camera.translation + side.normal() * gap);
         assert!(side.detail_distance(&far, aspect, false, frame).is_none());
-        let gutter = side.top.with_y(y) - camera.right() * (side.width / 2.);
+        let (_, inset) = side.text_strip();
+        let gutter = side.top.with_y(y) + camera.right() * (inset - side.width / 2.);
         let x = (gutter - camera.translation).dot(camera.right().as_vec3());
         assert!(x.abs() < gap * ReadingFrame::slope() * aspect);
     }
@@ -4703,18 +4731,80 @@ mod tests {
         }
     }
 
-    // Given a large file, its building grows upward without narrowing the source wall.
     #[test]
-    fn long_files_keep_their_width_and_grow_above_the_former_height_limit() {
-        let mut previous_height = 0.;
-        for rows in [23, 329, 1000, 5000, 25_000] {
-            let size = size_from_rows(rows);
+    fn only_the_tallest_source_buildings_grow_logarithmically() {
+        for rows in [64, 300, 1500, 3000, 4000] {
+            assert_eq!(
+                block_size(&fixture_with_rows(rows)).y,
+                height_from_rows(rows as f32)
+            );
+        }
+        let heights = [4000, 8000, 16_000, 32_000, 64_000].map(|rows| {
+            let size = block_size(&fixture_with_rows(rows));
             assert_eq!(size.x, WIDTH);
             assert_eq!(size.z, WIDTH);
-            assert!(size.y > previous_height);
-            previous_height = size.y;
+            assert!(size.y <= height_from_rows(rows as f32));
+            size.y
+        });
+        assert!(heights.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(heights[4] - heights[3] < heights[1] - heights[0]);
+        assert!(heights[4] < height_from_rows(64_000.) / 4.);
+    }
+
+    #[test]
+    fn notice_file_arrival_frames_readable_text_from_first_line_to_last() {
+        let contents = include_str!("../../../../licenses/starry-night-NOTICE.txt");
+        let mut file = fixture_with_rows(1);
+        file.path = "licenses/starry-night-NOTICE.txt".into();
+        file.before.as_mut().unwrap().size = contents.len();
+        let mut explorer = Explorer::new(0);
+        explorer.set_highlighted(syntax::highlight(&file.path, contents));
+        let count = explorer.source_layout.len();
+        let side = WallSide::new(&file, count, Face::Source, block_size(&file));
+        let frame = ReadingFrame::default();
+        let across = Vec3::Y.cross(side.normal());
+        let print_left = side.width * code_texture::text_start(Face::Source)
+            / code_texture::LISTING_WIDTH as f32;
+        assert!(side.text_strip().0 < side.width / 2.);
+        assert_eq!(side.tile_glyph_scale(), Vec2::ONE);
+
+        for line in [
+            0,
+            explorer.highlighted.len() / 2,
+            explorer.highlighted.len() - 1,
+        ] {
+            let rows = explorer.source_layout.visual_rows(line);
+            let y = side.wall.y(rows.start as f32 + 0.5);
+            let camera = side.view(y, frame);
+            let text = side.top.with_y(y) + across * (print_left - side.width / 2.);
+            let local = camera.rotation.inverse() * (text - camera.translation);
+            let edge = -local.z * ReadingFrame::slope() * frame.viewport.x / frame.viewport.y;
+            assert!(
+                local.x.abs() < edge,
+                "text is offscreen at line {}",
+                line + 1
+            );
+            let hit = side
+                .wash_hit(&camera, count, frame)
+                .expect("wall is reachable");
+            assert!(rows.contains(&side.wall.row(hit.y, count)));
         }
-        assert!(size_from_rows(1000).y > 72.);
+
+        let row = count / 2;
+        let y = side.wall.y(row as f32 + 0.5);
+        let travel = side.wall.scroll_distance(y, count, 0., -(TILE_ROWS as f32));
+        let ordinary = WallSide::new(&file, 2000, Face::Source, size_from_rows(2000));
+        let ordinary_y = ordinary.wall.y(1000.5);
+        let ordinary_travel =
+            ordinary
+                .wall
+                .scroll_distance(ordinary_y, 2000, 0., -(TILE_ROWS as f32));
+        assert_eq!(side.wall.row(y + travel, count), row + TILE_ROWS);
+        assert_eq!(
+            ordinary.wall.row(ordinary_y + ordinary_travel, 2000),
+            1000 + TILE_ROWS
+        );
+        assert!(travel.abs() < ordinary_travel.abs() / 3.);
     }
 
     #[test]
@@ -4830,6 +4920,7 @@ mod tests {
             .init_resource::<file_picker::FilePicker>()
             .init_resource::<file_facade::ChangesOnly>()
             .init_resource::<review_notes::Review>()
+            .init_resource::<canvas::Canvas>()
             .add_systems(Update, controls);
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         let camera = app.world_mut().spawn((Camera3d::default(), start)).id();
@@ -4838,6 +4929,10 @@ mod tests {
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .press(key);
             app.update();
+            assert!(
+                !app.world().resource::<canvas::Canvas>().is_open(),
+                "G and B must stay on the building even when Canvas is installed"
+            );
             app.world_mut()
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .clear();

@@ -1,0 +1,23 @@
+--- a/crates/meta-mesh-native/src/node.rs
++++ b/crates/meta-mesh-native/src/node.rs
+@@ -673,12 +673,13 @@
+             if !relays.is_empty() && relays.urls::<Vec<_>>().iter().all(|url|
+                 matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))));
+-        let mut endpoint = Endpoint::builder(presets::N0);
+-        if loopback_relay {
+-            endpoint = endpoint.clear_address_lookup();
+-        }
+-        let endpoint = endpoint
++        let mut endpoint = Endpoint::builder(presets::N0)
++            .clear_address_lookup()
++            .clear_ip_transports()
+-            .relay_mode(options.relay_mode)
+-            .bind_addr(options.bind_addr)?
++            .relay_mode(options.relay_mode);
++        if !loopback_relay {
++            endpoint = endpoint.bind_addr(options.bind_addr)?;
++        }
++        let endpoint = endpoint
+             .secret_key(secret_key)
+             .hooks(AccessHook {
+                 allowed_remotes: allowed_peers.clone(),

@@ -51,6 +51,10 @@ pub(super) enum Signal {
     Approval(Approval),
     ApprovalsClosed(usize),
     Report(Report),
+    Edited {
+        task: usize,
+        files: Vec<(String, String)>,
+    },
     Finished {
         answer: Result<String, String>,
         history: String,
@@ -139,6 +143,7 @@ struct Role {
     engine: Box<dyn Engine>,
     state: Projection,
     result: Option<Result<String, String>>,
+    session: Option<String>,
     request: u32,
     logged_request: u32,
     timeline_version: u64,
@@ -170,8 +175,12 @@ impl Role {
         let mut role = Self {
             name,
             engine,
-            state: Projection::default(),
+            state: Projection {
+                edits: matches!(access, RoleAccess::Work).then(Default::default),
+                ..Projection::default()
+            },
             result: None,
+            session: None,
             request: 0,
             logged_request: 0,
             timeline_version: 0,
@@ -198,6 +207,19 @@ impl Role {
     fn poll(&mut self, slot: usize, signals: &mpsc::Sender<Signal>, view: &mut Projection) {
         for event in self.engine.poll(&mut self.state) {
             match event {
+                Event::Connected(id) if self.session.is_none() => self.session = Some(id),
+                Event::Connected(id) if self.session.as_ref() != Some(&id) => {
+                    self.result = Some(Err(format!(
+                        "{} changed sessions during the run.",
+                        self.name
+                    )));
+                }
+                Event::Replaced { .. } => {
+                    self.result = Some(Err(format!(
+                        "{} changed sessions during the run.",
+                        self.name
+                    )));
+                }
                 Event::Approval(mut approval) => {
                     approval.token = format!("{slot}/{}", approval.token);
                     approval.summary = format!("{} · {}", self.name, approval.summary);
@@ -220,15 +242,22 @@ impl Role {
         if self.result.is_none()
             && let Some(result) = self.state.turn_result.take()
         {
-            self.result = Some(result.map(|()| {
-                self.state
+            self.result = Some(result.and_then(|()| {
+                if self.session.is_none() || self.state.dialogue.thread != self.session {
+                    return Err(format!(
+                        "{} did not complete in its assigned session.",
+                        self.name
+                    ));
+                }
+                Ok(self
+                    .state
                     .dialogue
                     .messages
                     .iter()
                     .rev()
                     .find(|msg| msg.role == "assistant")
                     .map(|msg| msg.text.clone())
-                    .unwrap_or_default()
+                    .unwrap_or_default())
             }));
         }
         if self.result.is_none()
@@ -405,6 +434,21 @@ fn execute(
                 if let Some(role) = role {
                     role.poll(slot, signals, &mut view);
                 }
+            }
+        }
+        for (task, role) in roles[1..].iter_mut().enumerate() {
+            let Some(edits) = role.as_mut().and_then(|role| role.state.edits.as_mut()) else {
+                continue;
+            };
+            let files: Vec<_> = std::mem::take(&mut edits.completed)
+                .into_iter()
+                .filter_map(|path| {
+                    let identity = repo_world::worktree_edit_identity(&request.root, &path)?;
+                    Some((path, identity))
+                })
+                .collect();
+            if !files.is_empty() {
+                let _ = signals.send(Signal::Edited { task, files });
             }
         }
         if let Some(started) = stopping {
@@ -617,6 +661,7 @@ pub(super) fn json_answer(answer: &str) -> &str {
 }
 
 fn copy_checkout(source: &Path, target: &Path) -> Result<(), String> {
+    let source = source.canonicalize().map_err(|error| error.to_string())?;
     let result = ProcessCommand::new("git")
         .args([
             "ls-files",
@@ -625,7 +670,7 @@ fn copy_checkout(source: &Path, target: &Path) -> Result<(), String> {
             "--others",
             "--exclude-standard",
         ])
-        .current_dir(source)
+        .current_dir(&source)
         .output()
         .map_err(|error| error.to_string())?;
     if !result.status.success() {
@@ -697,7 +742,10 @@ mod tests {
         }
 
         fn poll(&self, state: &mut Projection) -> Vec<Event> {
-            state.dialogue.thread = Some(self.id.clone());
+            if state.dialogue.thread.is_none() {
+                state.dialogue.thread = Some(self.id.clone());
+                return vec![Event::Connected(self.id.clone())];
+            }
             let mut turn = self.turn.lock().unwrap();
             let Some((prompt, ticks)) = turn.as_mut() else {
                 return Vec::new();
@@ -723,6 +771,20 @@ mod tests {
             }
             if *ticks < 4 {
                 return Vec::new();
+            }
+            if prompt.text == "task-1" {
+                for (id, kind, phase) in [
+                    ("source.rs", Kind::Edit, Phase::Completed),
+                    ("failed.rs", Kind::Edit, Phase::Failed),
+                    ("read.rs", Kind::Read, Phase::Completed),
+                ] {
+                    let mut details = Details::new(kind, id);
+                    details.locations.push(agent_engine::activity::Location {
+                        path: id.into(),
+                        line: 1,
+                    });
+                    state.record_activity(&self.id, id, details, phase);
+                }
             }
             let answer = if prompt.text.starts_with("The workers have finished") {
                 r#"{"summary":"Verified","reports":[{"task":"task-1","state":"done","evidence":"Checked 1"},{"task":"task-2","state":"done","evidence":"Checked 2"},{"task":"task-3","state":"done","evidence":"Checked 3"}]}"#
@@ -852,6 +914,16 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(followups.len(), 2);
         assert!(followups.iter().all(|(id, _)| id == &prompts[0].0));
-        assert_eq!(output.try_iter().filter(|signal| matches!(signal, Signal::Report(report) if report.state == ReportState::Done)).count(), 3);
+        let signals = output.try_iter().collect::<Vec<_>>();
+        assert_eq!(signals.iter().filter(|signal| matches!(signal, Signal::Report(report) if report.state == ReportState::Done)).count(), 3);
+        let edits = signals
+            .iter()
+            .filter_map(|signal| match signal {
+                Signal::Edited { task, files } => Some((*task, files.as_slice())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let expected = repo_world::worktree_edit_identity(&checkout, "source.rs").unwrap();
+        assert_eq!(edits, vec![(0, &[("source.rs".to_owned(), expected)][..])]);
     }
 }
