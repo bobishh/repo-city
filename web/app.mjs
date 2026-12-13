@@ -85,14 +85,19 @@ function partyComparison() {
   return { owner, repo, head_sha: current.revision, base_sha: current.baseline, layout_version: 2,
     ...(current.pull ? { pr_number: current.pull } : {}) };
 }
-const initialRoomInvitation = location.hash.startsWith("#room=") ? location.href : "";
-if (initialRoomInvitation) {
+let roomInvitation = "";
+function readRoomInvitation() {
+  if (!location.hash.startsWith("#room=")) return false;
+  roomInvitation = location.href;
   const clean = new URL(location.href);
   clean.hash = "";
   history.replaceState(null, "", clean);
+  return true;
 }
+readRoomInvitation();
 document.querySelector("#open-rooms").addEventListener("click", review.partyPanel);
-review.setPartyRenderer(root => mountReviewParty(root, party, { comparison: partyComparison, initialInvitation: initialRoomInvitation }));
+review.setPartyRenderer(root => mountReviewParty(root, party, { comparison: partyComparison, initialInvitation: roomInvitation }));
+window.addEventListener("hashchange", () => { if (readRoomInvitation()) review.partyPanel(); });
 window.addEventListener("blur", () => party.suspend());
 document.addEventListener("visibilitychange", () => { if (document.hidden) party.suspend(); });
 window.addEventListener("pagehide", () => party.dispose());
@@ -693,4 +698,4 @@ if (parameters.get("github") === "connected") {
   history.replaceState(null, "", clean);
 }
 if (initial && !parameters.has("picker")) openRepository(initial, parameters.get("ref"), parameters.get("base"), parameters.get("exact") === "1");
-else if (initialRoomInvitation) review.partyPanel();
+else if (roomInvitation) review.partyPanel();

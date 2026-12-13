@@ -229,8 +229,22 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
   function partyPanel() {
     partyPanelView?.dispose();
     dialog.dataset.view = "party";
-    if (!canvas.hidden) dialog.dataset.tablet = "";
-    view("Chat");
+    if (canvas.hidden) {
+      delete dialog.dataset.tablet;
+      delete dialog.dataset.renderer;
+      view("Rooms");
+      const header = make("header", undefined, { class: "room-modal-header" });
+      const dismiss = button("×", close);
+      dismiss.setAttribute("aria-label", "Close rooms");
+      const heading = dialog.firstElementChild;
+      heading.tabIndex = -1;
+      heading.setAttribute("autofocus", "");
+      header.append(heading, dismiss);
+      dialog.append(header);
+    } else {
+      dialog.dataset.tablet = "";
+      view("Chat");
+    }
     partyPanelView = renderParty(dialog);
     show();
   }

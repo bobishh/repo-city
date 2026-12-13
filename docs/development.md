@@ -108,7 +108,9 @@ The browser loads the pinned SDK and the shared Rust room authority from the
 static `mesh/` assets. Set `REPO_CITY_MESH_SDK` to a local SDK checkout when it
 lives outside `../mesh`. The script reads the revision pinned in the fixture.
 
-Clients use the SDK relay route when required. For isolated tests, build and run
+Clients use the SDK relay route when required. Browser hosts use Iroh's public
+relay hosts without trailing dots so WebKit can open their WebSocket connections.
+For isolated tests, build and run
 `./scripts/build-mesh-test-relay.sh ../mesh /path/to/fixture` and start the
 resulting `repo-city-mesh-test-relay` executable. It prints its loopback relay
 URL. Use `REPO_CITY_MESH_RELAY` to select this relay in the desktop host and

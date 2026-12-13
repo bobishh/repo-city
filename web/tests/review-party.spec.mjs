@@ -8,6 +8,104 @@ async function modules(page) {
   }
 }
 
+test("the mobile Rooms dialog creates a room from the start screen and lets the host retry a failure", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 680 });
+  await page.route("**/review-party-mesh.mjs", route => route.fulfill({
+    contentType: "text/javascript",
+    body: `
+      export function invitationQr() {}
+      export async function openMeshRoom({comparison, invitation}) {
+        if (comparison || invitation) throw Error("Expected an unpinned room.");
+        await new Promise((resolve, reject) => {
+          window.finishRoomRequest = success => {
+            delete window.finishRoomRequest;
+            if (success) resolve();
+            else reject(Error("Relay unavailable."));
+          };
+        });
+        return {
+          manifest: {room:{id:"mobile-room",host_id:"1"},member:{id:"1",login:"Host"}},
+          async close() {},
+          async openEvents() {
+            return {async send() {}, async invite() { return {invite_url:location.origin + "/#room=fixture"}; }, async close() {}};
+          },
+        };
+      }`,
+  }));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Rooms", exact: true }).click();
+  const rooms = page.getByRole("dialog", { name: "Rooms" });
+  await expect(rooms.getByRole("button", { name: "Close rooms" })).toBeVisible();
+  const invitation = rooms.getByLabel("Invitation link");
+  await expect(invitation).toBeVisible();
+  await expect(rooms.getByRole("button", { name: "Join room", exact: true })).toBeDisabled();
+  expect((await invitation.boundingBox()).width).toBeGreaterThan(270);
+
+  const create = rooms.getByRole("button", { name: "Create room", exact: true });
+  const status = rooms.getByRole("status").first();
+  await create.click();
+  await expect(status).toHaveText("Connecting…");
+  await expect(rooms.getByRole("button", { name: "Creating room…", exact: true })).toBeDisabled();
+  await page.waitForFunction(() => window.finishRoomRequest);
+  await page.evaluate(() => window.finishRoomRequest(false));
+  await expect(status).toContainText("Relay unavailable.");
+  await create.click();
+  await expect(status).toHaveText("Connecting…");
+  await page.waitForFunction(() => window.finishRoomRequest);
+  await page.evaluate(() => window.finishRoomRequest(true));
+  await expect(status).toHaveText("Connected");
+  await expect(invitation).toBeHidden();
+  await rooms.getByRole("button", { name: "Create invitation", exact: true }).click();
+  await expect(rooms.getByLabel("Share invitation")).toHaveValue(/#room=fixture$/);
+  await rooms.getByRole("button", { name: "Close rooms" }).click();
+  await expect(rooms).toBeHidden();
+  await page.getByRole("button", { name: "Rooms", exact: true }).click();
+  await expect(status).toHaveText("Connected");
+  await rooms.getByRole("button", { name: "Leave room", exact: true }).click();
+  await rooms.getByRole("button", { name: "Close rooms" }).click();
+
+  const link = new URL("/#room=fixture", page.url()).href;
+  await page.goto(link);
+  await expect(invitation).toHaveValue(link);
+  await expect(rooms.getByRole("button", { name: "Join room", exact: true })).toBeEnabled();
+  expect(new URL(page.url()).hash).toBe("");
+});
+
+test("a relay timeout retains its error while the MetaMesh node is still borrowed", async ({ page }) => {
+  await modules(page);
+  await page.route("**/mesh/meta_mesh.js", route => route.fulfill({
+    contentType: "text/javascript",
+    body: `
+      export default function initialize() {}
+      export const BrowserNode = {
+        async start(_key, relays) {
+          window.relays = relays;
+          window.releaseRelay = undefined;
+          return {
+            waitForRelayUrl() { return new Promise(resolve => { window.releaseRelay = resolve; }); },
+            async close() { window.nodeClosed = true; },
+            free() {
+              if (!window.relayFinished) throw Error("Node is still borrowed");
+              window.nodeFreed = true;
+            },
+          };
+        },
+      };`,
+  }));
+  await page.clock.install();
+  await page.goto("/");
+  await page.evaluate(async () => {
+    const { createRoomEndpoint } = await import("/review-party-mesh.mjs");
+    void createRoomEndpoint("https://euc1-1.relay.n0.iroh.link./").catch(error => { window.relayError = error.message; });
+  });
+  await page.waitForFunction(() => window.releaseRelay);
+  await page.clock.fastForward(8001);
+  await expect.poll(() => page.evaluate(() => [window.relayError, window.relays, window.nodeClosed, window.nodeFreed]))
+    .toEqual(["MetaMesh room request timed out.", ["https://euc1-1.relay.n0.iroh.link/"], true, undefined]);
+  await page.evaluate(() => { window.relayFinished = true; window.releaseRelay(); });
+  await expect.poll(() => page.evaluate(() => window.nodeFreed)).toBe(true);
+});
+
 test("party controls create a link and follow only a selected view; denied microphone keeps room connected", async ({ page }) => {
   await modules(page);
   await page.route("**/party-client-fixture", route => route.fulfill({ contentType: "text/html", body: `<!doctype html><html lang="en"><style>
@@ -39,7 +137,7 @@ test("party controls create a link and follow only a selected view; denied micro
   await expect(page.getByRole("button", { name: "Leave room", exact: true })).toBeEnabled();
   await expect(page.getByLabel("Send consenting participants to my connected agent")).toBeDisabled();
   await page.getByRole("button", { name: "Leave room", exact: true }).click();
-  await expect(page.getByRole("status").first()).toHaveText("Solo");
+  await expect(page.getByRole("status").first()).toBeEmpty();
 });
 
 test("two browser members exchange real WebRTC audio while push-to-talk and leave close capture", async ({ page }) => {
@@ -125,7 +223,7 @@ test("hosted MetaMesh room works from static pages and a QR invitation is single
     }));
     const statuses = () => Promise.all([first, second].map(({ page }) => page.getByRole("status").first().textContent()));
     await expect.poll(async () => (await statuses()).sort(), { timeout: 30_000 })
-      .toEqual(["Connected", "Room ended · Invitation is unavailable."]);
+      .toEqual(["Connected", "Room unavailable · Invitation is unavailable."]);
     const guest = (await statuses())[0] === "Connected" ? first : second;
     await host.page.getByRole("textbox", { name: "Room message" }).fill("MetaMesh delivers this message.");
     await host.page.getByRole("button", { name: "Send message", exact: true }).click();

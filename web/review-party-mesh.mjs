@@ -44,6 +44,8 @@ function unframe(bytes, expected) {
 
 const RPC_LIMIT = 32768 + magic.length + 5;
 const DEADLINE = 8000;
+// Fully qualified names with a trailing dot fail Safari's relay WebSocket handshake.
+const PUBLIC_RELAYS = ["use1", "usw1", "euc1", "aps1"].map(region => `https://${region}-1.relay.n0.iroh.link`);
 let roomHostModule;
 
 function loadRoomHost() {
@@ -61,12 +63,25 @@ function deadline(promise) {
   })]).finally(() => clearTimeout(timer));
 }
 
+function roomRelay(value) {
+  const url = new URL(value);
+  if (/\.relay\.n0\.iroh(?:-canary\.iroh)?\.link\.$/.test(url.hostname)) {
+    url.hostname = url.hostname.slice(0, -1);
+  }
+  return url.href;
+}
+
 export async function createRoomEndpoint(relay) {
   const { default: initialize, BrowserNode } = await import("./mesh/meta_mesh.js");
   await initialize();
-  const node = await BrowserNode.start(undefined, relay ? [relay] : undefined);
-  try { return { node, relay: await deadline(node.waitForRelayUrl()) }; }
-  catch (error) { try { await node.close(); } finally { node.free(); } throw error; }
+  const node = await BrowserNode.start(undefined, relay ? [roomRelay(relay)] : PUBLIC_RELAYS);
+  const ready = node.waitForRelayUrl();
+  try { return { node, relay: await deadline(ready) }; }
+  catch (error) {
+    // The Rust future still borrows the node after the JavaScript deadline.
+    void Promise.allSettled([node.close(), ready]).then(() => node.free()).catch(() => {});
+    throw error;
+  }
 }
 
 async function acceptPeers(node, authority) {
@@ -122,7 +137,7 @@ export async function openMeshRoom({ comparison = null, invitation, relay, iceSe
   }
   try {
     let config, session;
-    if (invite) config = { ...invite.scope, endpoint: invite.endpoint, relay: invite.relay, key: invite.key, invite: invite.invite };
+    if (invite) config = { ...invite.scope, endpoint: invite.endpoint, relay: roomRelay(invite.relay), key: invite.key, invite: invite.invite };
     else {
       local = new module.RoomHost(node.endpointId, JSON.stringify(comparison), Date.now());
       const admission = JSON.parse(local.admission());

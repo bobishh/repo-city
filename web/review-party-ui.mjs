@@ -9,14 +9,17 @@ const element = (tag, text, attributes = {}) => {
 
 // This is a service projection; the existing VibePad adapter renders its pixels.
 export function mountReviewParty(root, client, { comparison = () => null, clipboard = text => navigator.clipboard.writeText(text), initialInvitation = "" } = {}) {
-  const status = element("p", "Solo", { role: "status" });
-  const pinned = element("p");
+  const status = element("p", "", { role: "status", class: "room-status" });
+  const pinned = element("p", undefined, { class: "room-pinned" });
+  const entry = element("div", undefined, { class: "room-entry" });
+  const hostControls = element("div", undefined, { class: "room-create" });
+  const joinControls = element("div", undefined, { class: "room-join" });
   const controls = element("div", undefined, { class: "dialog-actions" });
-  const inviteControls = element("div");
+  const inviteControls = element("div", undefined, { class: "room-share" });
   const roster = element("section", undefined, { "aria-label": "Party members" });
   const cues = element("section", undefined, { "aria-label": "Shared locations" });
   const media = element("fieldset"); media.append(element("legend", "Voice"));
-  let feedback = "", busy = false, membersKey = "", cuesKey = "", chatKey = "", roomId, pendingMessage;
+  let feedback = "", busy = false, pendingEntry, membersKey = "", cuesKey = "", chatKey = "", roomId, pendingMessage;
   const act = action => async () => {
     if (busy) return;
     busy = true; feedback = ""; render(client.state());
@@ -33,11 +36,21 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
   function check(label, action) {
     const node = input(label, media); node.type = "checkbox"; node.addEventListener("change", () => action(node.checked)); return node;
   }
-  const create = button("Create room", () => client.create());
-  const createReview = button("Create room for this comparison", () => client.create(comparison()));
-  const invitation = input("Invitation link", controls); invitation.type = "url";
-  invitation.value = initialInvitation;
-  const join = button("Join room", () => client.join(invitation.value.trim()));
+  const enter = (kind, action) => async () => {
+    pendingEntry = kind;
+    try { await action(); } finally { pendingEntry = undefined; }
+  };
+  hostControls.append(element("p", "Start a room and share its link or QR code."));
+  const create = button("Create room", enter("create", () => client.create()), hostControls);
+  const createReview = button("Create room for this comparison", enter("review", () => client.create(comparison())), hostControls);
+  const invitation = input("Invitation link", joinControls);
+  Object.assign(invitation, { type: "url", placeholder: "Paste a room link", autocomplete: "off", spellcheck: false, value: initialInvitation });
+  const join = button("Join room", enter("join", () => client.join(invitation.value.trim())), joinControls);
+  invitation.addEventListener("input", () => render(client.state()));
+  invitation.addEventListener("keydown", event => {
+    if (event.key === "Enter") { event.preventDefault(); join.click(); }
+  });
+  entry.append(hostControls, joinControls);
   const leave = button("Leave room", () => client.leave());
   const close = button("Close room", () => client.close());
   const chat = element("section", undefined, { "aria-label": "Room chat" });
@@ -66,6 +79,7 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
   const shareSketch = button("Share sketch", () => client.shareSketch(title.value.trim(), source.value.trim(), format.value), publish);
   for (const field of [title, source]) field.addEventListener("input", () => render(client.state()));
   sketches.append(element("h3", "Sketches"), sketchStatus, publish);
+  inviteControls.append(element("h3", "Invite people"));
   const inviteLink = input("Share invitation", inviteControls); inviteLink.readOnly = true;
   const qr = element("canvas", undefined, { role: "img", "aria-label": "Room invitation QR code" });
   qr.hidden = true;
@@ -111,7 +125,7 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
   const consent = check("Allow my voice to reach party agents", enabled => client.setShareWithAgents(enabled));
   const agent = check("Send consenting participants to my connected agent", enabled => client.setAgentInput(enabled));
   const agentStatus = element("p", "No connected agent adapter. Human voice remains available."); media.append(agentStatus);
-  root.append(status, pinned, controls, chat, inviteControls, sketches, media, roster, cues, collaboration);
+  root.append(status, pinned, entry, inviteControls, chat, media, roster, cues, sketches, collaboration, controls);
 
   function render(state) {
     const inRoom = Boolean(state.room), host = state.room?.host_id === state.member?.id;
@@ -138,15 +152,19 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
       pendingMessage = undefined;
     }
     const current = inRoom ? state.room.comparison : comparison();
-    const label = state.status === "connected" ? "Connected" : state.status === "connecting" ? "Connecting…" : state.status === "reconnecting" ? "Reconnecting…" : state.status === "solo" ? "Solo" : "Room ended";
-    status.textContent = `${label}${feedback || state.error ? ` · ${feedback || state.error}` : ""}`;
+    const label = { connected: "Connected", connecting: "Connecting…", reconnecting: "Reconnecting…", solo: "", error: "Room unavailable" }[state.status] ?? "Room ended";
+    status.textContent = [label, feedback || state.error].filter(Boolean).join(" · ");
     pinned.textContent = current ? `${current.owner}/${current.repo} · ${current.head_sha.slice(0, 8)}${current.base_sha ? ` against ${current.base_sha.slice(0, 8)}` : ""}` : "";
     pinned.hidden = !current;
-    create.hidden = invitation.closest("label").hidden = join.hidden = inRoom;
-    create.disabled = busy;
+    const locked = busy || state.status === "connecting";
+    entry.hidden = inRoom;
+    create.disabled = locked;
+    create.textContent = pendingEntry === "create" ? "Creating room…" : "Create room";
     createReview.hidden = inRoom || !current;
-    createReview.disabled = busy;
-    join.disabled = busy;
+    createReview.disabled = locked;
+    createReview.textContent = pendingEntry === "review" ? "Creating review room…" : "Create room for this comparison";
+    join.disabled = locked || !invitation.value.trim();
+    join.textContent = pendingEntry === "join" ? "Joining room…" : "Join room";
     leave.hidden = !inRoom; leave.disabled = busy;
     close.hidden = !inRoom || !host; close.disabled = busy;
     chat.hidden = !inRoom;
@@ -165,6 +183,7 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
       }));
     }
     inviteControls.hidden = !inRoom || !host;
+    inviteLink.closest("label").hidden = !inviteLink.value;
     invite.disabled = copy.disabled = showQr.disabled = busy;
     revoke.disabled = busy || !inviteLink.value;
     showQr.textContent = qr.hidden ? "Show QR" : "Hide QR";
