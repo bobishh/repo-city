@@ -61,6 +61,16 @@ test("Rooms opens in VibePad and keeps an invitation until the city opens", asyn
   await gpuClick(page, rooms.getByRole("button", { name: "Show QR", exact: true, includeHidden: true }));
   const qr = rooms.getByRole("img", { name: "Room invitation QR code", includeHidden: true });
   await expect(qr).toHaveAttribute("src", /^blob:/);
+  const [quietZone, module] = await qr.evaluate(async image => {
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = image.naturalWidth;
+    const context = canvas.getContext("2d");
+    context.drawImage(image, 0, 0);
+    return [Array.from(context.getImageData(0, 0, 1, 1).data), Array.from(context.getImageData(16, 16, 1, 1).data)];
+  });
+  expect(quietZone).toEqual([222, 249, 239, 255]);
+  expect(module).toEqual([16, 36, 44, 255]);
   await expect.poll(async () => JSON.stringify((await readTablet(page))?.nodes))
     .toMatch(/"kind":"image","text":"Room invitation QR code","source":"blob:[^"]+","data":"iVBOR[^"]+","max_image_size":240/);
   await page.screenshot({path: info.outputPath("vibepad-rooms-qr.png")});

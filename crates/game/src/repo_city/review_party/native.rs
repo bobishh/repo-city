@@ -1410,7 +1410,13 @@ fn invitation_image(link: &str, images: &mut Assets<Image>) -> Option<Handle<Ima
         TextureDimension::D2,
         cells
             .into_iter()
-            .flat_map(|cell| [cell, cell, cell, 255])
+            .flat_map(|cell| {
+                if cell == 0 {
+                    [16, 36, 44, 255]
+                } else {
+                    [222, 249, 239, 255]
+                }
+            })
             .collect(),
         TextureFormat::Rgba8UnormSrgb,
         bevy::asset::RenderAssetUsages::default(),

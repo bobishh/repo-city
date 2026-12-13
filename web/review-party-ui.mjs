@@ -119,8 +119,9 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
       const canvas = element("canvas");
       canvas.width = canvas.height = width * scale;
       const context = canvas.getContext("2d");
-      context.fillStyle = "white"; context.fillRect(0, 0, canvas.width, canvas.height);
-      context.fillStyle = "black";
+      context.fillStyle = "#def9ef";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.fillStyle = "#10242c";
       cells.forEach((value, index) => {
         if (value === 0) context.fillRect(index % width * scale, Math.floor(index / width) * scale, scale, scale);
       });
