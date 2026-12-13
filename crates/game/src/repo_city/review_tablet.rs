@@ -267,15 +267,17 @@ pub(super) enum Page {
     Terminal,
     Trace,
     Agent,
+    Rooms,
     Features,
 }
 
 impl Page {
-    pub(super) const NAVIGATION: [(Self, &'static str); 6] = [
+    pub(super) const NAVIGATION: [(Self, &'static str); 7] = [
         (Self::Files, "Files"),
         (Self::Connections, "Connections"),
         (Self::Git, "Git"),
-        (Self::Agent, "Chat"),
+        (Self::Agent, "Agent"),
+        (Self::Rooms, "Rooms"),
         (Self::Features, "Features"),
         (Self::Terminal, "Terminal"),
     ];
@@ -472,11 +474,7 @@ impl Tablet {
     }
 
     pub(super) fn open_agy_voice(&mut self) {
-        self.open_page(if self.chat_room.is_some() {
-            Page::Terminal
-        } else {
-            Page::Agent
-        });
+        self.open_page(Page::Agent);
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -497,6 +495,7 @@ impl Tablet {
             Page::Terminal => "terminal",
             Page::Trace => "trace",
             Page::Agent => "agent",
+            Page::Rooms => "rooms",
             Page::Features => "features",
         })
     }
@@ -903,10 +902,9 @@ pub(super) fn update(
         .get()
         .is_some_and(|entity| fields.contains(entity) || editors.contains(entity));
     let chat_room = party.as_deref().and_then(review_party::Party::chat_room);
-    let agy_chat = chat_room.is_none()
-        && terminal
-            .as_deref()
-            .is_some_and(|terminal| terminal.agy_voice(&repo.0.root).is_some());
+    let agy_chat = terminal
+        .as_deref()
+        .is_some_and(|terminal| terminal.agy_voice(&repo.0.root).is_some());
     let terminal_escape = terminal_page && keys.just_pressed(KeyCode::Escape) && unmodified(&keys);
     let previous_page = tablet.view;
     if reading.is_changed() {
@@ -990,7 +988,7 @@ pub(super) fn update(
     }
     if tablet.chat_room.as_deref() != chat_room {
         tablet.chat_room = chat_room.map(str::to_owned);
-        redraw |= tablet.view == Page::Agent;
+        redraw |= tablet.view == Page::Rooms;
     }
     if tablet.agy_chat != agy_chat {
         tablet.agy_chat = agy_chat;
@@ -1826,7 +1824,8 @@ fn draw(
         Page::Search => "Find in repository",
         Page::Terminal => "Terminal",
         Page::Trace => "Paste a trace",
-        Page::Agent => "Chat",
+        Page::Agent => "Agent",
+        Page::Rooms => "Rooms",
         Page::Features => "Features",
     };
     let chrome_title = if matches!(tablet.view, Page::Agent | Page::Features | Page::Terminal) {
@@ -1925,11 +1924,16 @@ fn draw(
         }
         match tablet.view {
             Page::Agent => {
+                let agy = terminal.as_deref_mut().filter(|_| tablet.agy_chat);
+                first = Some(agent_session::spawn(parent, agy, &repository.root));
+                return;
+            }
+            Page::Rooms => {
+                let controls = review_party::room_controls_button(parent);
                 first = Some(if tablet.chat_room.is_some() {
                     review_party::chat::spawn(parent, hosts_room)
                 } else {
-                    let agy = terminal.as_deref_mut().filter(|_| tablet.agy_chat);
-                    agent_session::spawn(parent, agy, &repository.root)
+                    controls
                 });
                 return;
             }
@@ -2908,7 +2912,7 @@ mod tests {
         let (_, fifth) = tab_shortcut(&keys, false, false).unwrap();
         assert!(matches!(
             tablet.tab_action(fifth, false),
-            Some(Action::Switch(Page::Features))
+            Some(Action::Switch(Page::Rooms))
         ));
         keys.reset_all();
         keys.press(KeyCode::Tab);

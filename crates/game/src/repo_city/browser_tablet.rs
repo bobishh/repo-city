@@ -46,6 +46,7 @@ struct NodeView {
     options: Vec<Choice>,
     source: String,
     data: String,
+    max_image_size: Option<f32>,
     color: String,
 }
 #[derive(Clone, Default, Deserialize)]
@@ -712,11 +713,14 @@ pub(super) fn update(
         }
         match tablet.images.get(&node.source).unwrap() {
             Ok(handle) => {
+                let limit = node
+                    .max_image_size
+                    .filter(|size| *size > 0. && *size <= 700.);
                 commands.entity(entity).despawn_children().insert((
                     ImageNode::new(handle.clone()),
                     Node {
-                        max_width: percent(100.),
-                        max_height: px(700.),
+                        max_width: limit.map_or(percent(100.), px),
+                        max_height: px(limit.unwrap_or(700.)),
                         ..default()
                     },
                 ));

@@ -116,11 +116,11 @@ test("VibePad cycles tabs in both directions and jumps to the last tab", async (
   await page.keyboard.press("Alt+Shift+ArrowLeft");
   await expect(activeTab).toHaveText("Files");
   await page.keyboard.press("Alt+Shift+ArrowLeft");
-  await expect(activeTab).toHaveText("Chat");
+  await expect(activeTab).toHaveText("Rooms");
   await page.keyboard.press("Alt+Digit1");
   await expect(activeTab).toHaveText("Files");
   await page.keyboard.press("Alt+Digit9");
-  await expect(activeTab).toHaveText("Chat");
+  await expect(activeTab).toHaveText("Rooms");
 });
 
 test("radio station saves from GPU settings while city ambience remains off", async ({ page }) => {

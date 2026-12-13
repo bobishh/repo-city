@@ -65,6 +65,8 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
 
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
+    partyPanelView?.dispose();
+    partyPanelView = undefined;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = undefined;
     if (previewViews.has(dialog.dataset.view)) {
@@ -105,7 +107,7 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
       ...(!library() && !diving() ? [["Connections", "connections", connectionsPanel]] : []),
       ["Git", "git-history", () => gitHistory()],
       ["Comments", "notes", () => { notesPanel(); show(); }],
-      ["Chat", "party", partyPanel],
+      ["Rooms", "party", partyPanel],
     ];
   }
   function openTablet() {
@@ -161,6 +163,8 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
   }
 
   function view(title, tag = "h2") {
+    partyPanelView?.dispose();
+    partyPanelView = undefined;
     const heading = make(tag, title, { id: "review-title" });
     dialog.replaceChildren(heading);
     if ("tablet" in dialog.dataset) {
@@ -227,24 +231,10 @@ export function createReview({ canvas, release, onClose, onTour, audio, onCompar
     else if (!dialog.open) dialog.showModal();
   }
   function partyPanel() {
-    partyPanelView?.dispose();
+    if (canvas.hidden) return;
     dialog.dataset.view = "party";
-    if (canvas.hidden) {
-      delete dialog.dataset.tablet;
-      delete dialog.dataset.renderer;
-      view("Rooms");
-      const header = make("header", undefined, { class: "room-modal-header" });
-      const dismiss = button("×", close);
-      dismiss.setAttribute("aria-label", "Close rooms");
-      const heading = dialog.firstElementChild;
-      heading.tabIndex = -1;
-      heading.setAttribute("autofocus", "");
-      header.append(heading, dismiss);
-      dialog.append(header);
-    } else {
-      dialog.dataset.tablet = "";
-      view("Chat");
-    }
+    dialog.dataset.tablet = "";
+    view("Rooms");
     partyPanelView = renderParty(dialog);
     show();
   }

@@ -85,19 +85,42 @@ function partyComparison() {
   return { owner, repo, head_sha: current.revision, base_sha: current.baseline, layout_version: 2,
     ...(current.pull ? { pr_number: current.pull } : {}) };
 }
-let roomInvitation = "";
+const roomInvitationNotice = document.querySelector("#room-invitation-notice");
+const roomInvitationKey = "repo-city-room-invitation";
+let roomInvitation = "", openInvitedRoom = false;
+try { roomInvitation = sessionStorage.getItem(roomInvitationKey) ?? ""; } catch { /* The invitation still works in this document. */ }
+openInvitedRoom = Boolean(roomInvitation);
 function readRoomInvitation() {
   if (!location.hash.startsWith("#room=")) return false;
   roomInvitation = location.href;
+  openInvitedRoom = true;
+  try { sessionStorage.setItem(roomInvitationKey, roomInvitation); } catch { /* Keep it in memory. */ }
   const clean = new URL(location.href);
   clean.hash = "";
   history.replaceState(null, "", clean);
   return true;
 }
 readRoomInvitation();
-document.querySelector("#open-rooms").addEventListener("click", review.partyPanel);
-review.setPartyRenderer(root => mountReviewParty(root, party, { comparison: partyComparison, initialInvitation: roomInvitation }));
-window.addEventListener("hashchange", () => { if (readRoomInvitation()) review.partyPanel(); });
+roomInvitationNotice.hidden = !roomInvitation;
+function showInvitedRoom() {
+  if (!running || !openInvitedRoom) return;
+  openInvitedRoom = false;
+  roomInvitationNotice.hidden = true;
+  review.partyPanel();
+}
+review.setPartyRenderer(root => mountReviewParty(root, party, {
+  comparison: partyComparison, initialInvitation: roomInvitation,
+  onJoin(invitation) {
+    if (roomInvitation !== invitation) return;
+    roomInvitation = "";
+    try { sessionStorage.removeItem(roomInvitationKey); } catch { /* The in-memory link was already cleared. */ }
+  },
+}));
+window.addEventListener("hashchange", () => {
+  if (!readRoomInvitation()) return;
+  roomInvitationNotice.hidden = running;
+  showInvitedRoom();
+});
 window.addEventListener("blur", () => party.suspend());
 document.addEventListener("visibilitychange", () => { if (document.hidden) party.suspend(); });
 window.addEventListener("pagehide", () => party.dispose());
@@ -637,7 +660,7 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
       form.elements.base.value = base ?? "";
       refreshRepositoryPicker();
     }
-    if (exactBase) review.dismissTablet();
+    if (exactBase && !pinnedComparison) review.dismissTablet();
     status.textContent = "";
     if (dialog.open) dialog.close();
     if (active.progressError) {
@@ -647,7 +670,8 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
     } else {
       progressWarning.hidden = true;
     }
-    if (firstOpen && world === defaultWorld) offerFirstTour();
+    if (openInvitedRoom) showInvitedRoom();
+    else if (firstOpen && world === defaultWorld) offerFirstTour();
     audio.refresh();
     focusCanvas();
   } catch (error) {
@@ -698,4 +722,3 @@ if (parameters.get("github") === "connected") {
   history.replaceState(null, "", clean);
 }
 if (initial && !parameters.has("picker")) openRepository(initial, parameters.get("ref"), parameters.get("base"), parameters.get("exact") === "1");
-else if (roomInvitation) review.partyPanel();

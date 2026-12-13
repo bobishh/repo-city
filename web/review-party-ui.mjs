@@ -8,18 +8,22 @@ const element = (tag, text, attributes = {}) => {
 };
 
 // This is a service projection; the existing VibePad adapter renders its pixels.
-export function mountReviewParty(root, client, { comparison = () => null, clipboard = text => navigator.clipboard.writeText(text), initialInvitation = "" } = {}) {
-  const status = element("p", "", { role: "status", class: "room-status" });
-  const pinned = element("p", undefined, { class: "room-pinned" });
-  const entry = element("div", undefined, { class: "room-entry" });
-  const hostControls = element("div", undefined, { class: "room-create" });
-  const joinControls = element("div", undefined, { class: "room-join" });
+export function mountReviewParty(root, client, { comparison = () => null, clipboard = text => navigator.clipboard.writeText(text), initialInvitation = "", onJoin = () => {} } = {}) {
+  const tablet = root.hasAttribute("data-tablet");
+  const status = element("p", "", { role: "status" });
+  const pinned = element("p");
+  const entry = element("div");
+  const hostControls = element("div");
+  const joinControls = element("div");
   const controls = element("div", undefined, { class: "dialog-actions" });
-  const inviteControls = element("div", undefined, { class: "room-share" });
+  const inviteControls = element("div");
+  const inviteActions = element("div", undefined, { class: "dialog-actions" });
+  const roomControls = element("div");
   const roster = element("section", undefined, { "aria-label": "Party members" });
   const cues = element("section", undefined, { "aria-label": "Shared locations" });
   const media = element("fieldset"); media.append(element("legend", "Voice"));
   let feedback = "", busy = false, pendingEntry, membersKey = "", cuesKey = "", chatKey = "", roomId, pendingMessage;
+  let showControls = !tablet, disposed = false;
   const act = action => async () => {
     if (busy) return;
     busy = true; feedback = ""; render(client.state());
@@ -40,12 +44,15 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
     pendingEntry = kind;
     try { await action(); } finally { pendingEntry = undefined; }
   };
-  hostControls.append(element("p", "Start a room and share its link or QR code."));
   const create = button("Create room", enter("create", () => client.create()), hostControls);
   const createReview = button("Create room for this comparison", enter("review", () => client.create(comparison())), hostControls);
   const invitation = input("Invitation link", joinControls);
   Object.assign(invitation, { type: "url", placeholder: "Paste a room link", autocomplete: "off", spellcheck: false, value: initialInvitation });
-  const join = button("Join room", enter("join", () => client.join(invitation.value.trim())), joinControls);
+  const join = button("Join room", enter("join", async () => {
+    const link = invitation.value.trim();
+    await client.join(link);
+    onJoin(link);
+  }), joinControls);
   invitation.addEventListener("input", () => render(client.state()));
   invitation.addEventListener("keydown", event => {
     if (event.key === "Enter") { event.preventDefault(); join.click(); }
@@ -79,39 +86,56 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
   const shareSketch = button("Share sketch", () => client.shareSketch(title.value.trim(), source.value.trim(), format.value), publish);
   for (const field of [title, source]) field.addEventListener("input", () => render(client.state()));
   sketches.append(element("h3", "Sketches"), sketchStatus, publish);
-  inviteControls.append(element("h3", "Invite people"));
+  const toggle = tablet ? button("Room controls", () => {
+    showControls = !showControls;
+  }, controls) : null;
   const inviteLink = input("Share invitation", inviteControls); inviteLink.readOnly = true;
-  const qr = element("canvas", undefined, { role: "img", "aria-label": "Room invitation QR code" });
+  const qr = element("img", undefined, { alt: "Room invitation QR code", "data-tablet-max-image-size": "240" });
   qr.hidden = true;
+  function clearQr() {
+    if (qr.hasAttribute("src")) URL.revokeObjectURL(qr.src);
+    qr.removeAttribute("src");
+    qr.hidden = true;
+  }
   async function createInvitation() {
     inviteLink.value = (await client.invite()).invite_url;
-    qr.hidden = true;
+    clearQr();
     feedback = "Anyone with this unused invitation can join once.";
     return inviteLink.value;
   }
-  const invite = button("Create invitation", createInvitation, inviteControls);
+  const invite = button("Create invitation", createInvitation, inviteActions);
   const copy = button("Copy invitation", async () => {
-    await clipboard(inviteLink.value || await createInvitation());
-    feedback = "Invitation copied. Anyone with the unused link can join once.";
-  }, inviteControls);
+    const link = inviteLink.value || await createInvitation();
+    try {
+      await clipboard(link);
+      feedback = "Invitation copied. Anyone with the unused link can join once.";
+    } catch { feedback = "Clipboard unavailable. Select the invitation link to copy it."; }
+  }, inviteActions);
   const showQr = button("Show QR", async () => {
     if (!qr.hidden) { qr.hidden = true; return; }
-    const [width, ...cells] = await invitationQr(inviteLink.value || await createInvitation());
-    const scale = 4;
-    qr.width = qr.height = width * scale;
-    qr.style.maxWidth = "100%";
-    const context = qr.getContext("2d");
-    context.fillStyle = "white"; context.fillRect(0, 0, qr.width, qr.height);
-    context.fillStyle = "black";
-    cells.forEach((value, index) => {
-      if (value === 0) context.fillRect(index % width * scale, Math.floor(index / width) * scale, scale, scale);
-    });
+    if (!qr.hasAttribute("src")) {
+      const [width, ...cells] = await invitationQr(inviteLink.value || await createInvitation());
+      const scale = 4;
+      const canvas = element("canvas");
+      canvas.width = canvas.height = width * scale;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "white"; context.fillRect(0, 0, canvas.width, canvas.height);
+      context.fillStyle = "black";
+      cells.forEach((value, index) => {
+        if (value === 0) context.fillRect(index % width * scale, Math.floor(index / width) * scale, scale, scale);
+      });
+      const image = await new Promise(resolve => canvas.toBlob(resolve));
+      if (!image) throw Error("Could not draw the invitation QR code.");
+      if (disposed) return;
+      qr.src = URL.createObjectURL(image);
+    }
     qr.hidden = false;
-  }, inviteControls);
+  }, inviteActions);
   const revoke = button("Revoke invitation", async () => {
     await client.revokeInvite(inviteLink.value);
-    inviteLink.value = ""; qr.hidden = true; feedback = "Invitation revoked.";
-  }, inviteControls);
+    inviteLink.value = ""; clearQr(); feedback = "Invitation revoked.";
+  }, inviteActions);
+  inviteControls.prepend(inviteActions);
   inviteControls.append(qr);
   const focus = check("Share live reading focus", enabled => client.setLiveFocus(enabled));
   const cue = button("Share current lines", () => client.shareCue(), media);
@@ -125,7 +149,8 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
   const consent = check("Allow my voice to reach party agents", enabled => client.setShareWithAgents(enabled));
   const agent = check("Send consenting participants to my connected agent", enabled => client.setAgentInput(enabled));
   const agentStatus = element("p", "No connected agent adapter. Human voice remains available."); media.append(agentStatus);
-  root.append(status, pinned, entry, inviteControls, chat, media, roster, cues, sketches, collaboration, controls);
+  roomControls.append(media, roster, cues, sketches, collaboration);
+  root.append(status, pinned, entry, controls, inviteControls, chat, roomControls);
 
   function render(state) {
     const inRoom = Boolean(state.room), host = state.room?.host_id === state.member?.id;
@@ -146,7 +171,8 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
     if (roomId !== state.room?.id) {
       roomId = state.room?.id;
       inviteLink.value = "";
-      qr.hidden = true;
+      clearQr();
+      showControls = !tablet;
       draft.value = "";
       title.value = source.value = "";
       pendingMessage = undefined;
@@ -167,7 +193,12 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
     join.textContent = pendingEntry === "join" ? "Joining room…" : "Join room";
     leave.hidden = !inRoom; leave.disabled = busy;
     close.hidden = !inRoom || !host; close.disabled = busy;
-    chat.hidden = !inRoom;
+    chat.hidden = !inRoom || (tablet && showControls);
+    roomControls.hidden = !inRoom || !showControls;
+    if (toggle) {
+      toggle.hidden = !inRoom;
+      toggle.textContent = showControls ? "Back to chat" : "Room controls";
+    }
     sketches.hidden = !inRoom;
     publish.hidden = !host;
     shareSketch.disabled = busy || state.status !== "connected" || !title.value.trim() || !source.value.trim();
@@ -184,7 +215,9 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
     }
     inviteControls.hidden = !inRoom || !host;
     inviteLink.closest("label").hidden = !inviteLink.value;
+    invite.hidden = tablet;
     invite.disabled = copy.disabled = showQr.disabled = busy;
+    revoke.hidden = tablet && !inviteLink.value;
     revoke.disabled = busy || !inviteLink.value;
     showQr.textContent = qr.hidden ? "Show QR" : "Hide QR";
     media.hidden = !inRoom;
@@ -235,5 +268,5 @@ export function mountReviewParty(root, client, { comparison = () => null, clipbo
     cues.hidden = !state.reviewReady;
   }
   const unsubscribe = client.subscribe(render);
-  return { refresh: () => render(client.state()), dispose: unsubscribe };
+  return { dispose() { disposed = true; clearQr(); unsubscribe(); } };
 }

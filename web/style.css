@@ -161,69 +161,7 @@ main:has(#repo-city[data-overview]) #city-hint {
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .city-dialog button { padding: 5px 10px; }
 
-#review-dialog[data-view="party"]:not([data-renderer="bevy"]) {
-  width: min(440px, calc(100% - var(--safe-left) - var(--safe-right) - 32px));
-  max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 32px);
-  padding: clamp(16px, 5vw, 24px);
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-.room-modal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.room-modal-header h2 { margin: 0; font-size: 1.35rem; outline: none; }
-.city-dialog .room-modal-header button { min-width: 44px; font-size: 1.3rem; }
-.room-entry, .room-create, .room-join { display: grid; min-width: 0; }
-.room-entry { gap: 16px; }
-.room-create, .room-join { gap: 8px; }
-.room-create p { margin: 0; color: #a4bac2; }
-.room-join { padding-top: 16px; border-top: 1px solid #26343e; }
-.room-join label, .room-share label { display: grid; gap: 6px; min-width: 0; }
-.room-join input, .room-share input, #review-dialog[data-view="party"] textarea {
-  display: block;
-  width: 100%;
-  min-width: 0;
-  min-height: 44px;
-  padding: 8px 10px;
-  border: 1px solid #41616a;
-  border-radius: 0;
-  color: #e4f2f2;
-  background: #101f27;
-  font: inherit;
-  font-size: 1rem;
-}
-.room-join input::placeholder { color: #a4bac2; }
-#review-dialog[data-view="party"] button { min-height: 44px; }
-#review-dialog[data-view="party"] :is(button, input, textarea):focus-visible {
-  outline: 2px solid #91fbdf;
-  outline-offset: 2px;
-}
-.city-dialog .room-create button:first-of-type {
-  color: #092824;
-  background: #91fbdf;
-  border-color: #91fbdf;
-  font-weight: 650;
-}
-.city-dialog .room-create button:first-of-type:hover { background: #c5fff4; }
-.city-dialog[data-view="party"] button:disabled { opacity: .58; cursor: default; }
-.room-status {
-  min-height: 1.45em;
-  margin: 0 0 6px;
-  color: #a9ddd3;
-  overflow-wrap: anywhere;
-}
-.room-pinned { margin: 0 0 10px; overflow-wrap: anywhere; }
-.room-share {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: start;
-  gap: 8px;
-}
-.room-share :is(h3, label) { flex-basis: 100%; }
-.room-share h3 { margin: 0; font-size: 1rem; }
+#room-invitation-notice { margin: 0; padding: 8px 12px; color: #a9ddd3; }
 
 #start-controls {
   position: absolute;

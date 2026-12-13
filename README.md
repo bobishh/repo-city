@@ -522,7 +522,7 @@ platforms can set `CC_wasm32_unknown_unknown` to a compatible Clang.
 
 ## Talk to a coding agent
 
-On desktop, choose **Settings → Agent provider** in VibePad, then open **Chat**
+On desktop, choose **Settings → Agent provider** in VibePad, then open **Agent**
 to connect to the locally installed Codex, Agy (Antigravity), Grok, or Muse Code CLI.
 On macOS, Repo City prefers Codex bundled with Codex.app or ChatGPT.app, then
 looks on `PATH`. The `ECKY_CODEX_BIN` environment variable can select a specific
@@ -554,7 +554,7 @@ directly to the executable and shows the label in **Settings → Agent provider*
 ```
 
 Sign in to the CLI before connecting. Configured agents receive the current
-checkout's Repo City MCP tools in Chat. Keep IDs stable for saved selections,
+checkout's Repo City MCP tools in **Agent**. Keep IDs stable for saved selections,
 model preferences, and local conversation history.
 
 **Settings → Agent provider → Model → Refresh models** connects the selected CLI and
@@ -605,12 +605,12 @@ connection. City audio pauses for the voice conversation.
 **Antigravity voice** uses [the built-in CLI voice mode](https://antigravity.google/docs/cli/commands/voice/).
 Sign in through `agy` 1.5.0 or later with a Google account that has access to voice.
 Repo City waits for any current ACP turn, then opens the same conversation and
-model in **Chat** using Antigravity's terminal. Complete sign-in or workspace
+model in **Agent** using Antigravity's terminal. Complete sign-in or workspace
 trust prompts there. Repo City runs `/voice live` once the prompt is ready.
-Chat and the HUD show when the call connects. Hide VibePad with **Esc**
+**Agent** and the HUD show when the call connects. Hide VibePad with **Esc**
 and reopen it with **Tab** during the call. While the terminal
 has focus, **Shift+Esc** sends Escape to Antigravity.
-**F5** hangs up while any CLI work continues. Exit the CLI to return to Chat's
+**F5** hangs up while any CLI work continues. Exit the CLI to return to **Agent**'s
 text controls. Spoken turns stay in Antigravity's conversation history.
 
 **Codex voice** requires app-server realtime support. If work is running, Codex waits
@@ -623,14 +623,14 @@ local notes through Repo City’s MCP tools. Focus reports whether the window is
 active; it is not eye tracking. Public tool events with explicit file paths
 draw blue beacons at those buildings, including activity from identified child
 agents. Unresolved activity is not assigned to a guessed building.
-Expand **Agent activity** in Chat to inspect commands, edits, and tool calls as
+Expand **Agent activity** in **Agent** to inspect commands, edits, and tool calls as
 they run. Expand a step and select an available file link to fly to the reported
 line or the start of the file. In **Files**, changed file rows include the
 latest agent action when available. Select **Agent files** to see the files the
 agent touched, including files it read without editing. Select a row with a
 reported line to fly there. Switch to **Live worktree** for files created or
 edited in the current checkout.
-The action history stays in the local session, including when Chat is in a room.
+The action history stays in the local agent session while you use **Rooms**.
 Agent replies display Markdown when the message finishes streaming.
 Paths such as `crates/explorer/build.rs:12` are highlighted inside chat; click
 to fly to that file and source line. Click a local file link to reveal the file
@@ -840,10 +840,12 @@ the city. Local note tools do not publish to GitHub.
 
 ## Cooperative review rooms
 
-Start a room with **Rooms** in the browser or **F3** on desktop. The host can
-copy an invitation link or show its QR code. An invitee can open the link in a
-browser or paste it into **Invitation link** on desktop. Anyone with a valid
-unused invitation can join once. The host can revoke unused invitations.
+Open a city and use **Rooms** in VibePad to start a room. On desktop, **F3**
+opens the room controls directly. The host can copy an invitation link or show
+its QR code. Opening the link in a browser fills **Invitation link** in VibePad
+after a repository opens. On desktop, paste it into the room controls.
+Anyone with a valid unused invitation can join once. The host can revoke
+unused invitations.
 
 The host's client keeps the room open. MetaMesh carries admission, chat, shared
 positions and voice signaling, and can route traffic through its relay. Position
@@ -854,8 +856,8 @@ participant loads source using their own repository access. Use live reading
 focus or share a line cue to let other reviewers jump to a code location.
 Joining suspends automatic comment publication for the session.
 
-**Chat** in VibePad shows messages from the current room. On desktop, the same
-tab opens the local agent conversation when flying solo. The chat board shows
+**Rooms** in VibePad shows messages from the current room. Use **Agent** on
+desktop to talk to the local agent. The chat board shows
 messages in chronological order and follows the latest message while at the bottom.
 Scroll over either board with the wheel or start a swipe on it on touch screens.
 The document board previews the root `README.md` from the
@@ -863,8 +865,8 @@ current revision and displays a staged or shared sketch when available. It
 supports Markdown with repository images and Mermaid flowcharts or sequence
 diagrams. Open a README's building and press **P** for the full document.
 On desktop, `show_sketch` stages Markdown or Mermaid through the local MCP server.
-A room host can choose **Share staged sketch** in Chat, or enter the source on
-the web and choose **Share sketch**.
+A desktop room host can choose **Share staged sketch** in **Rooms**. On the web,
+open **Room controls**, enter the source and choose **Share sketch**.
 
 Voice requires a separate microphone action. Hold **F8** to speak and release to
 stop transmitting. On desktop, **F9** toggles the room microphone and **F5**

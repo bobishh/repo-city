@@ -14,6 +14,8 @@ mod media;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
+pub(super) use native::room_controls_button;
+#[cfg(not(target_arch = "wasm32"))]
 mod native_mesh;
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(dead_code)]

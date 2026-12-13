@@ -18,7 +18,11 @@ export function tabletView(root, identify, images = new Map()) {
       id: `${id}:markdown`, kind: "markdown", text: element.dataset.markdownSource,
       name: element.dataset.markdownPath, before: element.dataset.markdownBefore === "true",
     }, ...[...element.querySelectorAll(".markdown-end")].map(read)] };
-    if (tag === "img") return { id, kind: "image", text: element.alt, source: element.dataset.previewSource ?? element.src, data: images.get(element.dataset.previewSource ?? element.src) ?? "" };
+    if (tag === "img") {
+      const source = element.dataset.previewSource ?? element.src;
+      const size = Number(element.dataset.tabletMaxImageSize);
+      return { id, kind: "image", text: element.alt, source, data: images.get(source) ?? "", ...(size > 0 ? { max_image_size: size } : {}) };
+    }
     if (/^h[1-6]$/.test(tag)) return { id, kind: "heading", text };
     if (element.classList.contains("settings-columns")) return { id, kind: "columns", children: children(element) };
     if (element.classList.contains("reading-limits")) return { id, kind: "row", children: children(element) };

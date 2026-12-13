@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
+import { expectOpen, gpuClick, readTablet, servicePanel } from "./gpu-tablet.mjs";
 
 async function modules(page) {
   for (const name of ["review-party-client.mjs", "review-party-mesh.mjs", "review-party-ui.mjs"]) {
@@ -8,23 +9,28 @@ async function modules(page) {
   }
 }
 
-test("the mobile Rooms dialog creates a room from the start screen and lets the host retry a failure", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 680 });
+test("Rooms opens in VibePad and keeps an invitation until the city opens", async ({ page }, info) => {
+  await page.addInitScript(() => localStorage.setItem("repo-city-guide-v1", "seen"));
+  await page.route("https://api.github.com/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    return route.fulfill({ json: path === "/repos/owner/rooms" ? { default_branch: "main" }
+      : path.includes("/commits/") ? { sha: "b".repeat(40), parents: [] }
+      : path.includes("/git/trees/") ? { tree: [{ path: "README.md", type: "blob", mode: "100644", sha: "b".repeat(40), size: 15 }] }
+      : { content: Buffer.from("# Rooms fixture").toString("base64"), encoding: "base64" } });
+  });
   await page.route("**/review-party-mesh.mjs", route => route.fulfill({
     contentType: "text/javascript",
     body: `
-      export function invitationQr() {}
+      export async function invitationQr(link) {
+        const module = await import("/mesh/room_host.js");
+        await module.default();
+        return module.invitationQr(link);
+      }
       export async function openMeshRoom({comparison, invitation}) {
-        if (comparison || invitation) throw Error("Expected an unpinned room.");
-        await new Promise((resolve, reject) => {
-          window.finishRoomRequest = success => {
-            delete window.finishRoomRequest;
-            if (success) resolve();
-            else reject(Error("Relay unavailable."));
-          };
-        });
+        if (comparison || !invitation?.endsWith("#room=fixture")) throw Error("Expected invitation.");
+        if (!window.retryRoom) { window.retryRoom = true; throw Error("Relay unavailable."); }
         return {
-          manifest: {room:{id:"mobile-room",host_id:"1"},member:{id:"1",login:"Host"}},
+          manifest: {room:{id:"room",host_id:"1"},member:{id:"1",login:"Host"}},
           async close() {},
           async openEvents() {
             return {async send() {}, async invite() { return {invite_url:location.origin + "/#room=fixture"}; }, async close() {}};
@@ -33,42 +39,36 @@ test("the mobile Rooms dialog creates a room from the start screen and lets the 
       }`,
   }));
   await page.goto("/");
-  await page.getByRole("button", { name: "Rooms", exact: true }).click();
-  const rooms = page.getByRole("dialog", { name: "Rooms" });
-  await expect(rooms.getByRole("button", { name: "Close rooms" })).toBeVisible();
-  const invitation = rooms.getByLabel("Invitation link");
-  await expect(invitation).toBeVisible();
-  await expect(rooms.getByRole("button", { name: "Join room", exact: true })).toBeDisabled();
-  expect((await invitation.boundingBox()).width).toBeGreaterThan(270);
-
-  const create = rooms.getByRole("button", { name: "Create room", exact: true });
-  const status = rooms.getByRole("status").first();
-  await create.click();
-  await expect(status).toHaveText("Connecting…");
-  await expect(rooms.getByRole("button", { name: "Creating room…", exact: true })).toBeDisabled();
-  await page.waitForFunction(() => window.finishRoomRequest);
-  await page.evaluate(() => window.finishRoomRequest(false));
-  await expect(status).toContainText("Relay unavailable.");
-  await create.click();
-  await expect(status).toHaveText("Connecting…");
-  await page.waitForFunction(() => window.finishRoomRequest);
-  await page.evaluate(() => window.finishRoomRequest(true));
-  await expect(status).toHaveText("Connected");
-  await expect(invitation).toBeHidden();
-  await rooms.getByRole("button", { name: "Create invitation", exact: true }).click();
-  await expect(rooms.getByLabel("Share invitation")).toHaveValue(/#room=fixture$/);
-  await rooms.getByRole("button", { name: "Close rooms" }).click();
-  await expect(rooms).toBeHidden();
-  await page.getByRole("button", { name: "Rooms", exact: true }).click();
-  await expect(status).toHaveText("Connected");
-  await rooms.getByRole("button", { name: "Leave room", exact: true }).click();
-  await rooms.getByRole("button", { name: "Close rooms" }).click();
-
+  await expect(page.getByRole("button", { name: "Rooms", exact: true })).toHaveCount(0);
   const link = new URL("/#room=fixture", page.url()).href;
   await page.goto(link);
-  await expect(invitation).toHaveValue(link);
-  await expect(rooms.getByRole("button", { name: "Join room", exact: true })).toBeEnabled();
-  expect(new URL(page.url()).hash).toBe("");
+  await expect(page.getByText("Open a repository to join the room in VibePad.")).toBeVisible();
+  await expect(page.locator("#review-dialog")).not.toHaveAttribute("open", "");
+
+  await page.goto("/?repo=owner%2Frooms");
+  await expect(page.locator("#start-screen")).toBeHidden({ timeout: 90_000 });
+  await expectOpen(page, "Rooms");
+  const rooms = servicePanel(page);
+  await expect(rooms.locator(".vibepad-tabs button[aria-pressed=true]")).toHaveText("Rooms");
+  await expect(rooms.getByLabel("Invitation link")).toHaveValue(link);
+  const join = rooms.getByRole("button", { name: "Join room", exact: true, includeHidden: true });
+  await gpuClick(page, join);
+  await expect(rooms.getByRole("status", { includeHidden: true }).first()).toContainText("Relay unavailable.");
+  await gpuClick(page, join);
+  await expect(rooms.getByRole("status", { includeHidden: true }).first()).toHaveText("Connected");
+  await expect.poll(async () => JSON.stringify((await readTablet(page))?.nodes)).not.toContain("Sketch title");
+  await page.screenshot({path: info.outputPath("vibepad-rooms.png")});
+  await gpuClick(page, rooms.getByRole("button", { name: "Show QR", exact: true, includeHidden: true }));
+  const qr = rooms.getByRole("img", { name: "Room invitation QR code", includeHidden: true });
+  await expect(qr).toHaveAttribute("src", /^blob:/);
+  await expect.poll(async () => JSON.stringify((await readTablet(page))?.nodes))
+    .toMatch(/"kind":"image","text":"Room invitation QR code","source":"blob:[^"]+","data":"iVBOR[^"]+","max_image_size":240/);
+  await page.screenshot({path: info.outputPath("vibepad-rooms-qr.png")});
+  await gpuClick(page, rooms.getByRole("button", { name: "Hide QR", exact: true, includeHidden: true }));
+  await gpuClick(page, rooms.getByRole("button", { name: "Room controls", exact: true, includeHidden: true }));
+  await expect.poll(async () => JSON.stringify((await readTablet(page))?.nodes)).toContain("Sketch title");
+  await gpuClick(page, rooms.getByRole("button", { name: "Back to chat", exact: true, includeHidden: true }));
+  await expect.poll(async () => JSON.stringify((await readTablet(page))?.nodes)).toContain("Room message");
 });
 
 test("a relay timeout retains its error while the MetaMesh node is still borrowed", async ({ page }) => {

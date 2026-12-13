@@ -170,6 +170,7 @@ enum Task {
 }
 #[derive(Component, Clone, Copy)]
 enum Action {
+    OpenControls,
     Create,
     CreateReview,
     ShowQr,
@@ -215,6 +216,15 @@ impl native_panel::Actions<Action> for Party {
 
 pub(super) fn register(app: &mut App) {
     app.add_systems(Update, update.before(project));
+}
+
+pub(in super::super) fn room_controls_button(parent: &mut ChildSpawnerCommands) -> Entity {
+    native_panel::button::<_, Party>(
+        parent,
+        "Room controls",
+        native_panel::INK,
+        Action::OpenControls,
+    )
 }
 
 fn enter_room(
@@ -582,6 +592,7 @@ pub(super) fn update(
     let follow_key_changed = *last_follow_key != Some(agent.follow_key());
     *last_follow_key = Some(agent.follow_key());
     let toggle = keys.just_pressed(KeyCode::F3);
+    let mut open_controls = false;
     let result = party
         .native
         .pending
@@ -829,6 +840,7 @@ pub(super) fn update(
     if let Some(action) = party.native.action.take() {
         redraw = true;
         match action {
+            Action::OpenControls => open_controls = true,
             Action::Dismiss => {
                 if let Some(panel) = party.native.panel.take() {
                     native_panel::close(&mut commands, panel, &mut focus, &parents);
@@ -1220,7 +1232,9 @@ pub(super) fn update(
         if let Some(panel) = party.native.panel.take() {
             native_panel::close(&mut commands, panel, &mut focus, &parents);
         }
-    } else if (redraw || follow_key_changed) && (toggle || party.native.panel.is_some()) {
+    } else if (redraw || follow_key_changed)
+        && (toggle || open_controls || party.native.panel.is_some())
+    {
         let panel = if let Some(panel) = party.native.panel {
             native_panel::refresh_tablet(&mut commands, panel, "Review party · F3");
             panel
@@ -1294,7 +1308,7 @@ pub(super) fn update(
                     native_panel::button::<_, Party>(parent, "Close room", native_panel::INK, Action::Close);
                 }
             }
-            native_panel::button::<_, Party>(parent, "Back to city", native_panel::INK, Action::Dismiss);
+            native_panel::button::<_, Party>(parent, "Close controls", native_panel::INK, Action::Dismiss);
         });
         if let Ok(mut pilot) = camera.single_mut() {
             pilot.captured = false;
