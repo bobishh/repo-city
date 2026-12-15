@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 
 use super::*;
 
@@ -38,7 +38,7 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
-#[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum LocalState {
     Unread,
@@ -62,6 +62,14 @@ impl LocalState {
             Self::Addressed => "addressed",
         }
     }
+
+    fn from_storage(value: &str) -> Self {
+        match value {
+            "read" => Self::Read,
+            "addressed" => Self::Addressed,
+            _ => Self::Unread,
+        }
+    }
 }
 
 pub(super) fn states(scope: &str) -> Result<HashMap<String, LocalState>, String> {
@@ -80,12 +88,7 @@ fn states_in(db: &Connection, scope: &str) -> Result<HashMap<String, LocalState>
     let mut result = HashMap::new();
     for entry in entries {
         let (id, value) = entry.map_err(|error| error.to_string())?;
-        let state = match value.as_str() {
-            "read" => LocalState::Read,
-            "addressed" => LocalState::Addressed,
-            _ => LocalState::Unread,
-        };
-        result.insert(id, state);
+        result.insert(id, LocalState::from_storage(&value));
     }
     Ok(result)
 }
@@ -120,34 +123,50 @@ pub(super) fn is_local_note(note: &Note) -> bool {
 }
 
 pub(super) fn local_notes(scope: &str) -> Result<Vec<(Note, LocalState)>, String> {
-    notes_in(&open()?, scope)
+    list_local_notes(scope, None)
 }
 
-fn notes_in(db: &Connection, scope: &str) -> Result<Vec<(Note, LocalState)>, String> {
-    let states = states_in(db, scope)?;
+pub(super) fn list_local_notes(
+    scope: &str,
+    ids: Option<&HashSet<&str>>,
+) -> Result<Vec<(Note, LocalState)>, String> {
+    notes_in(&open()?, scope, ids)
+}
+
+fn notes_in(
+    db: &Connection,
+    scope: &str,
+    ids: Option<&HashSet<&str>>,
+) -> Result<Vec<(Note, LocalState)>, String> {
     let mut query = db
         .prepare(
-            "SELECT r.payload, c.sequence FROM review AS r
+            "SELECT r.payload, c.sequence, s.state FROM review AS r
              LEFT JOIN note_creation AS c ON c.scope = r.scope AND c.id = r.id
+             LEFT JOIN note_states AS s ON s.scope = r.scope AND s.id = r.id
              WHERE r.scope = ?1 AND r.id != 'palette' ORDER BY r.id",
         )
         .map_err(|error| error.to_string())?;
     let payloads = query
         .query_map([scope], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
         })
         .map_err(|error| error.to_string())?;
     let mut notes = Vec::new();
     let mut seen = HashSet::new();
     for payload in payloads {
-        let (payload, sequence) = payload.map_err(|error| error.to_string())?;
+        let (payload, sequence, state) = payload.map_err(|error| error.to_string())?;
         if let Ok(note) = serde_json::from_str::<Note>(&payload)
             && is_local_note(&note)
+            && ids.is_none_or(|ids| ids.contains(note.id.as_str()))
         {
             let key =
                 serde_json::to_string(&note.duplicate_key()).map_err(|error| error.to_string())?;
             if seen.insert(key) {
-                let state = states.get(&note.id).copied().unwrap_or(LocalState::Unread);
+                let state = LocalState::from_storage(state.as_deref().unwrap_or_default());
                 notes.push((note, state, sequence));
             }
         }
@@ -165,7 +184,30 @@ fn notes_in(db: &Connection, scope: &str) -> Result<Vec<(Note, LocalState)>, Str
 }
 
 pub(super) fn load(scope: &str) -> Result<Payload, String> {
-    let db = open()?;
+    load_in(&mut open()?, scope)
+}
+
+fn load_in(db: &mut Connection, scope: &str) -> Result<Payload, String> {
+    // Reserve the writer lock before deciding which drafts are duplicates.
+    let transaction = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
+    let mut result = read_payload(&transaction, scope)?;
+    let duplicates = duplicate_drafts(&result.notes);
+    for id in &duplicates {
+        transaction
+            .execute(
+                "DELETE FROM review WHERE scope = ?1 AND id = ?2",
+                params![scope, id],
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    transaction.commit().map_err(|error| error.to_string())?;
+    result.notes.retain(|note| !duplicates.contains(&note.id));
+    Ok(result)
+}
+
+fn read_payload(db: &Connection, scope: &str) -> Result<Payload, String> {
     let mut statement = db
         .prepare("SELECT id, payload FROM review WHERE scope = ?1 ORDER BY id")
         .map_err(|e| e.to_string())?;
@@ -189,22 +231,6 @@ pub(super) fn load(scope: &str) -> Result<Payload, String> {
         } else if let Ok(note) = serde_json::from_str(&value) {
             result.notes.push(note);
         }
-    }
-    let duplicates = duplicate_drafts(&result.notes);
-    if !duplicates.is_empty() {
-        let transaction = db
-            .unchecked_transaction()
-            .map_err(|error| error.to_string())?;
-        for id in &duplicates {
-            transaction
-                .execute(
-                    "DELETE FROM review WHERE scope = ?1 AND id = ?2",
-                    params![scope, id],
-                )
-                .map_err(|error| error.to_string())?;
-        }
-        transaction.commit().map_err(|error| error.to_string())?;
-        result.notes.retain(|note| !duplicates.contains(&note.id));
     }
     Ok(result)
 }
@@ -233,9 +259,8 @@ fn create_note_in(db: &Connection, scope: &str, note: &Note) -> Result<LocalStat
     if !is_local_note(note) {
         return Err("The note must be a private local annotation.".into());
     }
-    let transaction =
-        rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| error.to_string())?;
+    let transaction = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
     let payload = serde_json::to_string(note).map_err(|error| error.to_string())?;
     let inserted = transaction
         .execute(
@@ -297,6 +322,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn draft_cleanup_waits_for_an_edit_and_preserves_its_new_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notes.sqlite3");
+        let mut reader = Connection::open(&path).unwrap();
+        let mut writer = Connection::open(&path).unwrap();
+        reader.execute_batch("PRAGMA journal_mode = WAL").unwrap();
+        initialize(&reader).unwrap();
+        initialize(&writer).unwrap();
+        reader.busy_timeout(std::time::Duration::ZERO).unwrap();
+
+        let mut note = Note {
+            id: "original".into(),
+            revision: "commit".into(),
+            baseline: None,
+            source_blob: None,
+            anchor: Anchor {
+                path: "src/file.rs".into(),
+                before: false,
+                start: 1,
+                end: 1,
+            },
+            preset: defaults()[0].clone().unwrap(),
+            text: "Matching draft.".into(),
+            published: None,
+            remote: false,
+            resolved: None,
+            attention: false,
+        };
+        // Given two duplicates, an editor changes one in an uncommitted transaction.
+        for id in ["original", "parallel-edit", "redundant"] {
+            note.id = id.into();
+            create_note_in(&writer, "checkout", &note).unwrap();
+        }
+        let edit = writer.transaction().unwrap();
+        note.id = "parallel-edit".into();
+        note.text = "Changed by the editor.".into();
+        edit.execute(
+            "UPDATE review SET payload = ?1 WHERE scope = 'checkout' AND id = ?2",
+            params![serde_json::to_string(&note).unwrap(), note.id],
+        )
+        .unwrap();
+
+        // When cleanup runs, it needs the writer lock even though the old rows are readable.
+        assert_eq!(
+            duplicate_drafts(&read_payload(&reader, "checkout").unwrap().notes).len(),
+            2
+        );
+        assert!(load_in(&mut reader, "checkout").is_err());
+        assert!(load_in(&mut reader, "empty-checkout").is_err());
+        edit.commit().unwrap();
+
+        // Then the committed edit survives and the remaining duplicate is removed.
+        let result = load_in(&mut reader, "checkout").unwrap();
+        assert_eq!(result.notes.len(), 2);
+        assert_eq!(result.notes[1].id, note.id);
+        assert_eq!(result.notes[1].text, note.text);
+        assert_eq!(read_payload(&writer, "checkout").unwrap().notes.len(), 2);
+    }
+
+    #[test]
     fn local_commit_notes_are_listed_and_addressed_without_touching_remote_notes() {
         // Given a checkout with notes on a commit, a worktree, and GitHub discussions.
         let db = Connection::open_in_memory().unwrap();
@@ -354,7 +439,7 @@ mod tests {
             .unwrap();
         }
         // When MCP reads local notes, both local snapshot kinds remain available.
-        let notes = notes_in(&db, "checkout").unwrap();
+        let notes = notes_in(&db, "checkout", None).unwrap();
         assert_eq!(
             notes
                 .iter()
@@ -362,17 +447,17 @@ mod tests {
                 .collect::<Vec<_>>(),
             [live.id.as_str(), committed.id.as_str(), legacy.id.as_str()],
         );
-        assert!(notes_in(&db, "another-checkout").unwrap().is_empty());
+        assert!(notes_in(&db, "another-checkout", None).unwrap().is_empty());
         create_note_in(&db, "checkout", &committed).unwrap();
         let mut collision = committed.clone();
         collision.text = "different".into();
         assert!(create_note_in(&db, "checkout", &collision).is_err());
-        assert_eq!(notes_in(&db, "checkout").unwrap().len(), 3);
+        assert_eq!(notes_in(&db, "checkout", None).unwrap().len(), 3);
         // Then status updates apply to the commit note, never a remote discussion.
         mark_in(&db, "checkout", &committed.id, LocalState::Addressed).unwrap();
-        assert_eq!(notes_in(&db, "checkout").unwrap()[0].0.id, live.id);
+        assert_eq!(notes_in(&db, "checkout", None).unwrap()[0].0.id, live.id);
         assert!(
-            notes_in(&db, "checkout")
+            notes_in(&db, "checkout", None)
                 .unwrap()
                 .iter()
                 .any(|(note, state)| note.id == committed.id && *state == LocalState::Addressed)
@@ -417,13 +502,13 @@ mod tests {
         let mut collision = note.clone();
         collision.anchor.end = 3;
         assert!(create_note_in(&db, "one", &collision).is_err());
-        let stored = notes_in(&db, "one").unwrap();
+        let stored = notes_in(&db, "one", None).unwrap();
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].0.anchor.end, 2);
         assert_eq!(stored[0].1, LocalState::Addressed);
         // Then another checkout can reuse the id without affecting the first.
         create_note_in(&db, "two", &collision).unwrap();
-        assert_eq!(notes_in(&db, "two").unwrap()[0].0.anchor.end, 3);
+        assert_eq!(notes_in(&db, "two", None).unwrap()[0].0.anchor.end, 3);
         assert_eq!(
             states_in(&db, "one").unwrap()[&note.id],
             LocalState::Addressed
@@ -432,7 +517,7 @@ mod tests {
         remote.id = "remote".into();
         remote.remote = true;
         assert!(create_note_in(&db, "one", &remote).is_err());
-        assert_eq!(notes_in(&db, "one").unwrap().len(), 1);
+        assert_eq!(notes_in(&db, "one", None).unwrap().len(), 1);
     }
 
     #[test]

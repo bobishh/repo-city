@@ -1,5 +1,6 @@
 //! Local MCP access to a single checkout's review annotations.
 use std::{
+    collections::{HashMap, HashSet},
     io::{self, BufRead, Write},
     path::Path,
 };
@@ -10,14 +11,23 @@ use serde_json::{Value, json};
 use super::super::{agent_navigation, feature_construction, focus_context, review_party};
 use super::native::{self, LocalState};
 
+#[derive(PartialEq, Eq, Hash)]
+struct NoteFilter {
+    path: Option<String>,
+    state: Option<LocalState>,
+}
+
+type NotePages = HashMap<NoteFilter, Vec<String>>;
+
 pub(crate) fn serve(root: &Path) -> Result<(), String> {
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let scope = root.to_str().ok_or("The repository path is not UTF-8.")?;
     let mut output = io::stdout().lock();
+    let mut pages = NotePages::new();
     for line in io::stdin().lock().lines() {
         let line = line.map_err(|error| error.to_string())?;
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(request) => respond(scope, &request),
+            Ok(request) => respond(scope, &request, &mut pages),
             Err(_) => Some(error(Value::Null, -32700, "Invalid JSON.")),
         };
         if let Some(reply) = reply {
@@ -33,7 +43,7 @@ fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":code, "message":message}})
 }
 
-fn respond(scope: &str, request: &Value) -> Option<Value> {
+fn respond(scope: &str, request: &Value, pages: &mut NotePages) -> Option<Value> {
     let id = request.get("id")?.clone();
     if request["jsonrpc"] != "2.0" {
         return Some(error(id, -32600, "Invalid JSON-RPC request."));
@@ -77,7 +87,7 @@ fn respond(scope: &str, request: &Value) -> Option<Value> {
                 "inputSchema":{"type":"object","properties":{
                     "path":{"type":"string","description":"Exact repository-relative file path."},
                     "state":{"type":"string","enum":["unread","read","addressed"]},
-                    "offset":{"type":"integer","minimum":0,"default":0}
+                    "offset":{"type":"integer","minimum":0,"default":0,"description":"Use next_offset with the same filters and MCP session. Zero starts a fresh listing."}
                 },"additionalProperties":false},
                 "annotations":{"readOnlyHint":true,"openWorldHint":false}
             },
@@ -156,7 +166,7 @@ fn respond(scope: &str, request: &Value) -> Option<Value> {
         ]}),
         "tools/call" => {
             let params = &request["params"];
-            match run_tool(scope, params) {
+            match run_tool(scope, params, pages) {
                 Ok(value) => json!({
                     "content":[{"type":"text","text":value.to_string()}],
                     "structuredContent":value, "isError":false
@@ -169,7 +179,7 @@ fn respond(scope: &str, request: &Value) -> Option<Value> {
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
-fn run_tool(scope: &str, params: &Value) -> Result<Value, String> {
+fn run_tool(scope: &str, params: &Value, pages: &mut NotePages) -> Result<Value, String> {
     let args = &params["arguments"];
     let state = if let Some(value) = args.get("state") {
         Some(
@@ -184,27 +194,12 @@ fn run_tool(scope: &str, params: &Value) -> Result<Value, String> {
         Some("publish_room_change") => review_party::request_worktree_update(scope, true),
         Some("accept_room_update") => review_party::request_worktree_update(scope, false),
         Some("list_notes") => {
-            let path = args["path"].as_str();
+            let filter = NoteFilter {
+                path: args["path"].as_str().map(str::to_owned),
+                state,
+            };
             let offset = args["offset"].as_u64().unwrap_or(0) as usize;
-            let mut matches = native::local_notes(scope)?
-                .into_iter()
-                .filter(|(note, current)| {
-                    path.is_none_or(|path| note.anchor.path == path)
-                        && state.is_none_or(|state| state == *current)
-                })
-                .skip(offset);
-            let notes = matches
-                .by_ref()
-                .take(50)
-                .map(|(note, state)| {
-                    json!({"id":note.id, "anchor":note.anchor, "revision":note.revision, "baseline":note.baseline,
-                    "paint":note.preset.label, "text":note.comment(), "state":state,"source_blob":note.source_blob})
-                })
-                .collect::<Vec<_>>();
-            let next = matches.next().map(|_| offset + notes.len());
-            Ok(
-                json!({"repository":scope, "notes":notes, "next_offset":next, "focus":focus_context::read(scope)}),
-            )
+            list_notes(scope, pages, filter, offset)
         }
         Some("get_focus") => Ok(json!({"repository":scope,"focus":focus_context::read(scope)})),
         Some("create_note") => {
@@ -278,6 +273,64 @@ fn run_tool(scope: &str, params: &Value) -> Result<Value, String> {
         }
         _ => Err("Unknown Repo City tool.".into()),
     }
+}
+
+fn list_notes(
+    scope: &str,
+    pages: &mut NotePages,
+    filter: NoteFilter,
+    offset: usize,
+) -> Result<Value, String> {
+    let prior = pages.get(&filter).filter(|_| offset != 0);
+    // Keep the original order while reading the surviving, currently visible notes.
+    let ids = prior.map(|order| order.iter().map(String::as_str).collect::<HashSet<_>>());
+    let matching = native::list_local_notes(scope, ids.as_ref())?
+        .into_iter()
+        .filter(|(note, state)| {
+            filter
+                .path
+                .as_deref()
+                .is_none_or(|path| note.anchor.path == path)
+                && filter.state.is_none_or(|expected| *state == expected)
+        })
+        .collect::<Vec<_>>();
+    let fresh = prior.is_none().then(|| {
+        matching
+            .iter()
+            .map(|(note, _)| note.id.clone())
+            .collect::<Vec<_>>()
+    });
+    let order = prior.or(fresh.as_ref()).expect("note listing order");
+    let by_id = matching
+        .iter()
+        .map(|entry| (entry.0.id.as_str(), entry))
+        .collect::<HashMap<_, _>>();
+    let mut remaining = order
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .filter_map(|(index, id)| by_id.get(id.as_str()).map(|entry| (index, *entry)));
+    let mut resume_at = offset;
+    let notes = remaining
+        .by_ref()
+        .take(50)
+        .map(|(index, (note, state))| {
+            resume_at = index + 1;
+            json!({"id":note.id, "anchor":note.anchor, "revision":note.revision, "baseline":note.baseline,
+                "paint":note.preset.label, "text":note.comment(), "state":state,"source_blob":note.source_blob})
+        })
+        .collect::<Vec<_>>();
+    let next = remaining.next().map(|_| resume_at);
+    if let Some(order) = fresh {
+        if next.is_some() {
+            pages.insert(filter, order);
+        } else {
+            pages.remove(&filter);
+        }
+    }
+    Ok(json!({
+        "repository":scope, "notes":notes, "next_offset":next, "focus":focus_context::read(scope)
+    }))
 }
 
 #[derive(Deserialize)]
@@ -377,6 +430,7 @@ mod tests {
                 "/nonexistent-checkout",
                 &json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":"clear_feature","arguments":arguments}}),
+                &mut NotePages::new(),
             )
             .unwrap();
             assert_eq!(reply["result"]["isError"], true);
@@ -393,6 +447,7 @@ mod tests {
         let reply = respond(
             "/nonexistent-checkout",
             &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+            &mut NotePages::new(),
         )
         .unwrap();
         let names = reply["result"]["tools"]
@@ -408,7 +463,7 @@ mod tests {
         assert!(names.contains(&"show_sketch"));
         assert!(names.contains(&"propose_navigation"));
         assert!(names.contains(&"clear_feature"));
-        let reply = respond("/nonexistent-checkout", &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_focus","arguments":{}}})).unwrap();
+        let reply = respond("/nonexistent-checkout", &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_focus","arguments":{}}}), &mut NotePages::new()).unwrap();
         assert_eq!(reply["result"]["isError"], false);
         assert_eq!(reply["result"]["structuredContent"]["focus"]["live"], false);
     }
@@ -600,6 +655,7 @@ mod tests {
             let error = run_tool(
                 "/nonexistent-checkout",
                 &json!({"name":"create_note", "arguments":invalid}),
+                &mut NotePages::new(),
             )
             .unwrap_err();
             assert!(
@@ -612,7 +668,7 @@ mod tests {
     #[test]
     fn navigation_reports_missing_windows_and_rejects_escape_paths() {
         for path in ["src/main.rs", "../secrets"] {
-            let reply = respond("/nonexistent-checkout", &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"propose_navigation","arguments":{"path":path}}})).unwrap();
+            let reply = respond("/nonexistent-checkout", &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"propose_navigation","arguments":{"path":path}}}), &mut NotePages::new()).unwrap();
             assert_eq!(reply["result"]["isError"], true);
         }
     }
