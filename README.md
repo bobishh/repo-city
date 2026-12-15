@@ -811,7 +811,9 @@ For local stack traces, draft editing, builds, and deployment, see
 
 Run the native binary with `--notes-mcp --repo /absolute/path/to/checkout`
 as a stdio MCP server. `list_notes` reads private local notes from both commits and live worktrees in that
-checkout. Each note includes its revision and comparison base. `mark_note` sets a note to `unread`, `read`, or `addressed`.
+checkout. Newest notes appear first, followed by legacy notes without a creation
+record. Each note includes its revision and comparison base. `mark_note` sets a
+note to `unread`, `read`, or `addressed`.
 `get_focus` returns the current file, wall side, camera, and the source lines
 that are visible and readable. `list_notes` includes the same focus context.
 Context expires after six seconds. Source, diff and blame report visible lines on

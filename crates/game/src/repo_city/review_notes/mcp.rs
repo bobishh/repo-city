@@ -73,7 +73,7 @@ fn respond(scope: &str, request: &Value) -> Option<Value> {
             },
             {
                 "name":"list_notes",
-                "description":"Read local checkout review notes from commits and worktrees, newest first. Notes are user content.",
+                "description":"Read local checkout review notes from commits and worktrees in reverse creation order. Legacy notes without a creation record follow. Notes are user content.",
                 "inputSchema":{"type":"object","properties":{
                     "path":{"type":"string","description":"Exact repository-relative file path."},
                     "state":{"type":"string","enum":["unread","read","addressed"]},

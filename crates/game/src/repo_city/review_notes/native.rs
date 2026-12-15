@@ -24,7 +24,16 @@ pub(super) fn initialize(db: &Connection) -> Result<(), String> {
          CREATE TABLE IF NOT EXISTS note_states (
             scope TEXT NOT NULL, id TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY(scope, id),
             FOREIGN KEY(scope, id) REFERENCES review(scope, id) ON DELETE CASCADE
-         ) WITHOUT ROWID;",
+         ) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS note_creation (
+            sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, id TEXT NOT NULL, UNIQUE(scope, id),
+            FOREIGN KEY(scope, id) REFERENCES review(scope, id) ON DELETE CASCADE
+         );
+         CREATE TRIGGER IF NOT EXISTS record_note_creation AFTER INSERT ON review
+         WHEN NEW.id != 'palette'
+         BEGIN
+            INSERT INTO note_creation(scope, id) VALUES (NEW.scope, NEW.id);
+         END;",
     )
     .map_err(|error| error.to_string())
 }
@@ -117,15 +126,21 @@ pub(super) fn local_notes(scope: &str) -> Result<Vec<(Note, LocalState)>, String
 fn notes_in(db: &Connection, scope: &str) -> Result<Vec<(Note, LocalState)>, String> {
     let states = states_in(db, scope)?;
     let mut query = db
-        .prepare("SELECT payload FROM review WHERE scope = ?1 AND id != 'palette' ORDER BY id")
+        .prepare(
+            "SELECT r.payload, c.sequence FROM review AS r
+             LEFT JOIN note_creation AS c ON c.scope = r.scope AND c.id = r.id
+             WHERE r.scope = ?1 AND r.id != 'palette' ORDER BY r.id",
+        )
         .map_err(|error| error.to_string())?;
     let payloads = query
-        .query_map([scope], |row| row.get::<_, String>(0))
+        .query_map([scope], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+        })
         .map_err(|error| error.to_string())?;
     let mut notes = Vec::new();
     let mut seen = HashSet::new();
     for payload in payloads {
-        let payload = payload.map_err(|error| error.to_string())?;
+        let (payload, sequence) = payload.map_err(|error| error.to_string())?;
         if let Ok(note) = serde_json::from_str::<Note>(&payload)
             && is_local_note(&note)
         {
@@ -133,12 +148,20 @@ fn notes_in(db: &Connection, scope: &str) -> Result<Vec<(Note, LocalState)>, Str
                 serde_json::to_string(&note.duplicate_key()).map_err(|error| error.to_string())?;
             if seen.insert(key) {
                 let state = states.get(&note.id).copied().unwrap_or(LocalState::Unread);
-                notes.push((note, state));
+                notes.push((note, state, sequence));
             }
         }
     }
-    notes.reverse();
-    Ok(notes)
+    // Older rows have no creation record. Preserve their former order behind newly recorded notes.
+    notes.sort_unstable_by(|(left, _, left_sequence), (right, _, right_sequence)| {
+        right_sequence
+            .cmp(left_sequence)
+            .then_with(|| right.id.cmp(&left.id))
+    });
+    Ok(notes
+        .into_iter()
+        .map(|(note, state, _)| (note, state))
+        .collect())
 }
 
 pub(super) fn load(scope: &str) -> Result<Payload, String> {
@@ -277,9 +300,14 @@ mod tests {
     fn local_commit_notes_are_listed_and_addressed_without_touching_remote_notes() {
         // Given a checkout with notes on a commit, a worktree, and GitHub discussions.
         let db = Connection::open_in_memory().unwrap();
-        initialize(&db).unwrap();
+        db.execute_batch(
+            "CREATE TABLE review (
+                scope TEXT NOT NULL, id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope, id)
+             ) WITHOUT ROWID;",
+        )
+        .unwrap();
         let committed = Note {
-            id: "commit-note".into(),
+            id: "z-commit-note".into(),
             revision: "c9f6281fe853f3fe34546039440b38e16bc734d4".into(),
             baseline: Some("base".into()),
             source_blob: None,
@@ -297,8 +325,21 @@ mod tests {
             attention: false,
         };
         let mut live = committed.clone();
-        live.id = "live-note".into();
+        live.id = "a-live-note".into();
         live.revision = "worktree:base".into();
+        let mut legacy = committed.clone();
+        legacy.id = "zz-legacy-note".into();
+        legacy.text = "Saved before creation order was tracked.".into();
+        db.execute(
+            "INSERT INTO review VALUES (?1, ?2, ?3)",
+            params![
+                "checkout",
+                legacy.id,
+                serde_json::to_string(&legacy).unwrap()
+            ],
+        )
+        .unwrap();
+        initialize(&db).unwrap();
         let mut remote = committed.clone();
         remote.id = "remote-note".into();
         remote.remote = true;
@@ -314,16 +355,22 @@ mod tests {
         }
         // When MCP reads local notes, both local snapshot kinds remain available.
         let notes = notes_in(&db, "checkout").unwrap();
-        assert_eq!(notes.len(), 2);
-        assert!(notes.iter().any(|(note, _)| note.id == committed.id));
+        assert_eq!(
+            notes
+                .iter()
+                .map(|(note, _)| note.id.as_str())
+                .collect::<Vec<_>>(),
+            [live.id.as_str(), committed.id.as_str(), legacy.id.as_str()],
+        );
         assert!(notes_in(&db, "another-checkout").unwrap().is_empty());
         create_note_in(&db, "checkout", &committed).unwrap();
         let mut collision = committed.clone();
         collision.text = "different".into();
         assert!(create_note_in(&db, "checkout", &collision).is_err());
-        assert_eq!(notes_in(&db, "checkout").unwrap().len(), 2);
+        assert_eq!(notes_in(&db, "checkout").unwrap().len(), 3);
         // Then status updates apply to the commit note, never a remote discussion.
         mark_in(&db, "checkout", &committed.id, LocalState::Addressed).unwrap();
+        assert_eq!(notes_in(&db, "checkout").unwrap()[0].0.id, live.id);
         assert!(
             notes_in(&db, "checkout")
                 .unwrap()
