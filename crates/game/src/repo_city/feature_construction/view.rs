@@ -8,6 +8,7 @@ use world_set::city_highlight::task_color;
 
 const MUTED: Color = Color::srgb_u8(153, 182, 191);
 const ALERT: Color = Color::srgb_u8(254, 166, 112);
+const ACTIVE_BG: Color = Color::srgb_u8(23, 79, 87);
 
 #[derive(Component)]
 pub(crate) struct Form {
@@ -18,7 +19,7 @@ pub(crate) struct Form {
     body: Entity,
     summary: Entity,
     activity: Entity,
-    drawn: Option<(u64, Option<Details>)>,
+    drawn: Option<(u64, Option<Details>, roles::FeatureRole, &'static str)>,
     activity_drawn: Option<(u64, u64, Option<u64>, bool)>,
     controls_version: Option<u64>,
     controls_tab: i32,
@@ -32,10 +33,12 @@ pub(super) struct PanelState {
     draft: String,
     composing: bool,
     expanded: Option<Details>,
+    selected_role: roles::FeatureRole,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Details {
+    Roles,
     Goal,
     Constraints,
     Agents,
@@ -57,6 +60,14 @@ pub(crate) enum Action {
     Inspect(u64),
     Details(Details),
     Permission(bool),
+    SelectRole(roles::FeatureRole),
+    RoleDefault(roles::FeatureRole),
+    RoleProvider(roles::FeatureRole, usize),
+    RoleRefresh(roles::FeatureRole),
+    RoleModelDefault(roles::FeatureRole),
+    RoleModel(roles::FeatureRole, usize),
+    RoleEffortDefault(roles::FeatureRole),
+    RoleEffort(roles::FeatureRole, usize),
 }
 
 impl native_panel::Actions<Action> for Construction {
@@ -203,6 +214,9 @@ pub(crate) fn update(
         state.action = None;
     }
     state.notifications();
+    if state.role_catalogs.sync_from_session(&agent) | state.role_catalogs.poll() {
+        state.changed();
+    }
     let now = time.elapsed_secs_f64();
     let mut cleared = false;
     if state.checkout.is_some() && now >= state.next_mcp {
@@ -319,11 +333,123 @@ pub(crate) fn update(
             Action::Details(details) => {
                 let expanded = &mut state.panel.expanded;
                 *expanded = (*expanded != Some(details)).then_some(details);
+                if *expanded == Some(Details::Roles)
+                    && let Ok(provider) = state
+                        .roles
+                        .resolved_provider(state.panel.selected_role, &agent)
+                {
+                    state.role_catalogs.ensure_loaded(provider, &repo.0.root);
+                }
                 Ok(())
             }
             Action::Documents => {
                 state.show_documents = !state.show_documents;
                 Ok(())
+            }
+            Action::SelectRole(role) => {
+                state.panel.selected_role = role;
+                if let Ok(provider) = state.roles.resolved_provider(role, &agent) {
+                    state.role_catalogs.ensure_loaded(provider, &repo.0.root);
+                }
+                Ok(())
+            }
+            Action::RoleDefault(role) => apply_role_edit(&mut state, |roles| {
+                *roles.get_mut(role) = roles::RoleAssignment::default();
+                Ok(())
+            })
+            .inspect(|()| {
+                if let Ok(provider) = state.roles.resolved_provider(role, &agent) {
+                    state.role_catalogs.ensure_loaded(provider, &repo.0.root);
+                }
+            }),
+            Action::RoleProvider(role, index) => {
+                let provider = agent_engine::providers()
+                    .nth(index)
+                    .ok_or_else(|| "This agent provider is no longer available.".to_owned());
+                provider.and_then(|provider| {
+                    provider
+                        .require_role(role.access())
+                        .map_err(|error| format!("{}: {error}", role.label()))?;
+                    apply_role_edit(&mut state, |roles| {
+                        *roles.get_mut(role) = roles::RoleAssignment {
+                            provider: Some(provider.id.to_owned()),
+                            model: None,
+                            effort: None,
+                        };
+                        Ok(())
+                    })?;
+                    state.role_catalogs.ensure_loaded(provider, &repo.0.root);
+                    Ok(())
+                })
+            }
+            Action::RoleRefresh(role) => {
+                state.roles.resolved_provider(role, &agent).map(|provider| {
+                    state
+                        .role_catalogs
+                        .request_fetch(provider, repo.0.root.clone());
+                })
+            }
+            Action::RoleModelDefault(role) => apply_role_edit(&mut state, |roles| {
+                let assignment = roles.get_mut(role);
+                assignment.model = None;
+                assignment.effort = None;
+                Ok(())
+            }),
+            Action::RoleModel(role, index) => {
+                let provider = state.roles.resolved_provider(role, &agent);
+                provider.and_then(|provider| {
+                    let catalog = state
+                        .role_catalogs
+                        .catalog(provider.id)
+                        .ok_or_else(|| "Load the provider's model catalog first.".to_owned())?;
+                    let model = catalog
+                        .choices
+                        .get(index)
+                        .ok_or_else(|| "This model is no longer available.".to_owned())?
+                        .id
+                        .clone();
+                    let keep_effort = state
+                        .roles
+                        .get(role)
+                        .effort
+                        .as_deref()
+                        .is_some_and(|effort| catalog.supports_effort_for(Some(&model), effort));
+                    apply_role_edit(&mut state, |roles| {
+                        let assignment = roles.get_mut(role);
+                        assignment.provider = Some(provider.id.to_owned());
+                        assignment.model = Some(model);
+                        if !keep_effort {
+                            assignment.effort = None;
+                        }
+                        Ok(())
+                    })
+                })
+            }
+            Action::RoleEffortDefault(role) => apply_role_edit(&mut state, |roles| {
+                roles.get_mut(role).effort = None;
+                Ok(())
+            }),
+            Action::RoleEffort(role, index) => {
+                let provider = state.roles.resolved_provider(role, &agent);
+                provider.and_then(|provider| {
+                    let catalog = state
+                        .role_catalogs
+                        .catalog(provider.id)
+                        .ok_or_else(|| "Load the provider's model catalog first.".to_owned())?;
+                    let model_id = state.roles.get(role).model.as_deref();
+                    let effort = catalog
+                        .available_efforts_for(model_id)
+                        .get(index)
+                        .ok_or_else(|| "This effort level is no longer available.".to_owned())?
+                        .id
+                        .clone();
+                    apply_role_edit(&mut state, |roles| {
+                        let assignment = roles.get_mut(role);
+                        assignment.provider = Some(provider.id.to_owned());
+                        assignment.effort = Some(effort);
+                        Ok(())
+                    })
+                })
             }
         };
         if !matches!(
@@ -334,12 +460,13 @@ pub(crate) fn update(
                 | Action::Activity
                 | Action::PlanningActivity
                 | Action::Documents
+                | Action::SelectRole(_)
         ) {
             state.error = result.err().unwrap_or_default();
         }
         if matches!(action, Action::Plan | Action::Approve(_) | Action::Start) {
             state.save();
-        } else if !matches!(action, Action::Details(_)) {
+        } else if !matches!(action, Action::Details(_) | Action::SelectRole(_)) {
             state.changed();
         }
     }
@@ -348,12 +475,30 @@ pub(crate) fn update(
         &mut form,
         &state,
         &repo.0,
+        &agent,
         available,
         time.elapsed_secs_f64(),
         focus
             .get()
             .and_then(|entity| actions.get(entity).ok().map(|action| (entity, *action))),
     );
+}
+
+fn apply_role_edit(
+    state: &mut Construction,
+    edit: impl FnOnce(&mut roles::Config) -> Result<(), String>,
+) -> Result<(), String> {
+    if state.feature.phase.active() {
+        return Err("Stop active feature work before changing role settings.".into());
+    }
+    if !state.role_error.is_empty() {
+        return Err(state.role_error.clone());
+    }
+    let mut updated = state.roles.clone();
+    edit(&mut updated)?;
+    updated.save()?;
+    state.roles = updated;
+    Ok(())
 }
 
 fn approve(state: &mut Construction, accept: bool) -> Result<(), String> {
@@ -375,11 +520,32 @@ fn button(parent: &mut ChildSpawnerCommands, title: &str, action: Action, index:
     parent.commands().entity(control).insert(TabIndex(index));
 }
 
+fn styled_button(
+    parent: &mut ChildSpawnerCommands,
+    title: &str,
+    action: Action,
+    index: i32,
+    active: bool,
+    disabled: bool,
+) {
+    let control = native_panel::button::<_, Construction>(parent, title, native_panel::INK, action);
+    let mut commands = parent.commands();
+    let mut entity = commands.entity(control);
+    entity.insert(TabIndex(index));
+    if active {
+        entity.insert(BackgroundColor(ACTIVE_BG));
+    }
+    if disabled {
+        entity.insert(bevy::ui::InteractionDisabled);
+    }
+}
+
 fn draw(
     commands: &mut Commands,
     form: &mut Form,
     state: &Construction,
     repo: &Repository,
+    agent: &agent_session::Session,
     available: bool,
     now: f64,
     focused: Option<(Entity, Action)>,
@@ -481,7 +647,12 @@ fn draw(
         .panel
         .expanded
         .filter(|details| *details != Details::Log);
-    let stamp = (controls_version, details);
+    let stamp = (
+        controls_version,
+        details,
+        state.panel.selected_role,
+        agent.provider().id,
+    );
     let agents = if available {
         state.roster()
     } else {
@@ -494,7 +665,7 @@ fn draw(
             .despawn_children()
             .with_children(|parent| {
                 if available {
-                    draw_body(parent, state, &agents, form.controls_tab);
+                    draw_body(parent, state, agent, &agents, form.controls_tab);
                 }
             });
         form.drawn = Some(stamp);
@@ -689,9 +860,250 @@ fn detail(parent: &mut ChildSpawnerCommands, label: &str, value: &str) {
     }
 }
 
+fn draw_roles(
+    parent: &mut ChildSpawnerCommands,
+    state: &Construction,
+    agent: &agent_session::Session,
+    tab: &mut i32,
+) {
+    let summary = roles::FeatureRole::ALL
+        .into_iter()
+        .map(|role| {
+            format!(
+                "{}: {}",
+                role.short(),
+                state.roles.role_summary(role, agent, &state.role_catalogs)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let label = format!("Role models · {}", preview(&summary, 86));
+    if !disclosure(parent, state, Details::Roles, &label, MUTED, tab) {
+        return;
+    }
+    let locked = state.feature.phase.active();
+    let selected = state.panel.selected_role;
+    let assignment = state.roles.get(selected);
+    let resolved = state.roles.resolved_provider(selected, agent);
+    parent
+        .spawn(Node {
+            flex_direction: FlexDirection::Column,
+            flex_shrink: 0.,
+            padding: UiRect::new(px(10.), px(8.), px(4.), px(8.)),
+            row_gap: px(6.),
+            ..default()
+        })
+        .with_children(|panel| {
+            if !state.role_error.is_empty() {
+                activity_detail(panel, &state.role_error);
+            } else if locked {
+                native_panel::text(panel, "Stop active work to change role assignments.", MUTED);
+            }
+            panel
+                .spawn(Node {
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: px(6.),
+                    row_gap: px(4.),
+                    ..default()
+                })
+                .with_children(|row| {
+                    for role in roles::FeatureRole::ALL {
+                        styled_button(
+                            row,
+                            role.label(),
+                            Action::SelectRole(role),
+                            *tab,
+                            role == selected,
+                            false,
+                        );
+                        *tab += 1;
+                    }
+                });
+            for role in roles::FeatureRole::ALL {
+                let line = format!(
+                    "{}: {}",
+                    role.label(),
+                    state.roles.role_summary(role, agent, &state.role_catalogs)
+                );
+                native_panel::text(
+                    panel,
+                    &line,
+                    if role == selected {
+                        native_panel::INK
+                    } else {
+                        MUTED
+                    },
+                );
+            }
+            native_panel::text(panel, "Provider", native_panel::INK);
+            panel
+                .spawn(Node {
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: px(6.),
+                    row_gap: px(4.),
+                    ..default()
+                })
+                .with_children(|row| {
+                    styled_button(
+                        row,
+                        "Settings default",
+                        Action::RoleDefault(selected),
+                        *tab,
+                        assignment.is_default(),
+                        locked,
+                    );
+                    *tab += 1;
+                    for (index, provider) in agent_engine::providers().enumerate() {
+                        let allowed = provider.require_role(selected.access()).is_ok();
+                        let label = if allowed {
+                            provider.label.to_owned()
+                        } else {
+                            format!("{} (review only)", provider.label)
+                        };
+                        styled_button(
+                            row,
+                            &label,
+                            Action::RoleProvider(selected, index),
+                            *tab,
+                            assignment.provider.as_deref() == Some(provider.id),
+                            locked || !allowed,
+                        );
+                        *tab += 1;
+                    }
+                });
+            match resolved {
+                Err(error) => activity_detail(panel, &error),
+                Ok(provider) => {
+                    let loading = state.role_catalogs.is_loading(provider.id);
+                    let catalog = state.role_catalogs.catalog(provider.id);
+                    let catalog_error = state.role_catalogs.error(provider.id);
+                    native_panel::text(
+                        panel,
+                        &format!("Model ({})", provider.label),
+                        native_panel::INK,
+                    );
+                    panel
+                        .spawn(Node {
+                            flex_wrap: FlexWrap::Wrap,
+                            column_gap: px(6.),
+                            row_gap: px(4.),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            styled_button(
+                                row,
+                                "Refresh models",
+                                Action::RoleRefresh(selected),
+                                *tab,
+                                false,
+                                loading,
+                            );
+                            *tab += 1;
+                            styled_button(
+                                row,
+                                "Provider default",
+                                Action::RoleModelDefault(selected),
+                                *tab,
+                                assignment.model.is_none(),
+                                locked,
+                            );
+                            *tab += 1;
+                        });
+                    let status = if loading {
+                        "Loading models…"
+                    } else if let Some(error) = catalog_error {
+                        error
+                    } else if catalog.is_some_and(|c| c.choices.is_empty()) {
+                        "Provider returned no selectable models."
+                    } else if catalog.is_none() {
+                        "Select Refresh models to load choices."
+                    } else {
+                        ""
+                    };
+                    panel
+                        .spawn(Node {
+                            min_height: px(22.),
+                            flex_shrink: 0.,
+                            ..default()
+                        })
+                        .with_children(|line| {
+                            if !status.is_empty() {
+                                native_panel::text(line, status, MUTED);
+                            }
+                        });
+                    panel
+                        .spawn((
+                            tablet_scroll::Area,
+                            ScrollPosition::default(),
+                            Node {
+                                height: px(110.),
+                                min_height: px(110.),
+                                flex_direction: FlexDirection::Column,
+                                overflow: Overflow::scroll_y(),
+                                row_gap: px(4.),
+                                ..default()
+                            },
+                        ))
+                        .with_children(|list| {
+                            if let Some(catalog) = catalog {
+                                for (index, choice) in catalog.choices.iter().enumerate() {
+                                    styled_button(
+                                        list,
+                                        &choice.name,
+                                        Action::RoleModel(selected, index),
+                                        *tab,
+                                        assignment.model.as_deref() == Some(choice.id.as_str()),
+                                        locked,
+                                    );
+                                    *tab += 1;
+                                }
+                            }
+                        });
+                    if let Some(catalog) = catalog {
+                        let efforts = catalog.available_efforts_for(assignment.model.as_deref());
+                        if !efforts.is_empty() {
+                            native_panel::text(panel, "Effort", native_panel::INK);
+                            panel
+                                .spawn(Node {
+                                    flex_wrap: FlexWrap::Wrap,
+                                    column_gap: px(6.),
+                                    row_gap: px(4.),
+                                    ..default()
+                                })
+                                .with_children(|row| {
+                                    styled_button(
+                                        row,
+                                        "Model default",
+                                        Action::RoleEffortDefault(selected),
+                                        *tab,
+                                        assignment.effort.is_none(),
+                                        locked,
+                                    );
+                                    *tab += 1;
+                                    for (index, effort) in efforts.iter().enumerate() {
+                                        styled_button(
+                                            row,
+                                            &effort.name,
+                                            Action::RoleEffort(selected, index),
+                                            *tab,
+                                            assignment.effort.as_deref()
+                                                == Some(effort.id.as_str()),
+                                            locked,
+                                        );
+                                        *tab += 1;
+                                    }
+                                });
+                        }
+                    }
+                }
+            }
+        });
+}
+
 fn draw_body(
     parent: &mut ChildSpawnerCommands,
     state: &Construction,
+    agent: &agent_session::Session,
     agents: &[(String, String)],
     tab: i32,
 ) {
@@ -713,6 +1125,7 @@ fn draw_body(
             activity_detail(parent, notice);
         }
     }
+    draw_roles(parent, state, agent, &mut tab);
     let feature = &state.feature;
     if feature.goal.is_empty() {
         return;
@@ -927,11 +1340,13 @@ mod activity_tests {
             .single(&world)
             .unwrap();
         let mut form = world.entity_mut(form_id).take::<Form>().unwrap();
+        let agent = agent_session::Session::default();
         draw(
             &mut world.commands(),
             &mut form,
             &state,
             &repo,
+            &agent,
             true,
             0.,
             None,
@@ -948,6 +1363,7 @@ mod activity_tests {
             &mut form,
             &state,
             &repo,
+            &agent,
             true,
             0.1,
             Some((old, action)),
@@ -982,12 +1398,13 @@ mod activity_tests {
                 prerequisites: vec![],
             }],
         });
+        let agent = agent_session::Session::default();
         let mut world = World::new();
         world
             .commands()
             .spawn(Node::default())
             .with_children(|parent| {
-                draw_body(parent, &state, &[], 10);
+                draw_body(parent, &state, &agent, &[], 10);
             });
         world.flush();
         let texts = world
@@ -1008,7 +1425,7 @@ mod activity_tests {
             .commands()
             .spawn(Node::default())
             .with_children(|parent| {
-                draw_body(parent, &state, &[], 10);
+                draw_body(parent, &state, &agent, &[], 10);
             });
         world.flush();
         let texts = world
@@ -1054,5 +1471,60 @@ mod activity_tests {
             world.get::<TextLayout>(text).unwrap().linebreak,
             bevy::text::LineBreak::NoWrap
         );
+    }
+
+    #[test]
+    fn role_models_drawer_shows_roles_providers_models_and_efforts_before_goal() {
+        let mut state = Construction::default();
+        state.panel.expanded = Some(Details::Roles);
+        state.roles.architect = roles::RoleAssignment {
+            provider: Some("codex".into()),
+            model: Some("gpt-6.3-astra".into()),
+            effort: Some("high".into()),
+        };
+        state.role_catalogs.insert_for_test(
+            "codex",
+            Ok(agent_engine::models::Catalog {
+                choices: vec![agent_engine::models::Model {
+                    id: "gpt-6.3-astra".into(),
+                    name: "GPT-6.3-Astra".into(),
+                    efforts: vec![
+                        agent_engine::models::Effort {
+                            id: "low".into(),
+                            name: "Low".into(),
+                        },
+                        agent_engine::models::Effort {
+                            id: "high".into(),
+                            name: "High".into(),
+                        },
+                    ],
+                    default_effort: Some("low".into()),
+                }],
+                current: Some("gpt-6.3-astra".into()),
+                efforts: Vec::new(),
+                current_effort: Some("high".into()),
+            }),
+        );
+        let agent = agent_session::Session::default();
+        let mut world = World::new();
+        world
+            .commands()
+            .spawn(Node::default())
+            .with_children(|parent| {
+                draw_body(parent, &state, &agent, &[], 10);
+            });
+        world.flush();
+        let texts = world
+            .query::<&Text>()
+            .iter(&world)
+            .map(|text| text.0.as_str())
+            .collect::<Vec<_>>();
+        assert!(texts.iter().any(|t| t.contains("Role models")));
+        assert!(texts.contains(&"Architect"));
+        assert!(texts.contains(&"Foreman"));
+        assert!(texts.contains(&"Worker"));
+        assert!(texts.contains(&"GPT-6.3-Astra"));
+        assert!(texts.contains(&"Effort"));
+        assert!(texts.contains(&"High"));
     }
 }

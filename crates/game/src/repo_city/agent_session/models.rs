@@ -2,17 +2,25 @@
 use super::*;
 use agent_engine::models::Catalog;
 
+enum PendingChoice {
+    Model(String),
+    Effort(String),
+}
+
 #[derive(Default)]
 pub(super) struct Picker {
     catalog: Option<Catalog>,
     error: Option<String>,
-    pending: Option<String>,
+    pending: Option<PendingChoice>,
     loading: bool,
     expanded: bool,
     revision: u64,
     action: Option<ModelAction>,
 }
 impl Picker {
+    pub(super) fn catalog(&self) -> Option<&Catalog> {
+        self.catalog.as_ref()
+    }
     pub(super) fn failure(&self) -> Option<String> {
         self.error.clone()
     }
@@ -43,13 +51,32 @@ impl Picker {
         match result {
             Ok(catalog) => {
                 self.error = None;
-                if let Some(requested) = self.pending.take() {
-                    self.error = if catalog.current.as_deref() == Some(requested.as_str()) {
-                        self.expanded = false;
-                        save_choice(provider, Some(requested.as_str())).err()
-                    } else {
-                        Some("Provider did not confirm the selected model.".into())
-                    };
+                match self.pending.take() {
+                    Some(PendingChoice::Model(requested)) => {
+                        self.error = if catalog.current.as_deref() == Some(requested.as_str()) {
+                            let model_err = save_choice(provider, Some(requested.as_str())).err();
+                            let effort_err = match preferred_effort(provider) {
+                                Ok(Some(saved)) if !catalog.supports_effort(&saved) => {
+                                    save_effort_choice(provider, None).err()
+                                }
+                                _ => None,
+                            };
+                            if catalog.available_efforts().is_empty() {
+                                self.expanded = false;
+                            }
+                            model_err.or(effort_err)
+                        } else {
+                            Some("Provider did not confirm the selected model.".into())
+                        };
+                    }
+                    Some(PendingChoice::Effort(requested)) => {
+                        self.error = if catalog.resolved_effort() == Some(requested.as_str()) {
+                            save_effort_choice(provider, Some(requested.as_str())).err()
+                        } else {
+                            Some("Provider did not confirm the selected effort.".into())
+                        };
+                    }
+                    None => {}
                 }
                 self.catalog = Some(catalog);
             }
@@ -66,6 +93,11 @@ fn preferences() -> Result<PathBuf, String> {
         .map(|p| p.with_file_name("agent-models.json"))
         .ok_or_else(|| "Could not locate model preferences.".into())
 }
+fn effort_preferences() -> Result<PathBuf, String> {
+    repository_picker::settings_file()
+        .map(|p| p.with_file_name("agent-efforts.json"))
+        .ok_or_else(|| "Could not locate effort preferences.".into())
+}
 fn choices(path: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -77,8 +109,17 @@ fn choices(path: &Path) -> Result<std::collections::BTreeMap<String, String>, St
 pub(super) fn preferred(provider: agent_engine::Provider) -> Result<Option<String>, String> {
     Ok(choices(&preferences()?)?.remove(provider.id))
 }
+pub(super) fn preferred_effort(provider: agent_engine::Provider) -> Result<Option<String>, String> {
+    Ok(choices(&effort_preferences()?)?.remove(provider.id))
+}
 fn save_choice(provider: agent_engine::Provider, model: Option<&str>) -> Result<(), String> {
     save_at(&preferences()?, provider, model)
+}
+fn save_effort_choice(
+    provider: agent_engine::Provider,
+    effort: Option<&str>,
+) -> Result<(), String> {
+    save_at(&effort_preferences()?, provider, effort)
 }
 fn save_at(
     path: &Path,
@@ -103,6 +144,11 @@ enum ModelAction {
     Refresh,
     ProviderSettings,
     Choose {
+        index: usize,
+        revision: u64,
+        provider: agent_engine::Provider,
+    },
+    ChooseEffort {
         index: usize,
         revision: u64,
         provider: agent_engine::Provider,
@@ -161,6 +207,7 @@ fn act(session: &mut Session, action: ModelAction) -> Result<(), String> {
         }
         ModelAction::ProviderSettings => {
             save_choice(session.provider(), None)?;
+            save_effort_choice(session.provider(), None)?;
             session.disconnect();
             session.connect()?;
         }
@@ -181,7 +228,27 @@ fn act(session: &mut Session, action: ModelAction) -> Result<(), String> {
                 .id
                 .clone();
             session.send(Command::SelectModel(choice.clone()))?;
-            session.models.pending = Some(choice);
+            session.models.pending = Some(PendingChoice::Model(choice));
+            session.models.begin();
+        }
+        ModelAction::ChooseEffort {
+            index,
+            revision,
+            provider,
+        } => {
+            if revision != session.models.revision || provider != session.provider() {
+                return Err("The effort list changed. Choose again.".into());
+            }
+            let choice = session
+                .models
+                .catalog
+                .as_ref()
+                .and_then(|c| c.available_efforts().get(index))
+                .ok_or("This effort level is no longer available.")?
+                .id
+                .clone();
+            session.send(Command::SelectEffort(choice.clone()))?;
+            session.models.pending = Some(PendingChoice::Effort(choice));
             session.models.begin();
         }
     }
@@ -232,9 +299,26 @@ pub(super) fn update(
                         )
                     })
                     .unwrap_or("provider settings");
+                let effort_badge = session
+                    .models
+                    .catalog
+                    .as_ref()
+                    .and_then(|catalog| {
+                        let effort = catalog.resolved_effort()?;
+                        let name = catalog
+                            .available_efforts()
+                            .iter()
+                            .find(|choice| choice.id == effort)
+                            .map_or(effort, |choice| choice.name.as_str());
+                        Some(format!(" · {name}"))
+                    })
+                    .unwrap_or_default();
                 let button = native_panel::button::<_, Session>(
                     body,
-                    &format!("Model: {current} {}", if expanded { "▴" } else { "▾" }),
+                    &format!(
+                        "Model: {current}{effort_badge} {}",
+                        if expanded { "▴" } else { "▾" }
+                    ),
                     native_panel::INK,
                     ModelAction::Toggle,
                 );
@@ -356,25 +440,83 @@ pub(super) fn update(
                     })
                     .id();
                 panel.list = Some(list);
+                if let Some(catalog) = &session.models.catalog {
+                    let efforts = catalog.available_efforts();
+                    if !efforts.is_empty() {
+                        native_panel::text(body, "Effort", native_panel::INK);
+                        let active_effort = catalog.resolved_effort();
+                        let base_tab = 323 + catalog.choices.len() as i32;
+                        body.spawn(Node {
+                            flex_wrap: FlexWrap::Wrap,
+                            column_gap: px(6.),
+                            row_gap: px(4.),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            for (index, effort) in efforts.iter().enumerate() {
+                                let button = native_panel::button::<_, Session>(
+                                    row,
+                                    &effort.name,
+                                    native_panel::INK,
+                                    ModelAction::ChooseEffort {
+                                        index,
+                                        revision: session.models.revision,
+                                        provider: session.provider(),
+                                    },
+                                );
+                                row.commands().entity(button).insert(
+                                    bevy::input_focus::tab_navigation::TabIndex(
+                                        base_tab + index as i32,
+                                    ),
+                                );
+                                if active_effort == Some(effort.id.as_str()) {
+                                    row.commands()
+                                        .entity(button)
+                                        .insert(BackgroundColor(Color::srgb_u8(23, 79, 87)));
+                                }
+                                if busy || session.models.loading {
+                                    row.commands()
+                                        .entity(button)
+                                        .insert(bevy::ui::InteractionDisabled);
+                                }
+                            }
+                        });
+                    }
+                }
             });
     }
 }
 
 impl Session {
     pub(crate) fn smoke_models(&mut self, error: bool) {
-        use agent_engine::models::Model;
+        use agent_engine::models::{Effort, Model};
         let catalog = Catalog {
             choices: vec![
                 Model {
                     id: "preview-default".into(),
                     name: "Preview default model".into(),
+                    efforts: vec![
+                        Effort {
+                            id: "low".into(),
+                            name: "Low".into(),
+                        },
+                        Effort {
+                            id: "high".into(),
+                            name: "High".into(),
+                        },
+                    ],
+                    default_effort: Some("high".into()),
                 },
                 Model {
                     id: "preview-fast".into(),
                     name: "Preview fast model".into(),
+                    efforts: Vec::new(),
+                    default_effort: None,
                 },
             ],
             current: Some("preview-default".into()),
+            efforts: Vec::new(),
+            current_effort: Some("high".into()),
         };
         self.models.apply(Ok(catalog), self.provider());
         if error {
@@ -394,8 +536,15 @@ mod tests {
                 choices: vec![agent_engine::models::Model {
                     id: "a".into(),
                     name: "A".into(),
+                    efforts: vec![agent_engine::models::Effort {
+                        id: "high".into(),
+                        name: "High".into(),
+                    }],
+                    default_effort: Some("high".into()),
                 }],
                 current: Some("a".into()),
+                efforts: Vec::new(),
+                current_effort: Some("high".into()),
             }),
             agent_engine::MUSE,
         );
@@ -405,6 +554,16 @@ mod tests {
             provider: session.provider(),
         };
         assert!(act(&mut session, stale).unwrap_err().contains("changed"));
+        let stale_effort = ModelAction::ChooseEffort {
+            index: 0,
+            revision: session.models.revision - 1,
+            provider: session.provider(),
+        };
+        assert!(
+            act(&mut session, stale_effort)
+                .unwrap_err()
+                .contains("changed")
+        );
         session.projection.turn = Some("working".into());
         assert!(
             act(&mut session, ModelAction::Refresh)
@@ -438,10 +597,22 @@ mod tests {
             app.world_mut()
                 .query::<&Text>()
                 .iter(app.world())
-                .any(|t| t.0 == "Model: Preview default model ▾")
+                .any(|t| t.0 == "Model: Preview default model · High ▾")
         );
         app.world_mut().resource_mut::<Session>().models.action = Some(ModelAction::Toggle);
         app.update();
+        assert!(
+            app.world_mut()
+                .query::<&Text>()
+                .iter(app.world())
+                .any(|t| t.0 == "Effort")
+        );
+        assert!(
+            app.world_mut()
+                .query::<&Text>()
+                .iter(app.world())
+                .any(|t| t.0 == "Low")
+        );
         let list = app
             .world_mut()
             .query::<&ModelPanel>()

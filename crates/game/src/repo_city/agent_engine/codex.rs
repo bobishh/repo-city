@@ -28,6 +28,7 @@ impl Engine for Adapter {
         self.client.send(match command {
             Command::RefreshModels => Wire::RefreshModels,
             Command::SelectModel(model) => Wire::SelectModel(model),
+            Command::SelectEffort(effort) => Wire::SelectEffort(effort),
             Command::Send(prompt) => Wire::Send(prompt),
             Command::Steer(prompt) => Wire::Steer(prompt),
             Command::Voice { id, context } => Wire::Voice { id, context },

@@ -18,10 +18,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) struct Request {
-    pub root: PathBuf,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RoleTarget {
     pub provider: Provider,
     pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+pub(super) struct Request {
+    pub root: PathBuf,
+    pub lead: RoleTarget,
+    pub worker: Option<RoleTarget>,
     pub approval: ApprovalMode,
     pub prompt: String,
     pub tasks: Vec<Task>,
@@ -82,7 +89,14 @@ impl Run {
         let stopped = stop.clone();
         let state = projection.clone();
         thread::spawn(move || {
-            let provider = request.provider.label;
+            let lead_label = request.lead.provider.label;
+            let worker_label = request.worker.as_ref().map(|target| target.provider.label);
+            let history = match worker_label {
+                Some(worker) if worker != lead_label => {
+                    format!("Activity reported by {lead_label} and {worker} in this session.")
+                }
+                _ => format!("Activity reported by {lead_label} in this session."),
+            };
             let answer = execute(
                 request,
                 &controls,
@@ -91,10 +105,7 @@ impl Run {
                 &state,
                 &agent_engine::connect,
             );
-            let _ = signals.send(Signal::Finished {
-                answer,
-                history: format!("Activity reported by {provider} in this session."),
-            });
+            let _ = signals.send(Signal::Finished { answer, history });
         });
         Self {
             control,
@@ -153,7 +164,8 @@ struct Role {
 
 impl Role {
     fn start(
-        request: &Request,
+        target: &RoleTarget,
+        approval: ApprovalMode,
         root: &Path,
         access: RoleAccess,
         name: String,
@@ -161,12 +173,13 @@ impl Role {
         connect: Connect<'_>,
     ) -> Result<Self, String> {
         let engine = connect(
-            request.provider,
+            target.provider,
             Start {
-                model: request.model.clone(),
+                model: target.model.clone(),
+                effort: target.effort.clone(),
                 root: root.into(),
                 conversation: None,
-                approval_mode: request.approval,
+                approval_mode: approval,
                 speaking: Arc::default(),
                 diagnostics: None,
                 role: access,
@@ -374,7 +387,7 @@ fn execute(
     connect: Connect<'_>,
 ) -> Result<String, String> {
     let planning = request.tasks.is_empty();
-    let snapshot = if request.provider == agent_engine::CODEX {
+    let snapshot = if request.lead.provider == agent_engine::CODEX {
         None
     } else {
         let snapshot = tempfile::Builder::new()
@@ -389,7 +402,8 @@ fn execute(
         .map_or(request.root.as_path(), |directory| directory.path());
     let review_name = if planning { "Architect" } else { "Foreman" };
     let mut roles = vec![Some(Role::start(
-        &request,
+        &request.lead,
+        request.approval,
         review_root,
         RoleAccess::Review,
         review_name.into(),
@@ -566,8 +580,10 @@ fn dispatch_workers(
                 .count()
                 < 3
         {
+            let worker_target = request.worker.as_ref().unwrap_or(&request.lead);
             match Role::start(
-                request,
+                worker_target,
+                request.approval,
                 &request.root,
                 RoleAccess::Work,
                 format!("Worker {}", task.id),
@@ -817,14 +833,21 @@ mod tests {
         let prompts = Arc::new(Mutex::new(Vec::new()));
         let connections = Mutex::new(Vec::new());
         let connect = |provider, start: Start| {
-            assert_eq!(provider, agent_engine::GROK);
             match start.role {
                 RoleAccess::Review => {
+                    assert_eq!(provider, agent_engine::GROK);
+                    assert_eq!(start.model.as_deref(), Some("foreman-model"));
+                    assert_eq!(start.effort.as_deref(), Some("high"));
                     assert_ne!(start.root, checkout);
                     assert!(start.root.join("source.rs").is_file());
                     assert!(!start.root.join(".git").exists());
                 }
-                RoleAccess::Work => assert_eq!(start.root, checkout),
+                RoleAccess::Work => {
+                    assert_eq!(provider, agent_engine::CODEX);
+                    assert_eq!(start.model.as_deref(), Some("worker-model"));
+                    assert_eq!(start.effort.as_deref(), Some("medium"));
+                    assert_eq!(start.root, checkout);
+                }
                 RoleAccess::Chat => panic!("Expected a feature role"),
             }
             let mut connections = connections.lock().unwrap();
@@ -861,8 +884,16 @@ mod tests {
                 execute(
                     Request {
                         root: checkout.clone(),
-                        provider: agent_engine::GROK,
-                        model: None,
+                        lead: RoleTarget {
+                            provider: agent_engine::GROK,
+                            model: Some("foreman-model".into()),
+                            effort: Some("high".into()),
+                        },
+                        worker: Some(RoleTarget {
+                            provider: agent_engine::CODEX,
+                            model: Some("worker-model".into()),
+                            effort: Some("medium".into()),
+                        }),
                         approval: ApprovalMode::Ask,
                         prompt: "Foreman baseline".into(),
                         tasks,

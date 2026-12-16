@@ -469,6 +469,19 @@ fn run(
             Err(error) => model_error = Some(error),
         }
     }
+    if model_error.is_none()
+        && let Some(requested_effort) = start.effort
+    {
+        match models
+            .as_mut()
+            .ok_or_else(|| "Provider did not return a model catalog.".to_owned())
+            .and_then(|models| {
+                select_effort(&mut wire, &session, models, &requested_effort, stopped)
+            }) {
+            Ok(()) => {}
+            Err(error) => model_error = Some(error),
+        }
+    }
     send(
         updates,
         Update::Models(models.as_ref().map(|m| m.catalog.clone()).ok_or_else(|| {
@@ -520,7 +533,20 @@ fn run(
                 }
                 send(updates, Update::Models(result))?;
             }
-            Ok(Command::RefreshModels | Command::SelectModel(_)) => {
+            Ok(Command::SelectEffort(id)) if turn.is_none() => {
+                let result = models
+                    .as_mut()
+                    .ok_or_else(|| "Load the provider's model catalog first.".to_owned())
+                    .and_then(|models| {
+                        select_effort(&mut wire, &session, models, &id, stopped)?;
+                        Ok(models.catalog.clone())
+                    });
+                if result.is_ok() {
+                    model_error = None;
+                }
+                send(updates, Update::Models(result))?;
+            }
+            Ok(Command::RefreshModels | Command::SelectModel(_) | Command::SelectEffort(_)) => {
                 send(
                     updates,
                     Update::Models(Err(
@@ -797,6 +823,83 @@ fn select_model(
     Ok(())
 }
 
+fn select_effort(
+    wire: &mut Wire,
+    session: &str,
+    models: &mut super::models::AcpCatalog,
+    id: &str,
+    stopped: &AtomicBool,
+) -> Result<(), String> {
+    if !models.catalog.supports_effort(id) {
+        return Err("Choose an effort supported by this model.".into());
+    }
+    let config = models
+        .effort_config_id
+        .as_deref()
+        .ok_or("Provider does not expose selectable reasoning effort.")?;
+    let result = wire.call(
+        "session/set_config_option",
+        json!({"sessionId":session,"configId":config,"value":id}),
+        stopped,
+    )?;
+    if let Some(updated) = super::models::acp(&result)? {
+        if updated.catalog.current_effort.as_deref() != Some(id) {
+            return Err("Provider did not confirm the selected effort.".into());
+        }
+        *models = updated;
+    } else {
+        models.catalog.current_effort = Some(id.into());
+    }
+    Ok(())
+}
+
+pub(super) fn fetch_catalog(
+    provider: Provider,
+    root: &Path,
+) -> Result<super::models::Catalog, String> {
+    let process = launch(provider, super::RoleAccess::Chat)?;
+    let mut wire = Wire::spawn(process, provider, root)?;
+    let stopped = AtomicBool::new(false);
+    let init = wire.call(
+        "initialize",
+        json!({"protocolVersion":1,"clientCapabilities":{}}),
+        &stopped,
+    )?;
+    if provider == super::GROK
+        && let Some(methods) = init["authMethods"].as_array()
+    {
+        let has = |id: &str| methods.iter().any(|method| method["id"] == id);
+        let method = if has("cached_token") {
+            Some("cached_token")
+        } else if has("xai.api_key") && std::env::var_os("XAI_API_KEY").is_some() {
+            Some("xai.api_key")
+        } else if has("grok.com") && grok_has_login() {
+            Some("grok.com")
+        } else {
+            None
+        };
+        if let Some(method) = method {
+            wire.call("authenticate", json!({"methodId":method}), &stopped)?;
+        } else if !methods.is_empty() {
+            return Err("Grok needs a CLI login. Run `grok login`, then reconnect.".into());
+        }
+    }
+    if provider.configuration.is_some() && init["protocolVersion"] != 1 {
+        return Err("The configured agent does not support ACP protocol version 1.".into());
+    }
+    let opened = wire.call("session/new", json!({"cwd":root,"mcpServers":[]}), &stopped)?;
+    let session = opened["sessionId"].as_str().map(str::to_owned);
+    let catalog = super::models::acp(&opened)?
+        .map(|entry| entry.catalog)
+        .ok_or_else(|| "Provider did not return a model catalog.".to_owned());
+    if provider == super::AGY
+        && let Some(session) = session
+    {
+        let _ = wire.call("session/close", json!({"sessionId":session}), &stopped);
+    }
+    catalog
+}
+
 fn grok_has_login() -> bool {
     std::env::var_os("GROK_DEPLOYMENT_KEY").is_some()
         || std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
@@ -955,6 +1058,7 @@ mod tests {
             provider,
             Start {
                 model: None,
+                effort: None,
                 root: directory,
                 conversation: Some("session-without-resume-support".into()),
                 approval_mode: super::super::ApprovalMode::Ask,
@@ -1074,11 +1178,16 @@ for line in sys.stdin:
                         .map(|id| super::super::models::Model {
                             id: id.into(),
                             name: id.into(),
+                            efforts: Vec::new(),
+                            default_effort: None,
                         })
                         .collect(),
                     current: Some("current".into()),
+                    efforts: Vec::new(),
+                    current_effort: None,
                 },
                 config_id: config.then(|| "model".into()),
+                effort_config_id: None,
             };
             let stop = AtomicBool::new(false);
             assert!(
@@ -1094,6 +1203,69 @@ for line in sys.stdin:
             select_model(&mut wire, "session", &mut models, "next", &stop).unwrap();
             assert_eq!(models.catalog.current.as_deref(), Some("next"));
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn effort_selection_uses_thought_level_config_option_and_rejects_unknown_levels() {
+        let root = std::env::temp_dir().join(format!(
+            "city-acp-effort-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let binary = root.join("agent");
+        std::fs::write(&binary, r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    assert request['method'] == 'session/set_config_option'
+    params = request['params']
+    assert params['sessionId'] == 'session'
+    assert params['configId'] == 'reasoning'
+    selected = params['value']
+    reply = {'result': {'configOptions': [
+        {'id': 'model', 'category': 'model', 'type': 'select', 'currentValue': 'default', 'options': [{'value': 'default', 'name': 'Default'}]},
+        {'id': 'reasoning', 'category': 'thought_level', 'type': 'select', 'currentValue': selected, 'options': [{'value': 'low', 'name': 'Low'}, {'value': 'high', 'name': 'High'}]},
+    ]}}
+    print(json.dumps({'id': request['id'], **reply}), flush=True)
+"#).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut wire = Wire::open(&binary, super::super::MUSE, &root).unwrap();
+        let mut models = super::super::models::AcpCatalog {
+            catalog: super::super::models::Catalog {
+                choices: vec![super::super::models::Model {
+                    id: "default".into(),
+                    name: "Default".into(),
+                    efforts: Vec::new(),
+                    default_effort: None,
+                }],
+                current: Some("default".into()),
+                efforts: vec![
+                    super::super::models::Effort {
+                        id: "low".into(),
+                        name: "Low".into(),
+                    },
+                    super::super::models::Effort {
+                        id: "high".into(),
+                        name: "High".into(),
+                    },
+                ],
+                current_effort: Some("low".into()),
+            },
+            config_id: Some("model".into()),
+            effort_config_id: Some("reasoning".into()),
+        };
+        let stop = AtomicBool::new(false);
+        assert!(
+            select_effort(&mut wire, "session", &mut models, "ultra", &stop)
+                .unwrap_err()
+                .contains("supported by this model")
+        );
+        select_effort(&mut wire, "session", &mut models, "high", &stop).unwrap();
+        assert_eq!(models.catalog.current_effort.as_deref(), Some("high"));
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1187,6 +1359,7 @@ sys.stdin.read()
             let (updates, events) = mpsc::sync_channel(16);
             let start = Start {
                 model: Some("requested".into()),
+                effort: None,
                 root: root.clone(),
                 conversation: restore.then(|| "saved".into()),
                 approval_mode: super::super::ApprovalMode::Ask,

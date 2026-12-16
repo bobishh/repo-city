@@ -329,6 +329,35 @@ impl Session {
         self.selection_error.as_deref()
     }
 
+    pub(super) fn active_catalog(
+        &self,
+    ) -> Option<(agent_engine::Provider, &agent_engine::models::Catalog)> {
+        self.models
+            .catalog()
+            .map(|catalog| (self.provider(), catalog))
+    }
+
+    pub(super) fn preferred_for(
+        &self,
+        provider: agent_engine::Provider,
+    ) -> Result<(Option<String>, Option<String>), String> {
+        Ok((
+            models::preferred(provider)?,
+            models::preferred_effort(provider)?,
+        ))
+    }
+
+    pub(super) fn approval_setting(&self) -> Result<agent_engine::ApprovalMode, String> {
+        Ok(controls::Settings::load()?.approvals)
+    }
+
+    pub(super) fn selected_provider(&self) -> Result<agent_engine::Provider, String> {
+        if let Some(error) = &self.selection_error {
+            return Err(error.clone());
+        }
+        Ok(self.selected)
+    }
+
     pub(super) fn feature_settings(
         &self,
         role: agent_engine::RoleAccess,
@@ -336,19 +365,15 @@ impl Session {
         (
             agent_engine::Provider,
             Option<String>,
+            Option<String>,
             agent_engine::ApprovalMode,
         ),
         String,
     > {
-        if let Some(error) = &self.selection_error {
-            return Err(error.clone());
-        }
-        self.selected.require_role(role)?;
-        Ok((
-            self.selected,
-            models::preferred(self.selected)?,
-            controls::Settings::load()?.approvals,
-        ))
+        let provider = self.selected_provider()?;
+        provider.require_role(role)?;
+        let (model, effort) = self.preferred_for(provider)?;
+        Ok((provider, model, effort, self.approval_setting()?))
     }
     pub(super) fn select_provider(
         &mut self,
@@ -455,6 +480,7 @@ impl Session {
                 self.selected,
                 agent_engine::Start {
                     model: models::preferred(self.selected)?,
+                    effort: models::preferred_effort(self.selected)?,
                     root,
                     conversation: self.projection.dialogue.thread.clone(),
                     approval_mode: self.approval_mode(),

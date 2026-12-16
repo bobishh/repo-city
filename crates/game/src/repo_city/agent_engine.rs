@@ -113,6 +113,7 @@ impl Provider {
 
 pub(super) struct Start {
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub root: PathBuf,
     pub conversation: Option<String>,
     pub approval_mode: ApprovalMode,
@@ -137,6 +138,7 @@ pub(super) struct Prompt {
 pub(super) enum Command {
     RefreshModels,
     SelectModel(String),
+    SelectEffort(String),
     Send(Prompt),
     Steer(Prompt),
     Voice { id: String, context: String },
@@ -213,6 +215,17 @@ pub(super) fn connect(provider: Provider, start: Start) -> Result<Box<dyn Engine
         Ok(Box::new(codex::Adapter::start(start)))
     } else {
         Ok(Box::new(acp::Adapter::start(provider, start)?))
+    }
+}
+
+pub(super) fn fetch_catalog(
+    provider: Provider,
+    root: &std::path::Path,
+) -> Result<models::Catalog, String> {
+    if provider == CODEX {
+        codex_transport::fetch_catalog(root)
+    } else {
+        acp::fetch_catalog(provider, root)
     }
 }
 

@@ -7,6 +7,7 @@ use std::{collections::HashMap, path::Path};
 
 mod mcp;
 mod plan;
+mod roles;
 mod run;
 mod smoke;
 mod view;
@@ -15,6 +16,9 @@ mod view;
 pub(super) struct Construction {
     checkout: Option<PathBuf>,
     feature: Feature,
+    roles: roles::Config,
+    role_catalogs: roles::CatalogCache,
+    role_error: String,
     run: Option<Run>,
     planning_run: Option<Run>,
     action: Option<view::Action>,
@@ -104,8 +108,14 @@ impl Construction {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("Could not remove the saved feature: {error}")),
         }
+        let roles = std::mem::take(&mut self.roles);
+        let role_catalogs = std::mem::take(&mut self.role_catalogs);
+        let role_error = std::mem::take(&mut self.role_error);
         *self = Self {
             checkout: self.checkout.clone(),
+            roles,
+            role_catalogs,
+            role_error,
             version: self.version.wrapping_add(1),
             ..default()
         };
@@ -280,6 +290,16 @@ impl Construction {
         self.stopping = false;
         self.checkout = root;
         self.feature = self.checkout.as_deref().map(load).unwrap_or_default();
+        match roles::Config::load() {
+            Ok(config) => {
+                self.roles = config;
+                self.role_error.clear();
+            }
+            Err(error) => {
+                self.roles = roles::Config::default();
+                self.role_error = error;
+            }
+        }
         self.history.clear();
         self.planning_history.clear();
         self.error.clear();
@@ -344,9 +364,17 @@ impl Construction {
         feature.approval = None;
         feature.reports.clear();
         feature.status = "Waiting for the Architect to connect.".into();
-        let (provider, model, approval) = self
+        let (architect, approval) = self
             .persist()
-            .and_then(|()| agent.feature_settings(agent_engine::RoleAccess::Review))
+            .and_then(|()| {
+                if !self.role_error.is_empty() {
+                    return Err(self.role_error.clone());
+                }
+                Ok((
+                    self.roles.resolve(roles::FeatureRole::Architect, agent)?,
+                    agent.approval_setting()?,
+                ))
+            })
             .map_err(|error| {
                 self.feature.phase = Phase::Blocked;
                 self.feature.status.clone_from(&error);
@@ -355,8 +383,8 @@ impl Construction {
             })?;
         self.run = Some(Run::start(run::Request {
             root: repo.root.clone(),
-            provider,
-            model,
+            lead: architect,
+            worker: None,
             approval,
             prompt,
             tasks: Vec::new(),
@@ -371,7 +399,12 @@ impl Construction {
     }
 
     fn start(&mut self, repo: &Repository, agent: &agent_session::Session) -> Result<(), String> {
-        let (provider, model, approval) = agent.feature_settings(agent_engine::RoleAccess::Work)?;
+        if !self.role_error.is_empty() {
+            return Err(self.role_error.clone());
+        }
+        let foreman = self.roles.resolve(roles::FeatureRole::Foreman, agent)?;
+        let worker = self.roles.resolve(roles::FeatureRole::Worker, agent)?;
+        let approval = agent.approval_setting()?;
         self.feature.start(&repo.revision)?;
         let (prompt, tasks) = plan::construction_request(&self.feature);
         self.feature.reports.clear();
@@ -389,8 +422,8 @@ impl Construction {
         }
         self.run = Some(Run::start(run::Request {
             root: repo.root.clone(),
-            provider,
-            model,
+            lead: foreman,
+            worker: Some(worker),
             approval,
             prompt,
             tasks,

@@ -560,12 +560,15 @@ model preferences, and local conversation history.
 **Settings → Agent provider → Model → Refresh models** connects the selected CLI and
 loads its available models. Codex uses its paginated `model/list`; Agy, Grok and
 Muse use the model choices advertised by their ACP session. Open **Model** and
-pick a choice for the next turn. Selection
+pick a choice for the next turn. When the selected model or provider exposes
+reasoning effort levels (Codex `supportedReasoningEfforts` or an ACP
+`thought_level` option), an **Effort** row appears below the model list. Selection
 is disabled while work or voice is active. Explicit choices are saved per
-provider in `agent-models.json` beside desktop preferences. **Use provider
-settings** removes that override and reconnects. A missing saved model blocks
-new turns until you choose an available model or remove the override; catalog
-and login errors remain visible in the model panel.
+provider in `agent-models.json` and `agent-efforts.json` beside desktop
+preferences. **Use provider settings** removes both overrides and reconnects. A
+missing saved model or unsupported effort blocks new turns until you choose an
+available option or remove the override; catalog and login errors remain visible
+in the model panel.
 Enter a message and choose **Send**, or press **Enter**. **Shift+Enter** inserts a
 new line. Settings can restore **Cmd/Ctrl+Enter** for sending. During an active
 Codex or Antigravity turn, **Steer** sends new instructions into that same work.
@@ -650,9 +653,12 @@ integration is native-only; the deployed browser does not start local agents.
 
 ### Plan and build a feature
 
-Open a solo live worktree and choose **Features** in VibePad. Enter a goal and
+Open a solo live worktree and choose **Features** in VibePad. Expand **Role
+models** to assign a provider, model, and reasoning effort separately for
+**Architect**, **Foreman**, and **Worker** (saved in `feature-roles.json`), or
+leave any role on **Settings default**. Enter a goal and
 select **Send goal**. The tab saves the feature immediately and shows the
-Architect's progress through the agent provider selected in VibePad settings.
+Architect's progress through its assigned provider.
 VibePad and the local MCP `plan_feature` tool both open a dedicated planning
 session. ACP review uses a checkout copy and requires macOS process isolation,
 which blocks filesystem writes by the agent and its child processes. Choose a CLI
