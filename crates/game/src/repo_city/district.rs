@@ -43,6 +43,7 @@ pub(super) struct MirrorMotion {
 
 pub(super) struct Lights {
     glass: Handle<Mesh>,
+    sign: Handle<Mesh>,
     beacon: Handle<Mesh>,
     tint: [Handle<StandardMaterial>; 4],
     spill: [Handle<StandardMaterial>; 4],
@@ -60,6 +61,7 @@ impl Lights {
         };
         Self {
             glass: meshes.add(Rectangle::new(1., 1.)),
+            sign: meshes.add(Rectangle::new(1., file_facade::SIGN_ASPECT)),
             beacon: meshes.add(Cuboid::from_size(Vec3::ONE)),
             tint: TINTS.map(|ink| neon(ink, materials)),
             spill: TINTS.map(|ink| neon(ink.map(|value| value * 0.29), materials)),
@@ -175,7 +177,7 @@ impl Lights {
         }
         let sign = label(
             commands,
-            meshes,
+            &self.sign,
             materials,
             images,
             &district.name,

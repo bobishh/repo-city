@@ -102,13 +102,16 @@ impl Session {
         let worker_stop = stop.clone();
         let folder = root.clone();
         thread::spawn(move || {
-            let (event, events) = mpsc::sync_channel(1);
+            const QUEUE: usize = 256;
+            let (event, events) = mpsc::sync_channel(QUEUE);
+            let overflow = Arc::new(AtomicBool::new(false));
+            let callback_overflow = overflow.clone();
             let watcher =
                 notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-                    if result.is_err()
-                        || result.is_ok_and(|event| !matches!(event.kind, EventKind::Access(_)))
+                    if !matches!(&result, Ok(event) if matches!(event.kind, EventKind::Access(_)))
+                        && event.try_send(result).is_err()
                     {
-                        let _ = event.try_send(());
+                        callback_overflow.store(true, Ordering::Relaxed);
                     }
                 })
                 .and_then(|mut watcher| {
@@ -139,12 +142,34 @@ impl Session {
                     if worker_stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    if events.recv_timeout(BATCH).is_ok() {
+                    let first = match events.recv_timeout(BATCH) {
+                        Ok(first) => first,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if overflow.swap(false, Ordering::Relaxed) {
+                                break;
+                            }
+                            continue;
+                        }
+                    };
+                    thread::sleep(BATCH);
+                    let mut paths = HashSet::new();
+                    let mut rescan = false;
+                    for event in std::iter::once(first).chain(events.try_iter().take(QUEUE)) {
+                        match event {
+                            Ok(event) if !event.need_rescan() && !event.paths.is_empty() => {
+                                paths.extend(event.paths);
+                            }
+                            _ => rescan = true,
+                        }
+                    }
+                    if overflow.swap(false, Ordering::Relaxed)
+                        || rescan
+                        || previous.worktree_paths_may_change(paths.iter().map(PathBuf::as_path))
+                    {
                         break;
                     }
                 }
-                thread::sleep(BATCH);
-                let _ = events.try_recv();
             }
         });
         Self {
