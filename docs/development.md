@@ -81,6 +81,11 @@ To serve the browser build locally, run
 [http://127.0.0.1:18791](http://127.0.0.1:18791). Browser tests run the
 compiled WASM against GitHub API fixtures.
 
+Open tabs load the engine version pinned in their HTML when you open a city.
+Regular web builds keep those versions. After closing old tabs, run
+`./scripts/build-web.sh --prune` to remove older generated engine bundles.
+It retains the versions referenced by the new and previous HTML files.
+
 On macOS, run the ACP write protection fixture from a process that can apply
 Seatbelt. It checks the live checkout and external Git directory through direct
 paths, symlinks, and child processes.

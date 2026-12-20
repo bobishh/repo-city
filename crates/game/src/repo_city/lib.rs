@@ -353,6 +353,8 @@ struct ReviewToast;
 struct TargetLabel;
 #[derive(Component)]
 struct CitySun;
+#[derive(Component)]
+struct PickerCamera;
 #[derive(Component, Default)]
 struct Pilot {
     captured: bool,
@@ -1663,14 +1665,7 @@ fn spawn_city(
         |_| Vec2::from_array(repo.0.files[explorer.selected].position),
         |(pose, _)| pose.translation.xz(),
     );
-    let detail = if set.representation != "facades" {
-        city_stream::Detail::Standard
-    } else if city_stream::project_map(&navigation) {
-        city_stream::Detail::ProjectMap
-    } else {
-        city_stream::Detail::City
-    };
-    let (evicted, batch) = stream.next(&repo.0, eye, explorer.selected, detail);
+    let (evicted, batch) = stream.next(&repo.0, eye, explorer.selected);
     if !evicted.is_empty() {
         for (entity, file, district) in &parts {
             let item = file

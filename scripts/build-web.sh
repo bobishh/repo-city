@@ -2,6 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if [[ $# -gt 1 || (${1:-} != "" && $1 != --prune) ]]; then
+  echo "Usage: $0 [--prune]" >&2
+  exit 2
+fi
 output="${REPO_CITY_WEB_ROOT:-web/dist}"
 mkdir -p "$output/assets"
 mkdir -p "$output/licenses"
@@ -58,7 +62,7 @@ for renderer in webgpu webgl2; do
   if [[ "$renderer" == webgpu ]]; then node web/build-webgpu.mjs "$output/$directory/repo_city.js"; fi
 done
 
-python3 - "$output" <<'PYCODE'
+python3 - "$output" "${1:-}" <<'PYCODE'
 from pathlib import Path
 import gzip
 import hashlib
@@ -99,14 +103,23 @@ gl = package(root / "game-gl", False)
 html = Path("web/index.html").read_text()
 html = html.replace('<html lang="en">', f'<html lang="en" data-engine-build="{build}" data-engine-gl-build="{gl}">', 1)
 html = html.replace('src="./app.mjs"', f'src="./app.mjs?v={build}-{gl}"', 1)
+index = root / "index.html"
+previous = index.read_text() if index.is_file() else ""
 staged_index = root / "index.html.new"
 staged_index.write_text(html)
-staged_index.replace(root / "index.html")
+staged_index.replace(index)
 
-for directory, current in ((root / "game", build), (root / "game-gl", gl)):
-    for candidate in directory.iterdir():
-        if (candidate.name != current and re.fullmatch(r"[0-9a-f]{24}", candidate.name)
-                and not candidate.is_symlink() and (candidate / "repo_city.js").is_file()
-                and (candidate / "repo_city_bg.wasm.gz").is_file()):
-            shutil.rmtree(candidate)
+# Open tabs import their pinned engine on first use, potentially many builds later.
+if sys.argv[2] == "--prune":
+    keep = {build, gl, *re.findall(r'data-engine(?:-gl)?-build="([0-9a-f]{24})"', previous)}
+    for directory in (root / "game", root / "game-gl"):
+        files = {"repo_city.js", "repo_city_bg.wasm.gz"}
+        if directory.name == "game":
+            files.add("webgpu-shader.mjs")
+        for candidate in directory.iterdir():
+            if (candidate.name not in keep and re.fullmatch(r"[0-9a-f]{24}", candidate.name)
+                    and not candidate.is_symlink() and candidate.is_dir()
+                    and {p.name for p in candidate.iterdir()} == files
+                    and all((candidate / name).is_file() for name in files)):
+                shutil.rmtree(candidate)
 PYCODE

@@ -8,8 +8,6 @@ const CELL: f32 = 160.;
 pub(super) const RADIUS: f32 = 640.;
 pub(super) const EAGER_FILES: usize = 160;
 const FILE_LIMIT: usize = 5000;
-const CITY_DETAIL_LIMIT: usize = 384;
-const CITY_DETAIL_RADIUS: f32 = 320.;
 const DISTRICT_LIMIT: usize = 256;
 const SPAWNS_PER_FRAME: usize = 24;
 const REMOVALS_PER_FRAME: usize = 48;
@@ -21,17 +19,6 @@ const DISTANT_CHUNK_SIZE: usize = 256;
 pub(super) enum Item {
     File(usize),
     District(usize),
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Detail {
-    ProjectMap,
-    City,
-    Standard,
-}
-
-pub(super) fn project_map(navigation: &city_navigation::Navigation) -> bool {
-    navigation.overview_level() == Some(city_navigation::Overview::Project)
 }
 
 #[derive(Component)]
@@ -58,6 +45,7 @@ impl Stream {
             self.desired
                 .extend((0..repo.districts.len()).map(Item::District));
             self.desired.extend((0..repo.files.len()).map(Item::File));
+            return;
         }
         for (index, file) in repo.files.iter().enumerate() {
             self.cells
@@ -141,28 +129,14 @@ impl Stream {
         repo: &Repository,
         eye: Vec2,
         selected: usize,
-        detail: Detail,
     ) -> (HashSet<Item>, Vec<Item>) {
-        let (radius, file_limit, stream) = match detail {
-            Detail::ProjectMap => {
-                self.eye_cell = None;
-                self.retiring.clear();
-                self.checked = 0;
-                return (std::mem::take(&mut self.resident), Vec::new());
-            }
-            Detail::City => (
-                CITY_DETAIL_RADIUS,
-                CITY_DETAIL_LIMIT,
-                repo.files.len() > EAGER_FILES,
-            ),
-            Detail::Standard => (RADIUS, FILE_LIMIT, repo.files.len() > EAGER_FILES),
-        };
+        let large = repo.files.len() > EAGER_FILES;
         let eye_cell = cell(eye);
-        if stream && self.eye_cell != Some(eye_cell) {
+        if large && self.eye_cell != Some(eye_cell) {
             self.eye_cell = Some(eye_cell);
             let center = (eye_cell.as_vec2() + Vec2::splat(0.5)) * CELL;
-            let min = cell(center - Vec2::splat(radius));
-            let max = cell(center + Vec2::splat(radius));
+            let min = cell(center - Vec2::splat(RADIUS));
+            let max = cell(center + Vec2::splat(RADIUS));
             let mut candidates = HashSet::new();
             for x in min.x..=max.x {
                 for y in min.y..=max.y {
@@ -183,7 +157,7 @@ impl Stream {
                         }
                     };
                     let distance = center.distance_squared(point);
-                    (distance <= radius * radius).then_some((item, distance))
+                    (distance <= RADIUS * RADIUS).then_some((item, distance))
                 })
                 .collect::<Vec<_>>();
             nearby.sort_unstable_by(|(a, ad), (b, bd)| ad.total_cmp(bd).then_with(|| a.cmp(b)));
@@ -192,7 +166,7 @@ impl Stream {
                 .into_iter()
                 .filter_map(|(item, _)| {
                     let (count, limit) = match item {
-                        Item::File(_) => (&mut files, file_limit),
+                        Item::File(_) => (&mut files, FILE_LIMIT),
                         Item::District(_) => (&mut districts, DISTRICT_LIMIT),
                     };
                     *count += 1;
@@ -213,14 +187,14 @@ impl Stream {
                 evicted.insert(item);
             }
         }
-        let limit = if stream {
-            SPAWNS_PER_FRAME
+        let limit = if large {
+            SPAWNS_PER_FRAME.min(FILE_LIMIT.saturating_sub(self.resident.len()))
         } else {
             self.desired.len()
         };
         let first = Item::File(selected);
         let mut spawned = Vec::new();
-        if stream && !self.resident.contains(&first) && self.desired.contains(&first) {
+        if large && limit > 0 && !self.resident.contains(&first) && self.desired.contains(&first) {
             self.resident.insert(first);
             spawned.push(first);
         }
@@ -241,41 +215,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_small_city_uses_a_batched_mesh_on_the_project_map() {
-        let mut repo = repository_picker::empty();
-        repo.files.push(repo_world::File {
-            path: "README.md".into(),
-            before: None,
-            after: None,
-            change: Change::Added,
-            position: [10., 10.],
-        });
-        repo.districts.push(repo_world::District {
-            name: "root".into(),
-            position: [0., 0.],
-            size: [40., 40.],
-        });
-        let mut navigation = city_navigation::Navigation::default();
-        navigation.open_project_map(Transform::default(), &repo, 1.6, false, true);
-        let mut app = App::new();
-        app.insert_resource(Repo(repo))
-            .insert_resource(WorldSet::load(None).unwrap())
-            .insert_resource(navigation)
-            .init_resource::<file_facade::ChangesOnly>()
-            .init_resource::<FileTasks>()
-            .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<StandardMaterial>>()
-            .add_systems(Update, draw_distant_city);
-        app.update();
-        let world = app.world_mut();
-        assert_eq!(world.query::<&DistantCity>().iter(world).count(), 1);
-        app.insert_resource(city_navigation::Navigation::default());
-        app.update();
-        let world = app.world_mut();
-        assert_eq!(world.query::<&DistantCity>().iter(world).count(), 1);
-    }
-
-    #[test]
     fn flight_streams_nearby_buildings_in_bounded_batches_without_pruning_search_paths() {
         let mut repo = repository_picker::empty();
         repo.files = (0..6000)
@@ -289,47 +228,18 @@ mod tests {
             .collect();
         let mut stream = Stream::default();
         stream.reset(&repo);
-        let (_, first) = stream.next(&repo, Vec2::ZERO, 0, Detail::Standard);
+        let (_, first) = stream.next(&repo, Vec2::ZERO, 0);
         assert_eq!(first.len(), SPAWNS_PER_FRAME);
         assert_eq!(first[0], Item::File(0));
         assert!(!first.contains(&Item::File(5999)));
-        let (_, second) = stream.next(&repo, Vec2::ZERO, 0, Detail::Standard);
+        let (_, second) = stream.next(&repo, Vec2::ZERO, 0);
         assert_eq!(second.len(), SPAWNS_PER_FRAME);
         assert!(second.iter().all(|file| !first.contains(file)));
-        let (left, arrived) = stream.next(
-            &repo,
-            repo.files[5999].position.into(),
-            5999,
-            Detail::Standard,
-        );
+        let (left, arrived) = stream.next(&repo, repo.files[5999].position.into(), 5999);
         assert!(first.iter().all(|item| left.contains(item)));
         assert_eq!(arrived.len(), SPAWNS_PER_FRAME);
         assert_eq!(arrived[0], Item::File(5999));
         assert_eq!(repo.files.len(), 6000);
-    }
-
-    #[test]
-    fn project_map_evicts_detail_and_flight_reloads_the_selected_file_first() {
-        let mut repo = repository_picker::empty();
-        repo.files = (0..200)
-            .map(|index| repo_world::File {
-                path: format!("{index:03}.rs"),
-                before: None,
-                after: None,
-                change: Change::Added,
-                position: [index as f32 * 25., 0.],
-            })
-            .collect();
-        let mut stream = Stream::default();
-        stream.reset(&repo);
-        let (_, near) = stream.next(&repo, Vec2::ZERO, 0, Detail::City);
-        assert!(!near.is_empty());
-        assert!(!near.contains(&Item::File(199)));
-        let (removed, spawned) = stream.next(&repo, Vec2::ZERO, 0, Detail::ProjectMap);
-        assert_eq!(removed, near.into_iter().collect::<HashSet<_>>());
-        assert!(spawned.is_empty());
-        let (_, arrived) = stream.next(&repo, repo.files[199].position.into(), 199, Detail::City);
-        assert_eq!(arrived[0], Item::File(199));
     }
 
     #[test]
@@ -635,8 +545,7 @@ pub(super) fn draw_distant_city(
     )>,
     mut previous_progress: Local<Option<f32>>,
 ) {
-    let enabled = !repo.0.files.is_empty()
-        && (set.representation == "facades" || repo.0.files.len() > EAGER_FILES);
+    let enabled = repo.0.files.len() > EAGER_FILES;
     let tint = if set.is_abyss() {
         world_set::abyss::scene::distant_tint(navigation.overview())
     } else {

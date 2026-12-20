@@ -719,12 +719,25 @@ mod tests {
         assert_eq!(changed_before.len(), 7);
         assert!(stable_before.len() > 119 * 7);
 
+        // Switching to the project map must keep road endpoints, rims and live markers.
+        let mut map = city_navigation::Navigation::default();
+        map.open_project_map(Transform::default(), &next, 1.6, false, true);
+        app.insert_resource(map);
+        app.update();
+        let (stable_map, changed_map) = objects(app.world_mut());
+        assert_eq!(stable_map.len(), stable_before.len());
+        assert_eq!(stable_map, stable_before);
+        assert_eq!(changed_map, changed_before);
+
         send.send(Ok((next, 1))).unwrap();
         app.update();
         let (stable_after, changed_after) = objects(app.world_mut());
         assert_eq!(stable_after, stable_before);
         assert_eq!(changed_after.len(), changed_before.len());
         assert!(changed_after.is_disjoint(&changed_before));
+        app.insert_resource(city_navigation::Navigation::default());
+        app.update();
+        assert_eq!(objects(app.world_mut()), (stable_after, changed_after));
         let expected = &app.world().resource::<Repo>().0.files[57].path;
         let live = app.world().resource::<Live>();
         assert_eq!(live.change_generation(), 1);

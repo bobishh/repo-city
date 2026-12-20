@@ -107,7 +107,7 @@ fn spawn(
 fn layout(
     repo: Res<Repo>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    city: Query<(), Or<(With<Facade>, With<city_stream::DistantCity>)>>,
+    buildings: Query<(), With<Facade>>,
     mut cover: Query<(&Cover, &mut Node)>,
     mut overlays: Query<&mut Node, (With<CityOverlay>, Without<Cover>)>,
     mut credit: Query<&mut Node, (With<CoverCredit>, Without<Cover>, Without<CityOverlay>)>,
@@ -117,7 +117,7 @@ fn layout(
         return;
     };
     let visible = repo.0.files.is_empty() || (!cover.library && !*city_seen);
-    *city_seen |= !city.is_empty();
+    *city_seen |= !buildings.is_empty();
     let viewport = Vec2::new(window.width(), window.height());
     let (size, offset) = fit(viewport, cover.aspect, cover.focus);
     for mut overlay in &mut overlays {
