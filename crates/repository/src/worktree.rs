@@ -1,4 +1,5 @@
 //! Working directory snapshots and explicit changes to local paths.
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
@@ -137,6 +138,52 @@ impl Repository {
             }
         }
         Repository::from_trees(root, format!("worktree:{head}"), Some(head), before, after)
+    }
+
+    /// False only when every reported path is safely outside the tracked inventory.
+    pub fn worktree_paths_may_change<'a>(&self, paths: impl IntoIterator<Item = &'a Path>) -> bool {
+        let mut candidates = BTreeSet::new();
+        for path in paths {
+            let Ok(path) = path.strip_prefix(&self.root) else {
+                return true;
+            };
+            let Some(parts) = path
+                .iter()
+                .map(|part| part.to_str())
+                .collect::<Option<Vec<_>>>()
+            else {
+                return true;
+            };
+            if parts.is_empty()
+                || parts[0].eq_ignore_ascii_case(".git")
+                || parts.last() == Some(&".gitignore")
+            {
+                return true;
+            }
+            let path = parts.join("/");
+            let index = self.files.partition_point(|file| file.path < path);
+            let descendant = format!("{path}/");
+            let directory = self.files.partition_point(|file| file.path < descendant);
+            if self.files.get(index).is_some_and(|file| file.path == path)
+                || self
+                    .files
+                    .get(directory)
+                    .is_some_and(|file| file.path.starts_with(&descendant))
+            {
+                return true;
+            }
+            candidates.insert(path);
+        }
+        if candidates.is_empty() {
+            return false;
+        }
+        // Git emits one quoted line per ignored input. Quoting also escapes newlines
+        // in file names. If the check fails, the watcher must refresh the inventory.
+        let mut args = vec!["-c", "core.quotePath=true", "check-ignore", "--"];
+        args.extend(candidates.iter().map(String::as_str));
+        !git(&self.root, &args).is_ok_and(|ignored| {
+            ignored.iter().filter(|&&byte| byte == b'\n').count() == candidates.len()
+        })
     }
 }
 
@@ -395,6 +442,26 @@ mod tests {
         changed.sort_unstable();
         assert_eq!(changed, [".gitignore", "new-source.rs"]);
         assert!(generated.join("artifact-2898.txt").is_file());
+    }
+
+    #[test]
+    fn watcher_skips_ignored_batches_and_keeps_source_and_git_changes() {
+        let fixture = AssetFixture::new("watch-paths");
+        fs::write(fixture.0.join(".gitignore"), "/build/\n/image.png\n").unwrap();
+        fs::create_dir(fixture.0.join("build")).unwrap();
+        fs::write(fixture.0.join("build/source.rs"), "source").unwrap();
+        git(&fixture.0, &["add", "--force", "build/source.rs"]).unwrap();
+        let snapshot = Repository::open_worktree(&fixture.0).unwrap();
+        let build = snapshot.root.join("build/artifact\n.png");
+        let parent = snapshot.root.join("build");
+        let source = snapshot.root.join("src/main.rs");
+        let tracked = snapshot.root.join("image.png");
+        let config = snapshot.root.join(".git/index");
+        assert!(!snapshot.worktree_paths_may_change([build.as_path()]));
+        assert!(snapshot.worktree_paths_may_change([build.as_path(), source.as_path()]));
+        assert!(snapshot.worktree_paths_may_change([tracked.as_path()]));
+        assert!(snapshot.worktree_paths_may_change([parent.as_path()]));
+        assert!(snapshot.worktree_paths_may_change([config.as_path()]));
     }
 
     #[test]

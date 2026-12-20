@@ -27,7 +27,9 @@ pub(super) fn street_sign(title: &str, tint: [f32; 3]) -> (Image, std::ops::Rang
     let advance = title.chars().map(source_advance).sum::<f32>() * TITLE_SIZE / 20.;
     let left = (TITLE_LEFT - 2.) / width - 0.5;
     let right = (TITLE_LEFT + advance + 2.).min(width) / width - 0.5;
-    (render(title, &[], tint, WIDTH, 64), left..right)
+    let mut image = render(title, &[], tint, WIDTH, 64);
+    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    (image, left..right)
 }
 
 pub fn render(
@@ -609,6 +611,7 @@ pub(super) fn facade_atlas(state: Coverage, print: FacadePrint) -> Image {
         RenderAssetUsages::default(),
     );
     mipmap_preview(&mut image, ImageAddressMode::Repeat);
+    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
     image
 }
 

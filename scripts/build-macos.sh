@@ -7,7 +7,10 @@ if [[ -z "${REPO_CITY_BUILD_REVISION:-}" ]] && [[ "$(git rev-parse --show-toplev
     if ! git diff --quiet HEAD --; then revision+="+dirty"; fi
     export REPO_CITY_BUILD_REVISION="$revision"
 fi
-cargo build -p repo-city --bin vibe-city "$@"
+profile="${VIBE_CITY_BUILD_PROFILE:-release}"
+cargo build -p repo-city --bin vibe-city --profile "$profile" "$@"
+profile_dir="$profile"
+[[ "$profile" != dev ]] || profile_dir=debug
 target_dir="${CARGO_TARGET_DIR:-$project_dir/target}"
 bundle="$project_dir/dist/Repo City.app"
 mkdir -p "$project_dir/dist"
@@ -15,7 +18,7 @@ staging=$(mktemp -d "$project_dir/dist/.repo-city-build.XXXXXX")
 trap 'rm -rf "$staging"' EXIT
 candidate="$staging/Repo City.app"
 mkdir -p "$candidate/Contents/MacOS" "$candidate/Contents/Resources"
-cp "$target_dir/debug/vibe-city" "$candidate/Contents/MacOS/repo-city"
+cp "$target_dir/$profile_dir/vibe-city" "$candidate/Contents/MacOS/repo-city"
 cp "$project_dir/assets/RepoCity.icns" "$candidate/Contents/Resources/RepoCity.icns"
 licenses="$candidate/Contents/Resources/licenses"
 mkdir -p "$licenses"

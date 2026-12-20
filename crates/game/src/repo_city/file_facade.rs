@@ -662,6 +662,7 @@ mod tests {
                  mut meshes: ResMut<Assets<Mesh>>,
                  mut materials: ResMut<Assets<StandardMaterial>>,
                  mut images: ResMut<Assets<Image>>| {
+                    let quad = meshes.add(Rectangle::new(1., SIGN_ASPECT));
                     [
                         Vec3::new(-5., 7.6, 12.),
                         Vec3::new(12., 7.6, 12.),
@@ -670,7 +671,7 @@ mod tests {
                     .map(|position| {
                         label(
                             &mut commands,
-                            &mut meshes,
+                            &quad,
                             &mut materials,
                             &mut images,
                             "district",

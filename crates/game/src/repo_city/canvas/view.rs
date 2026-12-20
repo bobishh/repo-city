@@ -1322,27 +1322,115 @@ fn dialog(parent: &mut ChildSpawnerCommands, canvas: &Canvas, repo: &Repository,
 }
 
 pub(super) fn world_camera(
+    mut commands: Commands,
     canvas: Res<Canvas>,
+    repo: Res<Repo>,
     mut player: Query<(Entity, &mut Camera), PlayerCamera>,
-    mut suspended: Local<Option<(Entity, bool)>>,
+    mut picker: Query<(Entity, &mut Camera), (With<PickerCamera>, Without<Camera3d>)>,
 ) {
-    if canvas.hides_tablet() && canvas.camera.is_some() {
-        if suspended.is_none()
-            && let Ok((entity, mut camera)) = player.single_mut()
-        {
-            *suspended = Some((entity, camera.is_active));
-            camera.is_active = false;
-        }
-    } else if let Some((entity, was_active)) = suspended.take()
-        && let Ok((_, mut camera)) = player.get_mut(entity)
+    use bevy::ui::IsDefaultUiCamera;
+    let Ok((world, mut camera)) = player.single_mut() else {
+        return;
+    };
+    let show_picker = !picker.is_empty() && repo.0.files.is_empty();
+    if let Ok((panel, mut view)) = picker.single_mut()
+        && view.is_active != show_picker
     {
-        camera.is_active = was_active;
+        view.is_active = show_picker;
+        let (old, new) = if show_picker {
+            (world, panel)
+        } else {
+            (panel, world)
+        };
+        commands.entity(old).remove::<IsDefaultUiCamera>();
+        commands.entity(new).insert(IsDefaultUiCamera);
+    }
+    // The fullscreen overlay has its own UI target. Keep the default target for reopening.
+    let active = !show_picker && canvas.overlay_camera().is_none();
+    if camera.is_active != active {
+        camera.is_active = active;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn fullscreen_canvas_suspends_city_rendering_until_close() {
+        use bevy::ui::IsDefaultUiCamera;
+        use bevy::winit::{UpdateMode, WinitSettings};
+        let mut app = App::new();
+        app.insert_resource(Repo(repository_picker::empty()))
+            .init_resource::<city_navigation::Navigation>()
+            .init_resource::<Time<Real>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<listing::Listing>()
+            .init_resource::<file_facade::ChangesOnly>()
+            .init_resource::<Canvas>()
+            .add_systems(Update, world_camera);
+        city_render::install(&mut app);
+        let city = app
+            .world_mut()
+            .spawn((Camera3d::default(), IsDefaultUiCamera))
+            .id();
+        let overlay = app.world_mut().spawn(Camera2d).id();
+        let active = |app: &App, entity| app.world().get::<Camera>(entity).unwrap().is_active;
+        app.update();
+        let world = app.world_mut();
+        let picker = world
+            .query_filtered::<Entity, With<PickerCamera>>()
+            .single(world)
+            .unwrap();
+        assert!(active(&app, picker) && !active(&app, city));
+        assert!(app.world().get::<IsDefaultUiCamera>(picker).is_some());
+        assert!(app.world().get::<IsDefaultUiCamera>(city).is_none());
+        app.world_mut()
+            .resource_mut::<Repo>()
+            .0
+            .files
+            .push(repo_world::File {
+                path: "main.rs".into(),
+                before: None,
+                after: None,
+                change: Change::Added,
+                position: [0.; 2],
+            });
+        app.world_mut().spawn(physics::Lifetime(3.));
+        app.world_mut()
+            .resource_mut::<file_facade::ChangesOnly>()
+            .enabled = true;
+        app.update();
+        assert!(!active(&app, picker) && active(&app, city));
+        assert!(app.world().get::<IsDefaultUiCamera>(picker).is_none());
+        assert!(app.world().get::<IsDefaultUiCamera>(city).is_some());
+        app.insert_resource(Canvas {
+            target: true,
+            elapsed: FULL,
+            camera: Some(overlay),
+            ..default()
+        });
+        app.update();
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .advance_by(std::time::Duration::from_secs(2));
+        app.update();
+        assert!(!active(&app, city) && !active(&app, picker));
+        assert!(matches!(
+            app.world().resource::<WinitSettings>().focused_mode,
+            UpdateMode::Reactive { .. }
+        ));
+        app.insert_resource(Canvas::default());
+        app.update();
+        assert!(active(&app, city));
+        assert_eq!(
+            app.world().resource::<WinitSettings>().focused_mode,
+            UpdateMode::Continuous
+        );
+    }
 
     #[test]
     fn canvas_can_pan_past_origin_and_empty_space_in_every_direction() {

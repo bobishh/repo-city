@@ -24,6 +24,8 @@ mod city_boards;
 mod city_folders;
 mod city_menu;
 mod city_navigation;
+#[cfg(not(target_arch = "wasm32"))]
+mod city_render;
 mod city_stream;
 mod code_texture;
 mod comparison_scene;
@@ -349,6 +351,10 @@ struct ProgressGauge;
 struct ReviewToast;
 #[derive(Component)]
 struct TargetLabel;
+#[derive(Component)]
+struct CitySun;
+#[derive(Component)]
+struct PickerCamera;
 #[derive(Component, Default)]
 struct Pilot {
     captured: bool,
@@ -641,7 +647,7 @@ fn install_city(app: &mut App, args: &[String]) {
                 )
                     .chain(),
                 flight,
-                (file_facade::keep_reading_clear, targeting).chain(),
+                (sync_file_signs, file_facade::keep_reading_clear, targeting).chain(),
                 (
                     city_menu::update,
                     listing::fold_controls,
@@ -733,6 +739,10 @@ fn install_city(app: &mut App, args: &[String]) {
             .run_if(repository_picker::has_city),
     );
     tablet_display::register(app);
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.world().resource::<WorldSet>().representation == "facades" {
+        city_render::install(app);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     app.add_plugins(city_audio::Plugin)
         .add_systems(PostUpdate, synchronize_cursor)
@@ -1059,7 +1069,7 @@ fn browser_refresh(
 
 fn label(
     commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
+    quad: &Handle<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     images: &mut Assets<Image>,
     title: &str,
@@ -1067,23 +1077,97 @@ fn label(
     width: f32,
     ink: [f32; 3],
 ) -> Entity {
-    let (image, text) = code_texture::street_sign(title, ink);
-    let texture = images.add(image);
     commands
         .spawn((
-            Mesh3d(meshes.add(Rectangle::new(1., file_facade::SIGN_ASPECT))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color_texture: Some(texture),
-                unlit: true,
-                cull_mode: None,
-                ..default()
-            })),
+            label_surface(quad, materials, images, title, ink),
             Transform::from_translation(position).with_scale(Vec3::new(width, width, 1.)),
             Visibility::Inherited,
-            file_facade::StreetSign { text },
             CityObject,
         ))
         .id()
+}
+
+fn label_surface(
+    quad: &Handle<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    title: &str,
+    ink: [f32; 3],
+) -> (
+    Mesh3d,
+    MeshMaterial3d<StandardMaterial>,
+    file_facade::StreetSign,
+    bevy::light::NotShadowCaster,
+) {
+    let (image, text) = code_texture::street_sign(title, ink);
+    (
+        Mesh3d(quad.clone()),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color_texture: Some(images.add(image)),
+            unlit: true,
+            cull_mode: None,
+            ..default()
+        })),
+        file_facade::StreetSign { text },
+        bevy::light::NotShadowCaster,
+    )
+}
+
+#[derive(Component)]
+struct FileSign;
+
+fn sync_file_signs(
+    mut commands: Commands,
+    repo: Res<Repo>,
+    eye: Query<&Transform, PlayerCamera>,
+    signs: Query<
+        (
+            Entity,
+            &FileBuilding,
+            &Transform,
+            Has<file_facade::StreetSign>,
+        ),
+        With<FileSign>,
+    >,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut quad: Local<Option<Handle<Mesh>>>,
+) {
+    let Ok(eye) = eye.single() else {
+        return;
+    };
+    for (entity, building, pose, loaded) in &signs {
+        // Keep already visible labels a little longer to avoid rerasterizing at the boundary.
+        let reach: f32 = if loaded { 144. } else { 120. };
+        let nearby = eye.translation.distance_squared(pose.translation) < reach * reach;
+        if nearby && !loaded {
+            let file = &repo.0.files[building.0];
+            let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+            let extension = file_facade::extension(&file.path);
+            let title = if extension.is_empty() {
+                name.to_owned()
+            } else {
+                format!(".{}   {name}", extension.to_uppercase())
+            };
+            let quad = quad
+                .get_or_insert_with(|| meshes.add(Rectangle::new(1., file_facade::SIGN_ASPECT)));
+            commands.entity(entity).insert(label_surface(
+                quad,
+                &mut materials,
+                &mut images,
+                &title,
+                file_facade::INK[file_facade::kind(&file.path)],
+            ));
+        } else if !nearby && loaded {
+            commands.entity(entity).remove::<(
+                Mesh3d,
+                MeshMaterial3d<StandardMaterial>,
+                file_facade::StreetSign,
+                bevy::light::NotShadowCaster,
+            )>();
+        }
+    }
 }
 
 fn mobile_scene() -> bool {
@@ -1108,17 +1192,6 @@ fn setup(
         metallic: 0.6,
         perceptual_roughness: 0.35,
         ..default()
-    });
-    let facades = code_texture::FacadePrint::ALL.map(|print| {
-        if set.is_abyss() {
-            return default();
-        }
-        [code_texture::Coverage::Closed, code_texture::Coverage::Open].map(|coverage| {
-            let mut material =
-                listing::overview_material(images.add(code_texture::facade_atlas(coverage, print)));
-            listing::scale_facade(&mut material, print, code_texture::FACADE_TILE_HEIGHT);
-            materials.add(material)
-        })
     });
     let facade_rims = code_texture::Coverage::ALL.map(|state| {
         if set.is_abyss() {
@@ -1161,7 +1234,7 @@ fn setup(
     });
     commands.insert_resource(Palette {
         shell: shell.clone(),
-        facades,
+        facades: default(),
         facade_neutral,
         facade_rims,
         edge: edge.clone(),
@@ -1193,6 +1266,7 @@ fn setup(
     );
     if !set.is_abyss() {
         commands.spawn((
+            CitySun,
             DirectionalLight {
                 illuminance: 10000.,
                 shadow_maps_enabled: !mobile,
@@ -1488,7 +1562,7 @@ fn spawn_city(
     ),
     mut explorer: ResMut<Explorer>,
     mut progress: ResMut<progress::Progress>,
-    palette: Res<Palette>,
+    mut palette: ResMut<Palette>,
     mut camera: Query<(&mut Transform, &mut Pilot), PlayerCamera>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -1511,9 +1585,6 @@ fn spawn_city(
     if repo.0.files.is_empty() {
         return;
     }
-    let unit = &palette.unit;
-    let plate = &palette.plate;
-    let shell = &palette.shell;
     #[cfg(not(target_arch = "wasm32"))]
     let keep_camera = std::mem::take(&mut live.keep_camera);
     #[cfg(target_arch = "wasm32")]
@@ -1578,8 +1649,8 @@ fn spawn_city(
                 });
             commands.spawn((
                 CityObject,
-                Mesh3d(unit.clone()),
-                MeshMaterial3d(plate.clone()),
+                Mesh3d(palette.unit.clone()),
+                MeshMaterial3d(palette.plate.clone()),
                 Transform::from_xyz(extent.x / 2., -0.7, extent.y / 2.).with_scale(Vec3::new(
                     extent.x + 56.,
                     1.,
@@ -1638,8 +1709,8 @@ fn spawn_city(
                 commands.spawn((
                     CityObject,
                     city_stream::DistrictPart(index),
-                    Mesh3d(unit.clone()),
-                    MeshMaterial3d(shell.clone()),
+                    Mesh3d(palette.unit.clone()),
+                    MeshMaterial3d(palette.shell.clone()),
                     Transform::from_xyz(x + w / 2. - 3., -0.12, z + d / 2. - 1.)
                         .with_scale(Vec3::new(w, 0.18, d)),
                 ));
@@ -1657,6 +1728,16 @@ fn spawn_city(
         };
         let file = &repo.0.files[i];
         let print = code_texture::FacadePrint::for_path(&file.path);
+        if palette.facades[print as usize][0] == Handle::default() {
+            palette.facades[print as usize] =
+                [code_texture::Coverage::Closed, code_texture::Coverage::Open].map(|coverage| {
+                    let mut material = listing::overview_material(
+                        images.add(code_texture::facade_atlas(coverage, print)),
+                    );
+                    listing::scale_facade(&mut material, print, code_texture::FACADE_TILE_HEIGHT);
+                    materials.add(material)
+                });
+        }
         if let Some(listing) = listing.as_mut() {
             listing.building_loaded(i);
         }
@@ -1664,6 +1745,7 @@ fn spawn_city(
         let body = commands
             .spawn((
                 CityObject,
+                city_stream::StreetDetail,
                 Facade { index: i },
                 Mesh3d(assets.block.clone()),
                 MeshMaterial3d(palette.facades[print as usize][0].clone()),
@@ -1694,6 +1776,7 @@ fn spawn_city(
                 .spawn((
                     CityObject,
                     Mesh3d(assets.block.clone()),
+                    city_stream::StreetDetail,
                     MeshMaterial3d(status.clone()),
                     transform(file, size, part),
                 ))
@@ -1701,26 +1784,14 @@ fn spawn_city(
             (stripe, part)
         });
         let kind = file_facade::kind(&file.path);
-        let name = file.path.rsplit('/').next().unwrap_or(&file.path);
-        let extension = file_facade::extension(&file.path);
-        let title = if extension.is_empty() {
-            name.to_owned()
-        } else {
-            format!(".{}   {name}", extension.to_uppercase())
-        };
-        let sign = label(
-            &mut commands,
-            &mut meshes,
-            &mut materials,
-            &mut images,
-            &title,
-            Vec3::ZERO,
-            1.,
-            file_facade::INK[kind],
-        );
-        commands
-            .entity(sign)
-            .insert(transform(file, size, Part::Label));
+        let sign = commands
+            .spawn((
+                CityObject,
+                FileSign,
+                Visibility::Inherited,
+                transform(file, size, Part::Label),
+            ))
+            .id();
         let beam = commands
             .spawn((
                 CityObject,
@@ -1734,6 +1805,7 @@ fn spawn_city(
         let pane = commands
             .spawn((
                 CityObject,
+                city_stream::StreetDetail,
                 district::Glass,
                 bevy::light::NotShadowCaster,
                 Mesh3d(assets.mirror.clone()),

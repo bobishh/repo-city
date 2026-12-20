@@ -2,7 +2,7 @@
 set -euo pipefail
 project_dir="$(cd "$(dirname "$0")/.." && pwd)"
 output="${1:-/tmp/repo-city-review-smoke}"
-"$project_dir/scripts/build-macos.sh" --offline
+VIBE_CITY_BUILD_PROFILE=dev "$project_dir/scripts/build-macos.sh" --offline
 python3 - "$project_dir" "$output" <<'PY'
 from pathlib import Path
 import plistlib, shutil, sys

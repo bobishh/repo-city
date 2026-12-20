@@ -203,6 +203,11 @@ impl Canvas {
         self.request.is_some() || self.target || self.elapsed > RAISE
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn animating(&self) -> bool {
+        self.elapsed != if self.target { FULL } else { 0. } || self.reading.moving()
+    }
+
     pub(super) fn hides_tablet(&self) -> bool {
         self.elapsed >= FULL
     }

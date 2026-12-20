@@ -2,12 +2,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-output=web/dist
+if [[ $# -gt 1 || (${1:-} != "" && $1 != --prune) ]]; then
+  echo "Usage: $0 [--prune]" >&2
+  exit 2
+fi
+output="${REPO_CITY_WEB_ROOT:-web/dist}"
 mkdir -p "$output/assets"
 mkdir -p "$output/licenses"
 cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY.md licenses/stb-textedit-MIT.txt licenses/resvg-MIT.txt licenses/pulldown-cmark-MIT.txt licenses/merman-MIT.txt licenses/bevy-markup-MIT.txt licenses/bevy-markup-APACHE.txt licenses/MPL-2.0.txt licenses/qrcodegen-MIT.txt "$output/licenses/"
 cp assets/fonts/*-LICENSE web/assets/OFL-Caveat.txt "$output/licenses/"
-cp web/index.html web/style.css web/app.mjs web/github.mjs web/syntax.mjs web/github-picker.mjs web/pointer.mjs web/touch.mjs web/progress.mjs web/review.mjs web/pr-review.mjs web/tablet.mjs web/tablet-view.mjs web/audio.mjs web/audio-worklet.mjs "$output/"
+cp web/style.css web/app.mjs web/github.mjs web/syntax.mjs web/github-picker.mjs web/pointer.mjs web/touch.mjs web/progress.mjs web/review.mjs web/pr-review.mjs web/tablet.mjs web/tablet-view.mjs web/audio.mjs web/audio-worklet.mjs "$output/"
 cp web/review-party-client.mjs web/review-party-mesh.mjs web/review-party-ui.mjs "$output/"
 sh ./scripts/stage-room-mesh.sh "${REPO_CITY_MESH_SDK:-../mesh}" "$output/mesh"
 cargo build --locked -p repo-city-room-web --profile web-release --target wasm32-unknown-unknown
@@ -58,10 +62,11 @@ for renderer in webgpu webgl2; do
   if [[ "$renderer" == webgpu ]]; then node web/build-webgpu.mjs "$output/$directory/repo_city.js"; fi
 done
 
-python3 - "$output" <<'PYCODE'
+python3 - "$output" "${1:-}" <<'PYCODE'
 from pathlib import Path
 import gzip
 import hashlib
+import re
 import shutil
 import sys
 
@@ -95,9 +100,26 @@ def package(game, webgpu):
 root = Path(sys.argv[1])
 build = package(root / "game", True)
 gl = package(root / "game-gl", False)
-index = root / "index.html"
-html = index.read_text()
+html = Path("web/index.html").read_text()
 html = html.replace('<html lang="en">', f'<html lang="en" data-engine-build="{build}" data-engine-gl-build="{gl}">', 1)
 html = html.replace('src="./app.mjs"', f'src="./app.mjs?v={build}-{gl}"', 1)
-index.write_text(html)
+index = root / "index.html"
+previous = index.read_text() if index.is_file() else ""
+staged_index = root / "index.html.new"
+staged_index.write_text(html)
+staged_index.replace(index)
+
+# Open tabs import their pinned engine on first use, potentially many builds later.
+if sys.argv[2] == "--prune":
+    keep = {build, gl, *re.findall(r'data-engine(?:-gl)?-build="([0-9a-f]{24})"', previous)}
+    for directory in (root / "game", root / "game-gl"):
+        files = {"repo_city.js", "repo_city_bg.wasm.gz"}
+        if directory.name == "game":
+            files.add("webgpu-shader.mjs")
+        for candidate in directory.iterdir():
+            if (candidate.name not in keep and re.fullmatch(r"[0-9a-f]{24}", candidate.name)
+                    and not candidate.is_symlink() and candidate.is_dir()
+                    and {p.name for p in candidate.iterdir()} == files
+                    and all((candidate / name).is_file() for name in files)):
+                shutil.rmtree(candidate)
 PYCODE
