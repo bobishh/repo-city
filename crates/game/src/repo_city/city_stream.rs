@@ -21,6 +21,10 @@ pub(super) enum Item {
     District(usize),
 }
 
+/// Geometry replaced by the batched buildings on the project map.
+#[derive(Component)]
+pub(super) struct StreetDetail;
+
 #[derive(Component)]
 pub(super) struct DistrictPart(pub usize);
 
@@ -306,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn free_flight_draws_distant_districts_and_buildings_beyond_the_stream_limit() {
+    fn distant_city_replaces_street_detail_only_on_the_project_map() {
         let mut repo = repository_picker::empty();
         repo.districts.push(repo_world::District {
             name: "remote".into(),
@@ -371,6 +375,55 @@ mod tests {
                 .iter()
                 .any(|[x, y, _]| (*x - last).abs() < 10. && y.abs() < 0.1)
         );
+
+        // Switching to the project map keeps road endpoints and reading rims alive.
+        let mut map = city_navigation::Navigation::default();
+        map.open_project_map(
+            Transform::default(),
+            &world.resource::<Repo>().0,
+            1.6,
+            false,
+            true,
+        );
+        let wall = world
+            .spawn((
+                FileBuilding(0),
+                Facade { index: 0 },
+                StreetDetail,
+                Visibility::Inherited,
+            ))
+            .id();
+        let rim = world
+            .spawn((FileBuilding(0), FacadeRim(0), Visibility::Inherited))
+            .id();
+        app.insert_resource(map);
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(wall),
+            Some(&Visibility::Hidden)
+        );
+        assert!(app.world().get::<FileBuilding>(wall).is_some());
+        assert_eq!(
+            app.world().get::<Visibility>(rim),
+            Some(&Visibility::Inherited)
+        );
+        let late = app
+            .world_mut()
+            .spawn((StreetDetail, Visibility::Inherited))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(late),
+            Some(&Visibility::Hidden)
+        );
+        app.insert_resource(city_navigation::Navigation::default());
+        app.update();
+        for part in [wall, late] {
+            assert_eq!(
+                app.world().get::<Visibility>(part),
+                Some(&Visibility::Inherited)
+            );
+        }
     }
 
     // Given a project map and detailed buildings, filtering and restoring at
@@ -544,8 +597,23 @@ pub(super) fn draw_distant_city(
         &MeshMaterial3d<StandardMaterial>,
     )>,
     mut previous_progress: Local<Option<f32>>,
+    mut street: Query<&mut Visibility, With<StreetDetail>>,
+    mut was_map: Local<bool>,
 ) {
     let enabled = repo.0.files.len() > EAGER_FILES;
+    let map = enabled && navigation.overview_level() == Some(city_navigation::Overview::Project);
+    // The stream can add walls while the map is open. Leave rims and road endpoints in place.
+    if map || *was_map {
+        let visibility = if map {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        for mut part in &mut street {
+            part.set_if_neq(visibility);
+        }
+        *was_map = map;
+    }
     let tint = if set.is_abyss() {
         world_set::abyss::scene::distant_tint(navigation.overview())
     } else {

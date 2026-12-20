@@ -1745,6 +1745,7 @@ fn spawn_city(
         let body = commands
             .spawn((
                 CityObject,
+                city_stream::StreetDetail,
                 Facade { index: i },
                 Mesh3d(assets.block.clone()),
                 MeshMaterial3d(palette.facades[print as usize][0].clone()),
@@ -1775,6 +1776,7 @@ fn spawn_city(
                 .spawn((
                     CityObject,
                     Mesh3d(assets.block.clone()),
+                    city_stream::StreetDetail,
                     MeshMaterial3d(status.clone()),
                     transform(file, size, part),
                 ))
@@ -1803,6 +1805,7 @@ fn spawn_city(
         let pane = commands
             .spawn((
                 CityObject,
+                city_stream::StreetDetail,
                 district::Glass,
                 bevy::light::NotShadowCaster,
                 Mesh3d(assets.mirror.clone()),
