@@ -2931,6 +2931,7 @@ fn hud(
     #[cfg(target_arch = "wasm32")] windows: Query<&Window, With<PrimaryWindow>>,
     pilot: Query<&Pilot, PlayerCamera>,
     #[cfg(target_arch = "wasm32")] mut browser_hud: Local<browser_touch::Hud>,
+    #[cfg(target_arch = "wasm32")] listing: Res<listing::Listing>,
     picker: Res<file_picker::FilePicker>,
     #[cfg(not(target_arch = "wasm32"))] repository: Res<repository_picker::RepositoryPicker>,
     #[cfg(not(target_arch = "wasm32"))] native: (
@@ -3028,6 +3029,7 @@ fn hud(
     }
     let city = progress.visited_counts().0;
     let total = repo.0.files.len();
+    #[cfg(not(target_arch = "wasm32"))]
     let filename = file.path.rsplit('/').next().unwrap_or(&file.path);
     let connection_hint = connections.as_deref().and_then(connections::hint);
     let walk_hint = pilot.single().ok().and_then(|pilot| {
@@ -3051,7 +3053,10 @@ fn hud(
         };
         let width = windows.single().map_or(1280., Window::width);
         let route = navigation.change_route_hud(&repo.0, &progress, time.elapsed_secs(), width);
-        browser_hud.publish(filename, [city, total], hint, route);
+        let focused = !navigation.overview()
+            && listing::Listing::visible(&explorer, &navigation)
+            && listing.visible_face().is_some();
+        browser_hud.publish(&file.path, [city, total], hint, route, focused);
     }
     #[cfg(not(target_arch = "wasm32"))]
     for mut node in &mut gauges {

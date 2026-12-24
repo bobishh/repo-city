@@ -1,4 +1,5 @@
 // The Worker holds GitHub credentials; reads and review-comment writes are allowlisted.
+import { repositoryPath } from "./city-link.mjs";
 import { readSmallJson, writeReviewComment } from "./pr-review.mjs";
 import { readPublicGitObject } from "./github-public.mjs";
 const API = "https://api.github.com";
@@ -58,7 +59,7 @@ function redirect(location, cookies = []) {
 function returnPath(value, origin) {
   if (!value?.startsWith("/") || value.startsWith("//") || value.length > 1200) return "/";
   const url = new URL(value, origin);
-  return url.origin === origin && url.pathname === "/" ? url.pathname + url.search : "/";
+  return url.origin === origin && (url.pathname === "/" || repositoryPath(url.pathname)) ? url.pathname + url.search : "/";
 }
 
 function endpoint(url) {

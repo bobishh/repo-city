@@ -1,4 +1,5 @@
 import { blobLimit, loadGitHub, parsePullRequest } from "./github.mjs";
+import { cityURL, repositoryInput, shareURL } from "./city-link.mjs";
 import { createSyntaxCache } from "./syntax.mjs";
 import { createConnectionSyntax } from "./connection-syntax.mjs";
 import { createCityAudio } from "./audio.mjs";
@@ -17,6 +18,7 @@ const worldSelect = form.elements.world;
 const defaultWorld = worldSelect.options[0].value;
 const status = document.querySelector("#status");
 const canvas = document.querySelector("#repo-city");
+const share = document.querySelector("#share");
 const blame = document.querySelector("#blame");
 const cityRepository = document.querySelector("#city-repository");
 const cityFile = document.querySelector("#city-file");
@@ -187,8 +189,9 @@ function nameOpenButton() {
 }
 worldSelect.addEventListener("change", nameOpenButton);
 nameOpenButton();
-for (const name of ["repo", "ref", "base"]) form.elements[name].value = parameters.get(name) ?? "";
-if (parameters.get("pr")) form.elements.repo.value = parameters.get("pr");
+const initial = repositoryInput(new URL(location.href));
+form.elements.repo.value = initial;
+for (const name of ["ref", "base"]) form.elements[name].value = parameters.get(name) ?? "";
 
 function focusCanvas() {
   if (running && !document.querySelector("dialog[open]")) canvas.focus({ preventScroll: true });
@@ -284,6 +287,23 @@ window.addEventListener("keydown", event => {
   changesOnlyRequested = !changesOnlyRequested;
 }, true);
 
+let shareTimer;
+share.addEventListener("click", async () => {
+  if (!running || share.disabled) return;
+  clearTimeout(shareTimer);
+  share.disabled = true;
+  try {
+    await navigator.clipboard.writeText(shareURL(new URL(location.href), active.focusedFile).href);
+    share.textContent = "Copied";
+  } catch {
+    share.textContent = "Failed";
+  } finally {
+    share.disabled = false;
+    shareTimer = setTimeout(() => { share.textContent = "Share"; }, 1800);
+    focusCanvas();
+  }
+});
+
 help.addEventListener("click", () => { if (running) review.help(); });
 function offerFirstTour() {
   try { if (localStorage.getItem(guideKey)) return; }
@@ -323,7 +343,7 @@ function showProgress(count, done, total) {
   count.lastElementChild.value = done;
 }
 
-async function stageRepository(repository, ref, base) {
+async function stageRepository(repository, ref, base, file) {
   await review.load(repository);
   const { review: { repository: name, pull }, progressScope } = repository;
   const snapshot = JSON.parse(repository.snapshot);
@@ -343,7 +363,7 @@ async function stageRepository(repository, ref, base) {
   });
   const canFilterChanges = Boolean(snapshot.baseline);
   const comparisonLabel = pull ? "PR" : base?.trim() ? "Compare" : snapshot.baseline ? "Last commit" : "Initial";
-  active = { repository, blobs: new Map(), pendingBlobs: 0, blameFiles: new Map(), marks, progressError, canFilterChanges, comparisonLabel };
+  active = { repository, destination: file, blobs: new Map(), pendingBlobs: 0, blameFiles: new Map(), marks, progressError, canFilterChanges, comparisonLabel };
   canvasRequest = "";
   cityRepository.textContent = name;
   cityRepository.title = name;
@@ -354,18 +374,7 @@ async function stageRepository(repository, ref, base) {
   blame.removeAttribute("href");
 }
 
-function queryFor(repo, ref, base) {
-  const pull = parsePullRequest(repo);
-  const query = new URLSearchParams({ [pull ? "pr" : "repo"]: repo.trim() });
-  if (!pull && ref?.trim()) query.set("ref", ref.trim());
-  if (!pull && base?.trim()) query.set("base", base.trim());
-  if (worldSelect.value !== defaultWorld) query.set("world", worldSelect.value);
-  if (worldPickerEnabled) query.set("world-picker", "1");
-  if (new URLSearchParams(location.search).get("renderer") === "webgl2") query.set("renderer", "webgl2");
-  return query;
-}
-
-async function openRepository(repo, ref, base, exactBase = false, pinnedComparison) {
+async function openRepository(repo, ref, base, exactBase = false, pinnedComparison, file) {
   if (submit.disabled) return false;
   if (party.state().room?.comparison && !pinnedComparison) {
     status.textContent = "Leave the party before opening a different comparison.";
@@ -374,17 +383,25 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
   const pull = parsePullRequest(repo);
   const nextWorld = worldSelect.value;
   const worldName = worldSelect.selectedOptions[0].label;
-  const query = queryFor(repo, ref, base);
-  if (running && world !== nextWorld) {
-    const previous = new URLSearchParams(location.search);
-    if (exactBase || (previous.get("exact") === "1" &&
-        ["repo", "pr", "ref", "base"].every(key => previous.get(key) === query.get(key)))) {
-      query.set("exact", "1");
-    }
-    location.search = query.toString();
+  const previous = new URL(location.href);
+  let url;
+  try {
+    url = cityURL(location.origin, repo, { ref, base, exact: exactBase, world: nextWorld, file });
+  } catch (error) {
+    status.textContent = error.message;
     return false;
   }
-  if (exactBase) query.set("exact", "1");
+  const query = url.searchParams;
+  if (worldPickerEnabled) query.set("world-picker", "1");
+  if (previous.searchParams.get("renderer") === "webgl2") query.set("renderer", "webgl2");
+  if (running && world !== nextWorld) {
+    if (previous.pathname === url.pathname && previous.searchParams.get("exact") === "1" &&
+        ["repo", "pr", "ref", "base"].every(key => previous.searchParams.get(key) === query.get(key))) {
+      query.set("exact", "1");
+    }
+    location.assign(url);
+    return false;
+  }
   submit.disabled = true;
   worldSelect.disabled = true;
   form.setAttribute("aria-busy", "true");
@@ -407,10 +424,10 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
   let retryWebGL = false;
   let startupTimer;
   const showWebGLRetry = message => {
-    const alternate = new URLSearchParams(query);
-    alternate.set("renderer", "webgl2");
+    const alternate = new URL(url);
+    alternate.searchParams.set("renderer", "webgl2");
     const retry = document.createElement("a");
-    retry.href = `?${alternate}`;
+    retry.href = alternate.href;
     retry.textContent = "Retry with WebGL 2";
     status.replaceChildren(message, " ", retry);
   };
@@ -428,7 +445,7 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
       retryWebGL = !compatibility;
       if (retryWebGL) startupTimer = setTimeout(() => showWebGLRetry("The browser engine is still loading."), 30_000);
       const [, engine] = await Promise.all([
-        stageRepository(repository, ref, base),
+        stageRepository(repository, ref, base, file),
         import(new URL(`${directory}/${build ? `${build}/` : ""}repo_city.js`, import.meta.url).href),
       ]);
       world = nextWorld;
@@ -449,6 +466,7 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
         worldSet: () => world,
         mobileScene: () => compatibility || matchMedia("(pointer: coarse)").matches,
         libraryReading(path, first, last, status, face) {
+          active.focusedFile = path;
           const position = first ? `, lines ${first}–${last}` : "";
           const notice = status ? `, ${status}` : "";
           canvas.setAttribute("aria-label", path ? `${worldName}, ${path}${position}${notice}` : worldName);
@@ -512,7 +530,12 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
         reviewPanel: review.panel,
         reviewSlot: review.takeSlot,
         reviewDestination: review.takeDestination,
-        takeFileDestination: review.takeFileDestination,
+        takeFileDestination() {
+          const destination = active.destination;
+          if (!destination) return review.takeFileDestination();
+          active.destination = undefined;
+          return destination;
+        },
         takeTouchInput: touch.take,
         openFileSearch: review.fileSearch,
         canFilterChanges: () => active.canFilterChanges,
@@ -585,8 +608,9 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
             console.warn("Could not save review progress", error);
           });
         },
-        showCityHud(file, city, total, hint, routeJson) {
-          cityFile.textContent = file;
+        showCityHud(file, city, total, hint, routeJson, focused) {
+          if (!library()) active.focusedFile = focused ? file : "";
+          cityFile.textContent = file.slice(file.lastIndexOf("/") + 1);
           cityFile.title = file;
           showProgress(cityCount, city, total);
           cityHint.textContent = hint;
@@ -641,10 +665,11 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
       cityProgress.hidden = library();
       startControls.hidden = true;
       help.hidden = false;
+      share.hidden = false;
     } else {
       await stageRepository(await loadGitHub(repo, pull ? null : ref, pull ? null : base, githubRequest, settings), ref, base);
     }
-    history.replaceState(null, "", `?${query}`);
+    history.replaceState(null, "", url);
     if (exactBase) {
       form.elements.repo.value = repo;
       form.elements.ref.value = ref ?? "";
@@ -686,11 +711,10 @@ form.addEventListener("submit", event => {
   openRepository(repo.value, ref.value, base.value);
 });
 
-const initial = parameters.get("pr") || parameters.get("repo");
 if (parameters.get("github") === "failed") status.textContent = "GitHub sign-in did not complete.";
 if (parameters.get("github") === "connected") {
   const clean = new URL(location.href);
   clean.searchParams.delete("github");
   history.replaceState(null, "", clean);
 }
-if (initial && !parameters.has("picker")) openRepository(initial, parameters.get("ref"), parameters.get("base"), parameters.get("exact") === "1");
+if (initial && !parameters.has("picker")) openRepository(initial, parameters.get("ref"), parameters.get("base"), parameters.get("exact") === "1", undefined, parameters.get("file"));

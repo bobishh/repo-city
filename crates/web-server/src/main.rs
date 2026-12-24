@@ -76,10 +76,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
+fn city_path(path: &str) -> bool {
+    static CITY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^/([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+)(/pull/[1-9][0-9]{0,14})?/?$").unwrap()
+    });
+    let Some(parts) = CITY.captures(path) else {
+        return false;
+    };
+    if matches!(&parts[2], "." | "..") {
+        return false;
+    }
+    match &parts[1] {
+        "assets" | "game" | "game-gl" | "mesh" | "licenses" | "connections" | "syntax"
+        | "syntax-chunks" | "syntax-source" | "syntax-licenses" => false,
+        "party" if &parts[2] == "config" => false,
+        "github" if parts.get(3).is_none() => !matches!(
+            &parts[2],
+            "login"
+                | "logout"
+                | "session"
+                | "callback"
+                | "blame"
+                | "api"
+                | "public"
+                | "inventory"
+                | "review"
+        ),
+        _ => true,
+    }
+}
+
 async fn dispatch(State(site): State<Arc<Site>>, request: Request) -> Response {
     let head = request.method() == Method::HEAD;
     let path = request.uri().path();
-    let response = if path.starts_with("/github/inventory/") {
+    let response = if city_path(path) {
+        static_file(&site, request.method(), "/").await
+    } else if path.starts_with("/github/inventory/") {
         site.inventory.handle(request.method(), request.uri()).await
     } else if path.starts_with("/github/") {
         site.github.handle(request).await
@@ -213,6 +245,8 @@ fn content_type(name: &str) -> &'static str {
         Some("json") => "application/json",
         Some("wasm") => "application/wasm",
         Some("svg") => "image/svg+xml",
+        Some("xml") => "application/xml;charset=utf-8",
+        Some("jpg" | "jpeg") => "image/jpeg",
         Some("png") => "image/png",
         Some("webp") => "image/webp",
         Some("woff2") => "font/woff2",
@@ -300,6 +334,19 @@ mod tests {
             .await
             .unwrap();
         fs::write(mesh.join("host.js"), "room host").await.unwrap();
+        let assets = [
+            ("/robots.txt", "text/plain;charset=utf-8"),
+            ("/sitemap.xml", "application/xml;charset=utf-8"),
+            ("/assets/og.jpg", "image/jpeg"),
+            ("/game/engine.js", "text/javascript;charset=utf-8"),
+            ("/game-gl/engine.js", "text/javascript;charset=utf-8"),
+            ("/licenses/LICENSE-MIT", "application/octet-stream"),
+        ];
+        for (path, _) in assets {
+            let target = built.join(&path[1..]);
+            fs::create_dir_all(target.parent().unwrap()).await.unwrap();
+            fs::write(target, path).await.unwrap();
+        }
         fs::write(source.join(".hidden"), "hidden").await.unwrap();
         fs::write(scratch.path().join("outside"), "outside")
             .await
@@ -366,6 +413,36 @@ mod tests {
         let html = std::str::from_utf8(&html).unwrap();
         assert!(html.contains(r#"src="https://example.org/script?a=1&amp;b=2" data-project="x&lt;&quot;"></script></head>"#));
 
+        for path in [
+            "/rails/solid_queue",
+            "/github/docs",
+            "/owner/project.js/pull/123/?file=main.rs",
+        ] {
+            let response = request(Method::GET, path).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                header_text(response.headers(), "content-type"),
+                Some("text/html;charset=utf-8")
+            );
+            assert_eq!(to_bytes(response.into_body(), 4096).await.unwrap(), html);
+        }
+        for (path, mime) in assets {
+            let response = request(Method::GET, path).await.unwrap();
+            assert_eq!(header_text(response.headers(), "content-type"), Some(mime));
+            assert_eq!(to_bytes(response.into_body(), 4096).await.unwrap(), path);
+        }
+        for path in [
+            "/party/config",
+            "/assets/missing.jpg",
+            "/game/missing.js",
+            "/owner/repo/pull/0",
+            "/owner/repo/blob/main",
+        ] {
+            assert_eq!(
+                request(Method::GET, path).await.unwrap().status(),
+                StatusCode::NOT_FOUND
+            );
+        }
         for method in [Method::GET, Method::HEAD] {
             let wasm = request(method.clone(), "/game.wasm").await.unwrap();
             assert_eq!(wasm.status(), StatusCode::OK);

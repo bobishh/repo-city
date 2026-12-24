@@ -1,8 +1,12 @@
+import { repositoryPath } from "./city-link.mjs";
 import { handleGitHub } from "./github-auth.mjs";
 
 export default {
   async fetch(request, env) {
     const path = new URL(request.url);
+    if (["GET", "HEAD"].includes(request.method) && repositoryPath(path.pathname)) {
+      return env.ASSETS.fetch(new Request(new URL("/", path), request));
+    }
     if (path.pathname.startsWith("/github/")) return handleGitHub(request, env);
     if (path.pathname === "/game/repo_city_bg.wasm") {
       path.pathname += ".gz";

@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <base href="/">
   <title>Repo City — Explore Git repositories and pull requests as a 3D city</title>
   <meta name="description" content="Explore any GitHub repository or pull request in 3D. Directories form districts, files are buildings with source, diff, and git blame walls — right in your browser.">
   <link rel="canonical" href="https://repo-city.meta-uber-engineer.dev/">
@@ -63,6 +64,7 @@
       </div>
       <div class="city-commands">
         <a id="blame" target="_blank" rel="noopener noreferrer" aria-label="Blame on GitHub" hidden>Blame<span> on GitHub</span></a>
+        <button id="share" type="button" aria-live="polite" title="Copy link to this view" hidden>Share</button>
         <button id="help" type="button" aria-label="How to use Repo City" aria-haspopup="dialog" aria-controls="review-dialog" title="Help · H" hidden>?</button>
       </div>
       <p id="city-hint" hidden></p>
@@ -86,6 +88,12 @@
             <button id="select-repository" class="picker-icon" type="button" aria-label="Select repository">→</button>
           </div>
           <div id="repository-results"></div>
+          <div id="featured-repositories" role="group" aria-label="Open an example repository">
+            <button type="button" data-repository="rails/solid_queue"><span>rails/</span>solid_queue</button>
+            <button type="button" data-repository="bevyengine/bevy"><span>bevyengine/</span>bevy</button>
+            <button type="button" data-repository="sqlite/sqlite"><span>sqlite/</span>sqlite</button>
+            <button type="button" data-repository="facebook/react"><span>facebook/</span>react</button>
+          </div>
         </div>
         <div id="repository-selection" hidden>
           <div class="picker-row picker-selection">
@@ -133,8 +141,9 @@
         <p id="room-invitation-notice" role="status" hidden>Open a repository to join the room in VibePad.</p>
         <p id="status" role="status"></p>
         <div id="picker-footer">
-          <nav id="picker-links" aria-label="Repo City Web source">
+          <nav id="picker-links" aria-label="Repo City links">
             <a href="https://github.com/bobishh/repo-city" target="_blank" rel="noopener">Source on GitHub</a>
+            <a href="https://eggsperiment.al/" target="_blank" rel="noopener">eggsperiment.al</a>
           </nav>
           <button id="github-login" type="button" hidden>Sign in with GitHub</button>
           <details id="github-account" hidden>

@@ -474,7 +474,10 @@ impl GitHub {
                     && value.encode_utf16().count() <= 1200
             })
             .and_then(|value| self.origin.join(value).ok())
-            .filter(|url| url.origin() == self.origin.origin() && url.path() == "/")
+            .filter(|url| {
+                url.origin() == self.origin.origin()
+                    && (url.path() == "/" || super::city_path(url.path()))
+            })
             .map(path_and_query)
             .unwrap_or_else(|| "/".into())
     }

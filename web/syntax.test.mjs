@@ -1,7 +1,26 @@
 import { assert, test } from "./unit.mjs";
-import { catalog } from "./syntax/catalog.mjs";
-import { loaders } from "./syntax/loaders.mjs";
-import { tokenize } from "./syntax-worker.mjs";
+// The browser test server overlays generated assets on the source tree.
+if (typeof window === "undefined") {
+  const { registerHooks } = await import("node:module");
+  const { readFile } = await import("node:fs/promises");
+  const { pathToFileURL } = await import("node:url");
+  const root = pathToFileURL((process.env.REPO_CITY_WEB_ROOT || "web/dist") + "/");
+  registerHooks({
+    resolve(specifier, context, next) {
+      if (/^\.\/syntax(?:-chunks)?\//.test(specifier)) return next(new URL(specifier, root).href, context);
+      return next(specifier, context);
+    },
+  });
+  globalThis.fetch = async path => {
+    if (String(path).endsWith("/syntax/onig.wasm")) {
+      return new Response(await readFile(new URL("syntax/onig.wasm", root)), { headers: { "Content-Type": "application/wasm" } });
+    }
+    return new Response(await readFile(new URL(".." + path, import.meta.url)));
+  };
+}
+const { catalog } = await import("./syntax/catalog.mjs");
+const { loaders } = await import("./syntax/loaders.mjs");
+const { tokenize } = await import("./syntax-worker.mjs");
 
 test("the desktop pack matches the complete web grammar catalog", async () => {
   const { entries, ...desktop } = await (await fetch("/config/textmate-catalog.json")).json();

@@ -36,7 +36,7 @@ canvas[data-pointer-locked] { cursor: none !important; }
 main:has(#repo-city[data-diff-canvas]) :is(#city-header, #change-review-route, #touch-controls, #landscape-credit) { visibility: hidden; }
 .city-brand { grid-area: brand; min-width: 0; }
 .city-brand h1 { margin: 0; }
-.city-commands { grid-area: commands; display: grid; grid-template-columns: 60px 32px; align-items: start; gap: 6px; }
+.city-commands { grid-area: commands; display: grid; grid-template-columns: 60px 66px 32px; align-items: start; gap: 6px; }
 .city-ellipsis { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #city-repository { padding-left: 8px; color: #a5eddc; }
 #city-progress {
@@ -138,7 +138,7 @@ main:has(#repo-city[data-overview]) #city-hint {
 }
 #blame { display: grid; place-items: center; min-height: 32px; padding: 0 8px; font-size: .8rem; white-space: nowrap; text-underline-offset: 0.2em; }
 #blame span { display: none; }
-#help { grid-column: 2; min-width: 32px; min-height: 32px; }
+#help { grid-column: 3; min-width: 32px; min-height: 32px; }
 #city-header #blame { color: #c2ffef; background: #0a171e; border: 1px solid #41616a; }
 #progress-warning {
   position: absolute; z-index: 2; top: 74px; left: 50%; transform: translateX(-50%);
@@ -146,11 +146,12 @@ main:has(#repo-city[data-overview]) #city-hint {
   padding: 8px 10px; background: #151d27; border: 1px solid #a88143; color: #ffe6b7; font-size: .82rem;
 }
 #progress-warning button { border: 0; padding: 0 3px; color: inherit; background: none; font: inherit; cursor: pointer; }
-#help, .city-dialog button {
+#share, #help, .city-dialog button {
   color: #c2ffef; background: #0a171e; border: 1px solid #41616a; border-radius: 0;
   cursor: pointer; font: inherit;
 }
-#help:hover, .city-dialog button:hover { border-color: #91fbdf; background: #173432; }
+#share { grid-column: 2; min-height: 32px; padding: 0; font-size: .8rem; }
+#share:hover, #help:hover, .city-dialog button:hover { border-color: #91fbdf; background: #173432; }
 .city-dialog {
   width: min(520px, calc(100% - 32px)); max-height: calc(100% - 32px);
   padding: 18px 22px; border: 1px solid #55707c; color: #e4f2f2;
@@ -199,9 +200,20 @@ form {
   background: transparent; border: 0; outline: 0; border-radius: 0;
 }
 .picker-search input::placeholder { color: #a4bac2; }
+#featured-repositories {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; padding: 10px 12px;
+}
+#featured-repositories button {
+  min-height: 42px; padding: 4px 6px; text-align: left; font: .75rem/1.3 ui-monospace, monospace;
+  color: var(--stone-ink, var(--abyss-ink, #adfbe6));
+  border: 1px solid var(--stone-rule, var(--abyss-rule, #304750));
+  background: var(--stone-field, var(--abyss-field, #0d1c24));
+}
+#featured-repositories span { display: block; color: var(--stone-muted, var(--abyss-muted, #a4bac2)); }
+#featured-repositories button:is(:hover, :focus-visible) { border-color: currentColor; }
 .picker-selection { border-bottom: 1px solid #26343e; }
 #selected-repository { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 650; }
-.picker-toolbar { min-height: 50px; display: flex; align-items: center; gap: 8px; padding: 7px 12px; }
+.picker-toolbar { min-height: 38px; display: flex; align-items: center; gap: 8px; padding: 4px 12px; }
 .world-picker { display: flex; align-items: center; gap: 8px; padding: 0 12px 9px; color: #a4c7ca; }
 .world-picker select { border: 1px solid #41616a; border-radius: 0; background: #0a171e; color: #e8f7f3; font: inherit; padding: 3px 6px; }
 #revisions { display: flex; gap: 8px; min-width: 0; overflow: hidden; }
@@ -214,8 +226,9 @@ form {
 #close { position: absolute; right: 6px; top: 10px; }
 .picker-icon { width: 28px; height: 28px; flex: none; font-size: 1.16rem; }
 #revision-editor, #pull-editor { border-top: 1px solid #26343e; }
-#status { color: #e9b8c8; font-size: .78rem; padding: 8px 12px; margin: 0; }
-#status:empty { display: none; }
+#status { color: #e9b8c8; font-size: .78rem; line-height: 17px; padding: 0 12px 7px; margin: 0; }
+#repository-search:not([hidden]) ~ #status:empty { display: none; }
+#repository-selection:not([hidden]) ~ #status { min-height: 24px; }
 form[aria-busy="true"] #status { color: #adfbe6; }
 form button, form summary {
   color: #a4c7ca; background: transparent; border: 0; border-radius: 0; font-family: inherit; cursor: pointer;
@@ -228,7 +241,7 @@ form button:focus-visible, form summary:focus-visible, form a:focus-visible { ou
   display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; min-height: 35px;
   border-top: 1px solid #26343e; padding: 0 12px; gap: 12px; font-size: .76rem;
 }
-#picker-links { display: flex; flex: 1 0 auto; gap: 12px; }
+#picker-links { display: flex; flex: 1 1 auto; white-space: nowrap; gap: 12px; }
 #picker-links a { color: #a4c7ca; }
 #picker-links a:hover { color: #c5fff4; }
 #github-account { position: relative; min-width: 0; }
@@ -281,7 +294,7 @@ form button:focus-visible, form summary:focus-visible, form a:focus-visible { ou
   border-color: var(--stone-rule);
   color: var(--stone-ink);
 }
-[data-world="repo-polis"] #city-header :is(#help, #blame) {
+[data-world="repo-polis"] #city-header :is(#help, #share, #blame) {
   background: var(--stone-form);
   border-color: var(--stone-rule);
   color: var(--stone-ink);
@@ -317,7 +330,7 @@ form button:focus-visible, form summary:focus-visible, form a:focus-visible { ou
 [data-world="repo-reef"] :is(.picker-search input, .city-dialog h2, form button:hover, form summary:hover, #picker-links a:hover) {
   color: var(--abyss-ink);
 }
-[data-world="repo-reef"] :is(.city-dialog button, .world-picker select, #city-header #help, #city-header #blame) {
+[data-world="repo-reef"] :is(.city-dialog button, .world-picker select, #city-header #help, #city-header #share, #city-header #blame) {
   background: var(--abyss-field); color: var(--abyss-ink); border-color: var(--abyss-rule);
 }
 [data-world="repo-reef"] :is(form button, form summary, form a, form select, .city-dialog button):focus-visible { outline: 2px solid var(--abyss-foam); }
@@ -329,7 +342,20 @@ form button:focus-visible, form summary:focus-visible, form a:focus-visible { ou
 [data-world="repo-reef"] :is(#city-repository, .city-count progress, form[aria-busy="true"] #status) { color: var(--abyss-foam); }
 [data-world="repo-reef"] #status { color: #ffc6dc; }
 
-@media (max-width: 560px) {
+@media (max-width: 760px) {
+  [data-playing] .android { display: none; }
+  [data-playing] #city-header .wordmark { font-size: clamp(1.4rem, 6vw, 2rem); }
+}
+@media (max-width: 460px) {
+  #featured-repositories { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #featured-repositories button { min-height: 36px; padding-inline: 4px; font-size: clamp(.68rem, 3vw, .77rem); }
+  #featured-repositories span { display: inline; }
+  .picker-toolbar { min-height: 74px; flex-wrap: wrap; }
+  #picker-footer { display: grid; grid-template-columns: 1fr auto; gap: 8px; min-height: 54px; }
+  #picker-links { display: grid; gap: 3px; }
+  #github-user { max-width: 14ch; }
+}
+@media (max-width: 640px) {
   #city-header { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "brand commands" "progress progress"; }
 }
 @media (max-aspect-ratio: 4/5) {
@@ -349,8 +375,8 @@ form button:focus-visible, form summary:focus-visible, form a:focus-visible { ou
   }
   #city-file { grid-column: 1 / -1; }
   #city-hint { left: 12px; max-width: calc(100% - 24px); }
-  .city-commands { grid-template-columns: 60px 44px; }
-  #help, #blame { min-width: 44px; min-height: 44px; }
+  .city-commands { grid-template-columns: 60px 66px 44px; }
+  #help, #blame, #share { min-width: 44px; min-height: 44px; }
   .picker-search input { font-size: 16px; }
   main:has(#review-dialog[open]) #city-header { visibility: hidden; }
 }

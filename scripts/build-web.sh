@@ -11,7 +11,7 @@ mkdir -p "$output/assets"
 mkdir -p "$output/licenses"
 cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY.md licenses/stb-textedit-MIT.txt licenses/resvg-MIT.txt licenses/pulldown-cmark-MIT.txt licenses/merman-MIT.txt licenses/bevy-markup-MIT.txt licenses/bevy-markup-APACHE.txt licenses/MPL-2.0.txt licenses/qrcodegen-MIT.txt "$output/licenses/"
 cp assets/fonts/*-LICENSE web/assets/OFL-Caveat.txt "$output/licenses/"
-cp web/style.css web/app.mjs web/github.mjs web/syntax.mjs web/github-picker.mjs web/pointer.mjs web/touch.mjs web/progress.mjs web/review.mjs web/pr-review.mjs web/tablet.mjs web/tablet-view.mjs web/audio.mjs web/audio-worklet.mjs "$output/"
+cp web/style.css web/app.mjs web/city-link.mjs web/github.mjs web/syntax.mjs web/github-picker.mjs web/pointer.mjs web/touch.mjs web/progress.mjs web/review.mjs web/pr-review.mjs web/tablet.mjs web/tablet-view.mjs web/audio.mjs web/audio-worklet.mjs "$output/"
 cp web/review-party-client.mjs web/review-party-mesh.mjs web/review-party-ui.mjs "$output/"
 sh ./scripts/stage-room-mesh.sh "${REPO_CITY_MESH_SDK:-../mesh}" "$output/mesh"
 cargo build --locked -p repo-city-room-web --profile web-release --target wasm32-unknown-unknown

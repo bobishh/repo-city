@@ -396,6 +396,16 @@ export function focusRepositoryPicker() {
 }
 
 document.querySelector("#select-repository").addEventListener("click", () => selectRepository(true));
+for (const button of form.querySelectorAll("[data-repository]")) {
+  button.addEventListener("pointerdown", event => event.preventDefault());
+  button.addEventListener("click", () => {
+    if (form.hasAttribute("aria-busy")) return;
+    repo.value = button.dataset.repository;
+    ref.value = base.value = "";
+    selectRepository();
+    form.requestSubmit();
+  });
+}
 change.addEventListener("click", () => {
   repo.value = ref.value = base.value = "";
   repository = null;

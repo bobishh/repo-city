@@ -7,6 +7,15 @@ fn rebuilding_keeps_pinned_engines_and_cleans_only_managed_versions() {
     for engine in ["game", "game-gl"] {
         fs::create_dir_all(root.join(engine).join("a".repeat(24))).unwrap();
     }
+    let seo = ["robots.txt", "sitemap.xml", "assets/og.jpg"];
+    fs::create_dir(root.join("assets")).unwrap();
+    for name in seo {
+        fs::copy(
+            std::path::Path::new("../../web").join(name),
+            root.join(name),
+        )
+        .unwrap();
+    }
     for version in 0..4 {
         for engine in ["game", "game-gl"] {
             let folder = root.join(engine);
@@ -18,6 +27,12 @@ fn rebuilding_keeps_pinned_engines_and_cleans_only_managed_versions() {
             .unwrap();
         }
         super::package::build(root, version == 3).unwrap();
+        for name in seo {
+            assert_eq!(
+                fs::read(root.join(name)).unwrap(),
+                fs::read(std::path::Path::new("../../web").join(name)).unwrap()
+            );
+        }
         let html = fs::read_to_string(root.join("index.html")).unwrap();
         for (engine, attr) in [
             ("game", "data-engine-build"),

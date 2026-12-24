@@ -117,6 +117,17 @@ fn assert_token(request: &Request) {
     );
 }
 
+#[test]
+fn sign_in_returns_to_a_city_but_never_to_a_service_endpoint() {
+    let github = GitHub::new(SITE, String::new(), String::new(), String::new()).unwrap();
+    for path in ["/github/docs", "/owner/repo/pull/12?file=src%2Flib.rs"] {
+        assert_eq!(github.return_path(Some(path)), path);
+    }
+    for path in ["/github/login", "//outside.example/a/b", "/assets/og.jpg"] {
+        assert_eq!(github.return_path(Some(path)), "/");
+    }
+}
+
 #[tokio::test]
 async fn oauth_preserves_pkce_cookie_security_and_picker_return_path() {
     let challenge = Arc::new(Mutex::new(String::new()));

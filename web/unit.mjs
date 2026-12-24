@@ -1,4 +1,8 @@
-import { test as scenario, expect } from "./tests/runner/suite.mjs";
+import { expect } from "./tests/runner/expect.mjs";
+
+const { test: scenario } = typeof window === "undefined"
+  ? await import("node:test")
+  : await import("./tests/runner/suite.mjs");
 
 export function test(title, run) {
   scenario("unit: " + title, run);
