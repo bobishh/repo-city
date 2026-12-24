@@ -1,3 +1,4 @@
+import { revealedLines } from "./reading-progress.mjs";
 import { test, expect } from "@playwright/test";
 import { expectOpen, expectClosed, gpuClick } from "./gpu-tablet.mjs";
 
@@ -97,7 +98,7 @@ test("comment flight thaws its range with a fading cue without awarding reading 
   await page.keyboard.press("KeyE", { delay: 180 });
   await page.waitForTimeout(1800);
   await screenshot(page, testInfo, "unread-frost.png");
-  await expect(page.locator("#progress-summary")).toContainText("0 lines revealed");
+  await expect.poll(() => revealedLines(page)).toBe(0);
 
   await page.keyboard.press("KeyJ", { delay: 180 });
   await expectOpen(page);
@@ -111,11 +112,11 @@ test("comment flight thaws its range with a fading cue without awarding reading 
   // Existing wall flights finish within the same 1.8-second allowance used above.
   await page.waitForTimeout(1800);
   const arrival = await screenshot(page, testInfo, "guided-arrival.png");
-  await expect(page.locator("#progress-summary")).toContainText("0 lines revealed");
+  await expect.poll(() => revealedLines(page)).toBe(0);
   await page.waitForTimeout(4000);
   const settled = await screenshot(page, testInfo, "guided-settled.png");
   expect(arrival, "arrival displays a warm range cue that then fades").toBeGreaterThan(settled + 50);
-  await expect(page.locator("#progress-summary")).toContainText("0 lines revealed");
+  await expect.poll(() => revealedLines(page)).toBe(0);
 
   await canvas.evaluate(element => element.requestPointerLock());
   await expect(canvas).toHaveAttribute("data-pointer-locked", "");

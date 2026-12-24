@@ -367,9 +367,7 @@ Repo City saves revealed lines and reviewed files in IndexedDB in your browser o
 SQLite on your Mac. Reading ranges carry their source content identity. After edits,
 only uniquely matched unchanged lines retain prior read credit; new or ambiguous
 lines remain frosted. The same repository and comparison restore those marks. Press **V** to
-toggle the selected file’s review mark. To start over on the open comparison,
-choose **Reset progress** in the browser’s repository dialog or the Mac
-**Files** menu.
+toggle the selected file’s review mark.
 
 Reopening the same comparison returns to the last file you viewed, with the camera near
 the same place and facing the same wall.
@@ -798,8 +796,7 @@ sends that comment in one action. Use **Edit comment** to adapt it or
 and **Pull requests: write** for the Repo City GitHub App. Select **Suggest
 replacement** on the current side of a pull request to preview and publish
 replacement code. GitHub accepts suggestions within one diff hunk. If the
-PR moves or GitHub rejects the range, the draft stays local. Resetting
-reading progress leaves notes and paints in place.
+PR moves or GitHub rejects the range, the draft stays local.
 
 On a signed-in review, unresolved inline comments that mention your GitHub
 handle are marked in gold until you view them. Open **Review notes** and

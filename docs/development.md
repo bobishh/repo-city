@@ -33,8 +33,7 @@ The app reads the inspected checkout without modifying it. Drafts live in
 the current session. Revealed ranges and review marks are keyed by checkout
 or GitHub repository, revision, and comparison base. The browser uses
 IndexedDB and the Mac app stores `progress.sqlite3` in
-`~/Library/Application Support/Repo City/`. Reset clears the active
-comparison in the current browser profile or desktop installation.
+`~/Library/Application Support/Repo City/`.
 
 The city uses directory paths and file metadata to position buildings.
 Source loads on demand. The desktop and browser use the same pinned Starry

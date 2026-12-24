@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { carryVisits } from "./progress.mjs";
+import { carryVisits, writeProgress } from "./progress.mjs";
 
 test("carries file and diff visits across new heads only when their content still matches", () => {
   const visit = (path, diff) => JSON.stringify({ visited: { path, diff } });
@@ -41,4 +41,8 @@ test("carries identity-bound read fragments for Rust to validate against an upda
     [reveal, true], [document, true],
   ]);
   assert.deepEqual(carryVisits([reveal], previous, { before: {}, after: {} }), []);
+});
+
+test("a null batch cannot erase comparison marks", async () => {
+  await assert.rejects(writeProgress("comparison", null), TypeError);
 });

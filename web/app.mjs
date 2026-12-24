@@ -34,9 +34,6 @@ let tourCommand = 0;
 let changesOnlyRequested = false;
 const logo = document.querySelector("#logo");
 const close = document.querySelector("#close");
-const reset = document.querySelector("#reset-progress");
-const progressPanel = document.querySelector("#comparison-progress");
-const progressSummary = document.querySelector("#progress-summary");
 const progressWarning = document.querySelector("#progress-warning");
 progressWarning.querySelector("button").addEventListener("click", () => { progressWarning.hidden = true; });
 const submit = document.querySelector("#open-city");
@@ -168,7 +165,6 @@ function loadBlob(snapshot, sha, path, before) {
   return entry;
 }
 let repositoryVersion = 0;
-let progressResetVersion = 0;
 const parameters = new URLSearchParams(location.search);
 const worldPickerEnabled = parameters.get("world-picker") === "1";
 worldSelect.closest(".world-picker").hidden = !worldPickerEnabled;
@@ -313,9 +309,6 @@ dialog.addEventListener("close", () => {
   audio.refresh();
   focusCanvas();
 });
-dialog.addEventListener("cancel", event => {
-  if (reset.disabled) event.preventDefault();
-});
 dialog.addEventListener("keydown", event => event.stopPropagation());
 dialog.addEventListener("keyup", event => event.stopPropagation());
 refreshRepositoryPicker();
@@ -353,7 +346,6 @@ async function stageRepository(repository, ref, base) {
   cityRepository.title = name;
   changeRoute.hidden = true;
   changesOnlyRequested = false;
-  progressPanel.hidden = false;
   repositoryVersion++;
   blame.hidden = true;
   blame.removeAttribute("href");
@@ -582,13 +574,6 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
         syntaxSpans: syntax.spans,
         progressScope: () => active.repository.progressScope,
         progressMarks: () => JSON.stringify(active.marks),
-        progressResetVersion: () => progressResetVersion,
-        reportProgress(reviewed, revealed) {
-          const files = reviewed === 1 ? "file" : "files";
-          const lines = revealed === 1 ? "line" : "lines";
-          progressSummary.textContent = active.progressError ? "Saved progress is unavailable." :
-            `${reviewed} ${files} reviewed · ${revealed} ${lines} revealed`;
-        },
         writeProgress(scope, json) {
           writeProgress(scope, JSON.parse(json)).catch(error => {
             console.warn("Could not save review progress", error);
@@ -686,27 +671,6 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
     form.removeAttribute("aria-busy");
   }
 }
-
-reset.addEventListener("click", async () => {
-  if (submit.disabled || !active ||
-      !window.confirm("Reset revealed lines and reviewed files for this comparison?")) return;
-  reset.disabled = true;
-  close.disabled = true;
-  submit.disabled = true;
-  try {
-    await writeProgress(active.repository.progressScope, null);
-    active.marks = [];
-    progressResetVersion++;
-    status.textContent = "Progress reset for this comparison.";
-  } catch (error) {
-    status.textContent = "Could not reset progress.";
-    console.warn("Could not reset review progress", error);
-  } finally {
-    reset.disabled = false;
-    close.disabled = false;
-    submit.disabled = false;
-  }
-});
 
 form.addEventListener("submit", event => {
   event.preventDefault();

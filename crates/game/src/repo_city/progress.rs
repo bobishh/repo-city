@@ -30,7 +30,6 @@ pub(super) enum Mark {
 pub(super) struct Progress {
     scope: String,
     changes: Vec<(String, bool)>,
-    reset: bool,
     visited: HashSet<usize>,
     visited_diffs: HashSet<usize>,
     file_cursor: Option<String>,
@@ -39,10 +38,6 @@ pub(super) struct Progress {
     camera_world: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     store: Option<std::sync::Mutex<sqlite::Store>>,
-    #[cfg(target_arch = "wasm32")]
-    reset_version: u32,
-    #[cfg(target_arch = "wasm32")]
-    reported: Option<(usize, usize)>,
 }
 
 impl Progress {
@@ -100,11 +95,6 @@ impl Progress {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn request_reset(&mut self) {
-        self.reset = true;
-    }
-
     fn load(&mut self, repo: &Repository) -> Vec<String> {
         let scope = comparison_scope(repo);
         if self.scope != scope {
@@ -122,13 +112,11 @@ impl Progress {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            self.reset_version = browser_reset_version();
-            self.reported = None;
             serde_json::from_str(&browser_marks()).unwrap_or_default()
         }
     }
 
-    fn write(&mut self, changes: Option<&[(String, bool)]>) -> Result<(), String> {
+    fn write(&mut self, changes: &[(String, bool)]) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let scope = self.scope.clone();
@@ -136,7 +124,7 @@ impl Progress {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let json = serde_json::to_string(&changes).map_err(|error| error.to_string())?;
+            let json = serde_json::to_string(changes).map_err(|error| error.to_string())?;
             browser_write(&self.scope, &json);
             Ok(())
         }
@@ -187,7 +175,6 @@ pub(super) fn restore(
         return;
     }
     progress.changes.clear();
-    progress.reset = false;
     progress.visited.clear();
     progress.visited_diffs.clear();
     progress.total_diffs = repo
@@ -267,14 +254,6 @@ pub(super) fn sync(
     let read = document.as_deref_mut().and_then(|queue| queue.0.take());
     #[cfg(target_arch = "wasm32")]
     let read = markdown_preview::take_browser_read();
-    #[cfg(target_arch = "wasm32")]
-    {
-        let version = browser_reset_version();
-        if version != progress.reset_version {
-            progress.reset_version = version;
-            progress.reset = true;
-        }
-    }
     if let Some(document) = read
         && let Some((index, file)) = repo
             .0
@@ -287,20 +266,7 @@ pub(super) fn sync(
         progress.visit(index, file, false);
         progress.mark(Mark::ReadDocument(document), true);
     }
-    if std::mem::take(&mut progress.reset) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Err(error) = progress.write(None) {
-            explorer.notice = format!("Could not reset review progress: {error}");
-            return;
-        }
-        progress.changes.clear();
-        explorer.reviewed.clear();
-        progress.visited.clear();
-        progress.visited_diffs.clear();
-        progress.set_file_cursor(None);
-        explorer.notice = "Review progress reset for this comparison.".into();
-        listing.clear_progress();
-    } else if !review.blocked
+    if !review.blocked
         && listing::Listing::visible(&explorer, &navigation)
         && !navigation.overview()
         && !listing.turning()
@@ -320,17 +286,9 @@ pub(super) fn sync(
             progress.record_view(file, explorer.before, eye, time.elapsed_secs_f64());
         }
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let counts = (explorer.reviewed.len(), listing.revealed_count());
-        if progress.reported != Some(counts) {
-            progress.reported = Some(counts);
-            browser_report(counts.0, counts.1);
-        }
-    }
     if !progress.changes.is_empty() {
         let changes = content::bind_changes(&repo.0, std::mem::take(&mut progress.changes));
-        if let Err(error) = progress.write(Some(&changes)) {
+        if let Err(error) = progress.write(&changes) {
             // Report disk failure without retrying I/O every frame.
             warn!("Could not save review progress: {error}");
             explorer.notice = "Review progress could not be saved.".into();
@@ -345,12 +303,8 @@ extern "C" {
     fn browser_scope() -> String;
     #[wasm_bindgen(js_namespace = repoCity, js_name = progressMarks)]
     fn browser_marks() -> String;
-    #[wasm_bindgen(js_namespace = repoCity, js_name = progressResetVersion)]
-    fn browser_reset_version() -> u32;
     #[wasm_bindgen(js_namespace = repoCity, js_name = writeProgress)]
     fn browser_write(scope: &str, json: &str);
-    #[wasm_bindgen(js_namespace = repoCity, js_name = reportProgress)]
-    fn browser_report(reviewed: usize, revealed: usize);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -424,7 +378,7 @@ mod tests {
                 true,
             )],
         );
-        progress.write(Some(&saved)).unwrap();
+        progress.write(&saved).unwrap();
         let new = "// new code\nfn already_read() {}\nfn changed_body() {}\nfn never_read() {}\n";
         std::fs::write(checkout.0.join("code.rs"), new).unwrap();
         git(&["add", "code.rs"]);
@@ -484,7 +438,7 @@ mod tests {
             rows: 1,
         })
         .unwrap();
-        store.write(&scope, Some(&[(mark, true)])).unwrap();
+        store.write(&scope, &[(mark, true)]).unwrap();
         progress.store = Some(std::sync::Mutex::new(store));
         let mut explorer = Explorer::new(0);
         explorer.set_highlighted(syntax::highlight("changed.rs", "new code"));

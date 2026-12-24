@@ -60,7 +60,7 @@ As the paint lands, reveal the preset’s short spray text a few characters at a
 | Signed-in PR with read access | Inspect code, diff, and available threads | Save private drafts in the browser profile |
 | Signed-in PR with write access | Inspect the same review | Preview and explicitly publish a draft as the signed-in reviewer |
 
-Store local notes on the device, in the native app’s SQLite storage or the browser’s IndexedDB. Keep notes and presets in their own records so Reset review progress does not delete them. Never write notes into the inspected checkout. Each note has a stable ID, repository identity, PR number when applicable, original commit SHA, path, diff side, inclusive line range, preset snapshot, and optional reviewer text. The native app already reads committed snapshots, so keep the note anchored to the displayed commit.
+Store local notes on the device, in the native app’s SQLite storage or the browser’s IndexedDB. Keep notes and presets in their own records. Never write notes into the inspected checkout. Each note has a stable ID, repository identity, PR number when applicable, original commit SHA, path, diff side, inclusive line range, preset snapshot, and optional reviewer text. The native app already reads committed snapshots, so keep the note anchored to the displayed commit.
 
 Start with explicit publication of a single note. Use a GitHub App user access token, with access granted for the selected repository and `Pull requests: write`. The current Worker exposes authenticated reads. Add a narrowly scoped write operation for a review comment, with same-origin and session checks. GitHub enforces the user and app permissions. Explain missing access in the publish action and preserve the draft on failure. Publishing has to use the current PR head, the GitHub path, the side, and a valid diff range. For an out-of-diff range, offer to keep it private, reselect a range, or explicitly choose a file-level comment when GitHub supports one for that changed file. Check for an existing posted comment before retrying an uncertain write. A later milestone can submit several drafts as a review. [GitHub review comments](https://docs.github.com/en/rest/pulls/comments) · [GitHub reviews](https://docs.github.com/en/rest/pulls/reviews) · [GitHub App user authorization](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-with-a-github-app-on-behalf-of-a-user)
 
@@ -86,7 +86,7 @@ Add live agent activity after the core review loop works. An optional runner can
 
 ## Acceptance scenarios
 
-- In a local checkout with no GitHub session, mark a range, add a note, reopen the same snapshot, and see the note at the same lines. Resetting read progress leaves the note in place.
+- In a local checkout with no GitHub session, mark a range, add a note, reopen the same snapshot, and see the note at the same lines.
 - Open a public PR from its URL or the PR picker. An existing inline discussion appears as one neutral marker with its replies and link. A reviewer without write access sees the relevant sign-in or permission action before attempting to publish.
 - Publish a range from an authorized PR review and reopen the PR. The comment appears once with its preset, author, and range. If the head moved or GitHub rejected the range, the draft stays editable.
 - On a closed or merged PR, create a private note and publish it using the same permission and anchor checks as an open PR. A denied publication preserves the note for retry.

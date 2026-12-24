@@ -231,14 +231,13 @@ form button:focus-visible, form summary:focus-visible, form a:focus-visible { ou
 #picker-links { display: flex; flex: 1 0 auto; gap: 12px; }
 #picker-links a { color: #a4c7ca; }
 #picker-links a:hover { color: #c5fff4; }
-#github-account, #comparison-progress { position: relative; min-width: 0; }
+#github-account { position: relative; min-width: 0; }
 #github-user { max-width: 18ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .picker-menu {
   position: absolute; z-index: 4; inset-inline-end: 0; inset-block-end: 100%;
   display: grid; width: max-content; gap: 5px; padding: 7px 10px;
   border: 1px solid #55707c; background: #0a131a; color: #a8c6cc;
 }
-#comparison-progress .picker-menu { inset-inline: 0 auto; }
 .picker-menu a { color: #a8f7e4; }
 .picker-menu button { text-align: start; padding: 3px 0; }
 .suggestions { max-height: min(230px, 34dvh); overflow: auto; font-size: .82rem; }

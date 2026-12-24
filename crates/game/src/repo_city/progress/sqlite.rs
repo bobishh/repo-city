@@ -104,22 +104,14 @@ impl Store {
         query.query_map([scope], |row| row.get(0))?.collect()
     }
 
-    pub(super) fn write(
-        &mut self,
-        scope: &str,
-        changes: Option<&[(String, bool)]>,
-    ) -> Result<(), String> {
+    pub(super) fn write(&mut self, scope: &str, changes: &[(String, bool)]) -> Result<(), String> {
         self.write_marks(scope, changes)
             .map_err(|error| error.to_string())
     }
 
-    fn write_marks(
-        &mut self,
-        scope: &str,
-        changes: Option<&[(String, bool)]>,
-    ) -> rusqlite::Result<()> {
+    fn write_marks(&mut self, scope: &str, changes: &[(String, bool)]) -> rusqlite::Result<()> {
         let tx = self.0.transaction()?;
-        if let Some(changes) = changes {
+        {
             let mut insert = tx.prepare("INSERT OR IGNORE INTO marks VALUES (?1, ?2)")?;
             let mut delete = tx.prepare("DELETE FROM marks WHERE scope = ?1 AND mark = ?2")?;
             for (mark, checked) in changes {
@@ -129,10 +121,8 @@ impl Store {
                     delete.execute(params![scope, mark])?;
                 }
             }
-        } else {
-            tx.execute("DELETE FROM marks WHERE scope = ?1", [scope])?;
         }
-        // An explicitly empty scope remains empty when reopened after another comparison.
+        // Unchecking the last mark must not reimport marks from another comparison.
         tx.execute(
             "INSERT OR IGNORE INTO initialized_scopes VALUES (?1)",
             [scope],
@@ -146,7 +136,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn carries_only_bound_read_credit_within_a_checkout_and_keeps_reset_scopes_empty() {
+    fn carries_only_bound_read_credit_within_a_checkout_without_reinitializing_existing_scopes() {
         let mut store = Store::open(Path::new(":memory:")).unwrap();
         let reveal = r#"{"reveal":{"path":"code.rs","before":false,"start":0,"end":1,"rows":1},"source":{"blob":"old","lines":["read"]}}"#;
         let document = r#"{"read_document":{"path":"guide.md","before":false,"rows":1,"blob":"old"},"source":{"blob":"old","lines":["paragraph"]}}"#;
@@ -155,13 +145,13 @@ mod tests {
         store
             .write(
                 "first",
-                Some(&[
+                &[
                     (reveal.into(), true),
                     (document.into(), true),
                     (legacy.into(), true),
                     (r#"{"reviewed":"code.rs"}"#.into(), true),
                     (r#"{"visited":{"path":"code.rs","diff":true}}"#.into(), true),
-                ]),
+                ],
             )
             .unwrap();
         let mut carried = store.load("second", "checkout").unwrap();
@@ -175,36 +165,37 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        store.write("second", None).unwrap();
+        store
+            .write(
+                "second",
+                &[(reveal.into(), false), (document.into(), false)],
+            )
+            .unwrap();
         assert!(!store.load("first", "checkout").unwrap().is_empty());
         assert!(store.load("second", "checkout").unwrap().is_empty());
         assert!(store.load("third", "checkout").unwrap().is_empty());
     }
 
     #[test]
-    fn restores_marks_after_reopen_and_resets_only_the_active_comparison() {
+    fn restores_marks_after_reopen_and_removes_only_the_unchecked_mark() {
         let path =
             std::env::temp_dir().join(format!("repo-city-progress-{}.sqlite3", std::process::id()));
         let mut first = Store::open(&path).unwrap();
         first
             .write(
                 "first",
-                Some(&[("reveal".into(), true), ("reviewed".into(), true)]),
+                &[("reveal".into(), true), ("reviewed".into(), true)],
             )
             .unwrap();
-        first
-            .write("second", Some(&[("other".into(), true)]))
-            .unwrap();
+        first.write("second", &[("other".into(), true)]).unwrap();
         drop(first);
 
         let mut reopened = Store::open(&path).unwrap();
         assert_eq!(reopened.read("first").unwrap(), ["reveal", "reviewed"]);
         reopened
-            .write("first", Some(&[("reviewed".into(), false)]))
+            .write("first", &[("reviewed".into(), false)])
             .unwrap();
         assert_eq!(reopened.read("first").unwrap(), ["reveal"]);
-        reopened.write("first", None).unwrap();
-        assert!(reopened.read("first").unwrap().is_empty());
         assert_eq!(reopened.read("second").unwrap(), ["other"]);
         drop(reopened);
         std::fs::remove_file(path).unwrap();

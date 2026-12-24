@@ -5,7 +5,7 @@ Agent navigation reaches a file while unread source remains covered. Interrupted
 ## What Changes
 
 - Add an opt-in Follow agent control. Explicit file activity and accepted MCP navigation show the source block at the target line immediately.
-- Count only focused reading time. Keep unfinished block timers during the current city session, including visits to other files. Clear timers on progress reset; changed content never inherits an old timer.
+- Count only focused reading time. Keep unfinished block timers during the current city session, including visits to other files. Changed content never inherits an old timer.
 - Keep temporary visibility separate from committed reading progress. A block becomes read only after its accumulated reading delay.
 - Replace opaque unread code strips with blurred syntax in close tiles and distant source previews. Use a compact heat tool and the existing cursor timer.
 - Open and briefly highlight the complete source range after accepted MCP navigation or a comment's Fly action, in both browser and native clients.

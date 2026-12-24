@@ -1,3 +1,4 @@
+import { revealedLines } from "./reading-progress.mjs";
 import { test, expect } from "@playwright/test";
 import { readFile, writeFile } from "node:fs/promises";
 import { readTablet, expectOpen, expectClosed, gpuClick, gpuFill, gpuSelect, gpuFocus } from "./gpu-tablet.mjs";
@@ -33,17 +34,17 @@ test("follows a Markdown link and returns to the same reading position", async (
   await page.mouse.move(640, 400);
   await canvas.evaluate(element => element.requestPointerLock());
   await expect(canvas).toHaveAttribute("data-pointer-locked", "");
-  await expect(page.locator("#progress-summary")).toContainText("0 lines revealed");
+  await expect.poll(() => revealedLines(page)).toBe(0);
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.keyboard.press("KeyP", { delay: 180 });
   const preview = page.locator("#review-dialog");
   await expectOpen(page, "README.md");
   await expect(preview.locator("[data-markdown-source]")).toHaveAttribute("data-markdown-source", source);
   await expect(preview.locator('a[href^="javascript:"]')).toHaveCount(0);
-  await expect(page.locator("#progress-summary")).toContainText("0 lines revealed");
+  await expect.poll(() => revealedLines(page)).toBe(0);
   await page.mouse.move(640, 400);
   await page.mouse.wheel(0, 1000);
-  await expect(page.locator("#progress-summary")).toContainText(`${source.split("\n").length - 1} lines revealed`, { timeout: 20_000 });
+  await expect.poll(() => revealedLines(page), { timeout: 20_000 }).toBe(source.split("\n").length - 1);
   await page.mouse.wheel(0, -1000);
   const scrollbar = async kind => (await readTablet(page)).layout.scrollbars?.find(item => item.kind === kind);
   await expect.poll(async () => (await scrollbar("track"))?.offset).toBe(0);
@@ -129,7 +130,7 @@ test("VibePad pages through a changelog larger than one MiB", async ({ page }) =
   await gpuClick(page, next);
   await expect(pad.getByRole("status", { includeHidden: true })).toHaveText(/^Page 2 of /);
   await expect(text).toHaveAttribute("data-markdown-source", /^A note about/);
-  await expect(page.locator("#progress-summary")).toContainText("0 lines revealed");
+  await expect.poll(() => revealedLines(page)).toBe(0);
   await page.evaluate(from => globalThis.repoCity.previewMarkdown("README.md", false, 0, 6, false, from, 0), path);
   await expectOpen(page, "README.md");
   await expect(pad.locator(".markdown-preview")).toHaveText("No readable source in this snapshot.");
@@ -869,7 +870,7 @@ test("finds account repositories and revisions in their own fields", async ({ pa
   await expect(page.locator("form")).toBeHidden({ timeout: 90_000 });
 });
 
-test("restores review progress after reload and resets only the open comparison", async ({ page }, testInfo) => {
+test("keeps review marks when the repository picker changes selection", async ({ page }, testInfo) => {
   await emulatePointerLock(page);
   await page.addInitScript(() => localStorage.setItem("repo-city-reading-v1", JSON.stringify({ enabled: true })));
   let head = after;
@@ -888,7 +889,6 @@ test("restores review progress after reload and resets only the open comparison"
   await page.goto(url);
   await ready();
   const canvas = page.locator("canvas");
-  const summary = page.locator("#progress-summary");
   const polling = { timeout: 25_000, intervals: [250, 500, 1000] };
   await canvas.focus();
   await page.keyboard.press("KeyV", { delay: 150 });
@@ -935,6 +935,9 @@ test("restores review progress after reload and resets only the open comparison"
   await canvas.click({ position: { x: 640, y: 400 }, delay: 150 });
   await expect.poll(() => page.evaluate(() => document.pointerLockElement?.id)).toBe("repo-city");
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  // Approach the source wall before testing the wash timer.
+  await page.keyboard.press("KeyE", { delay: 180 });
+  await page.waitForTimeout(1800);
   await page.mouse.click(640, 400, { delay: 100 });
   await page.waitForTimeout(400);
   await page.mouse.click(640, 400, { delay: 100 });
@@ -952,7 +955,7 @@ test("restores review progress after reload and resets only the open comparison"
 
   await page.reload();
   await ready();
-  await expect(summary).toHaveText(/1 file reviewed · [1-9][0-9]* lines revealed/, polling);
+  await expect.poll(() => read(scope), polling).toEqual(marks);
   // Toggling the file after reload removes the restored mark.
   await canvas.focus();
   await page.keyboard.press("KeyV", { delay: 150 });
@@ -961,22 +964,17 @@ test("restores review progress after reload and resets only the open comparison"
   await expect.poll(() => read(scope), polling).toContain(reviewed);
 
   await page.getByRole("button", { name: "Repo City", exact: true }).click();
-  await expect(summary).toHaveText(/1 file reviewed · [1-9][0-9]* lines revealed/);
-  await page.getByText("Progress", { exact: true }).click();
-  const reset = page.getByRole("button", { name: "Reset progress" });
-  page.once("dialog", prompt => prompt.dismiss());
-  await reset.click();
-  await expect(await read(scope)).toContain(reviewed);
-  page.once("dialog", prompt => prompt.accept());
-  await reset.click();
-  await expect(page.getByRole("status")).toHaveText("Progress reset for this comparison.");
-  await expect(await read(scope)).toEqual([]);
-  await expect(summary).toHaveText("0 files reviewed · 0 lines revealed");
-  await expect(await read(separate)).toContain(reviewed);
-  await page.getByRole("button", { name: "Close repository picker" }).click();
-  await canvas.focus();
-  await page.keyboard.press("KeyV", { delay: 150 });
-  await expect.poll(() => read(scope), polling).toContain(reviewed);
+  const picker = page.getByRole("dialog", { name: "Open repository" });
+  await expect(picker).toBeVisible();
+  await expect(picker.getByText("Progress", { exact: true })).toHaveCount(0);
+  await picker.getByRole("button", { name: "Change repository" }).click();
+  await picker.getByRole("combobox").fill("owner/other");
+  await picker.getByRole("button", { name: "Select repository" }).click();
+  await expect(picker.getByText("owner/other", { exact: true })).toBeVisible();
+  await expect(picker.getByText("Reset progress", { exact: true })).toHaveCount(0);
+  await picker.getByRole("button", { name: "Close repository picker" }).click();
+  expect(await read(scope)).toEqual(marks);
+  expect(await read(separate)).toEqual([reviewed]);
 
   await canvas.click({ position: { x: 640, y: 400 }, button: "right", delay: 150 });
   await expect(canvas).toHaveAttribute("data-action-menu");
@@ -1003,7 +1001,8 @@ test("restores review progress after reload and resets only the open comparison"
   head = next;
   await page.reload();
   await ready();
-  await expect.poll(() => read(JSON.stringify(["owner/demo", next, before])), polling).toEqual([visited]);
+  const carried = marks.filter(mark => mark !== reviewed);
+  await expect.poll(() => read(JSON.stringify(["owner/demo", next, before])), polling).toEqual(carried);
 });
 
 test("publishes a painted preset in one action and still supports suggestions", async ({ page }, testInfo) => {
@@ -1095,7 +1094,7 @@ test("publishes a painted preset in one action and still supports suggestions", 
   await page.mouse.click(640, 400, { delay: 100 });
   await page.waitForTimeout(300);
   await canvas.screenshot({ path: testInfo.outputPath("water-countdown-ring.png") });
-  await expect(page.locator("#progress-summary")).toHaveText(/[1-9]\d* lines revealed/, { timeout: 65_000 });
+  await expect.poll(() => revealedLines(page), { timeout: 65_000 }).toBeGreaterThan(0);
   await page.mouse.click(640, 400, { delay: 100 });
   await page.keyboard.press("KeyU", { delay: 120 });
   await expectOpen(page);
@@ -1410,7 +1409,7 @@ test("keyboard-only navigation can find a building and wash source without point
   await page.keyboard.press("KeyE", { delay: 180 });
   await page.waitForTimeout(2500);
   await page.keyboard.press("KeyK", { delay: 180 });
-  await expect.poll(async () => Number((await page.locator("#progress-summary").textContent()).match(/(\d+) lines revealed/)?.[1] ?? 0), { timeout: 15_000 }).toBeGreaterThan(0);
+  await expect.poll(() => revealedLines(page), { timeout: 15_000 }).toBeGreaterThan(0);
   expect(await page.evaluate(() => document.pointerLockElement)).toBeNull();
   await page.keyboard.press("Tab", { delay: 120 }); await expectOpen(page, "Changed files");
 });
@@ -1453,12 +1452,12 @@ test("a tall code facade renders after a partial thaw", async ({ page }, testInf
   await expect(page.locator("#start-screen")).toBeHidden({ timeout: 90_000 });
   const canvas = page.locator("canvas");
   await canvas.focus();
-  await expect(page.locator("#progress-summary")).toContainText("0 lines revealed");
+  await expect.poll(() => revealedLines(page)).toBe(0);
   await expect.poll(async () => {
     await page.keyboard.press("KeyK", { delay: 180 });
-    return Number((await page.locator("#progress-summary").textContent()).match(/(\d+) lines revealed/)?.[1]);
+    return revealedLines(page);
   }, { timeout: 25_000, intervals: [500, 1000] }).toBeGreaterThan(0);
-  await expect(page.locator("#progress-summary")).toContainText("6 lines revealed");
+  await expect.poll(() => revealedLines(page)).toBe(6);
   const near = await page.screenshot({ path: testInfo.outputPath("tall-near.png"), scale: "css" });
   const gutterInk = await page.evaluate(async png => {
     const bytes = Uint8Array.from(atob(png), byte => byte.charCodeAt(0));
@@ -1505,7 +1504,7 @@ test("a tall code facade renders after a partial thaw", async ({ page }, testInf
   await page.keyboard.press("KeyM", { delay: 180 });
   await page.keyboard.press("KeyM", { delay: 180 });
   await expect(canvas).not.toHaveAttribute("data-overview", "");
-  await expect(page.locator("#progress-summary")).toContainText("6 lines revealed");
+  await expect.poll(() => revealedLines(page)).toBe(6);
   expect(faults).toEqual([]);
 });
 
@@ -1545,7 +1544,7 @@ test("clicking from high flight approaches a district before opening a file", as
   await page.mouse.click(640, 400);
   await expect(canvas).toHaveAttribute("data-overview", "");
   await expect(canvas).not.toHaveAttribute("data-pointer-locked", "");
-  await expect(page.locator("#progress-summary")).toContainText("0 lines revealed");
+  await expect.poll(() => revealedLines(page)).toBe(0);
   const selected = page.waitForResponse(response =>
     response.url().includes("/git/blobs/") && !response.url().endsWith(after)
   );

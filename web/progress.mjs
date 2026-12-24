@@ -51,16 +51,15 @@ export async function readProgress(scope) {
   });
 }
 
-// A null batch clears this comparison. Other batches update individual marks.
 export async function writeProgress(scope, changes) {
+  if (!Array.isArray(changes)) throw new TypeError("Expected a list of progress marks.");
   const db = await database();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(table, "readwrite");
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error);
     const store = tx.objectStore(table);
-    if (changes === null) store.delete(scopedKeys(scope));
-    else for (const [mark, checked] of changes) {
+    for (const [mark, checked] of changes) {
       if (checked) store.put(mark, [scope, mark]);
       else store.delete([scope, mark]);
     }

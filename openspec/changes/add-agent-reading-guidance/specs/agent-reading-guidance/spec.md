@@ -31,7 +31,7 @@ An accepted agent navigation SHALL show the source reading block immediately. Th
 
 ### Requirement: Resume interrupted reading within the session
 
-Source thawing and passive diff/blame reading SHALL retain unfinished reading time when focus moves elsewhere. Timers SHALL identify the file, content, comparison side and actual block fragments, independently of mutable file indices. Only unfinished timers SHALL be retained. Resetting progress SHALL clear them. Reopening the application MAY discard unfinished timers; completed reading SHALL remain persisted.
+Source thawing and passive diff/blame reading SHALL retain unfinished reading time when focus moves elsewhere. Timers SHALL identify the file, content, comparison side and actual block fragments, independently of mutable file indices. Only unfinished timers SHALL be retained. Reopening the application MAY discard unfinished timers; completed reading SHALL remain persisted.
 
 #### Scenario: Visit another file before returning
 
@@ -84,7 +84,7 @@ The native MCP server SHALL expose create_note with a stable caller-provided id,
 
 ### Requirement: Keep read credit attached to observed content
 
-Completed read ranges SHALL persist with their source blob and observed text fragments in the existing native SQLite or browser IndexedDB storage. Exact content SHALL restore its reading credit. Updated source MAY retain credit only for uniquely matched unchanged lines that were previously read; new or ambiguous lines SHALL remain unread. Legacy live marks without content identity SHALL NOT prove that current bytes were read. Resetting the current comparison SHALL remain effective after reopening it.
+Completed read ranges SHALL persist with their source blob and observed text fragments in the existing native SQLite or browser IndexedDB storage. Exact content SHALL restore its reading credit. Updated source MAY retain credit only for uniquely matched unchanged lines that were previously read; new or ambiguous lines SHALL remain unread. Legacy live marks without content identity SHALL NOT prove that current bytes were read.
 
 #### Scenario: Carry reading into edited source
 

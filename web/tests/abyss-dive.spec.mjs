@@ -1,3 +1,4 @@
+import { revealedLines } from "./reading-progress.mjs";
 import { test, expect } from "@playwright/test";
 
 test("a guest can recover a survey buoy and read a station by holding the light on it", async ({ page }, info) => {
@@ -37,7 +38,6 @@ test("a guest can recover a survey buoy and read a station by holding the light 
       : { encoding: "base64", content: Buffer.from(source).toString("base64"), size: source.length } });
   });
   const canvas = page.locator("#repo-city");
-  const summary = page.locator("#progress-summary");
   const buoys = () => page.evaluate(() => {
     const key = Object.keys(localStorage).find(key => key.endsWith("|world=abyss|survey-buoys"));
     return key ? JSON.parse(localStorage.getItem(key)) : [];
@@ -51,7 +51,7 @@ test("a guest can recover a survey buoy and read a station by holding the light 
   };
   await page.goto("/?world=repo-reef&repo=owner%2Ftrench");
   await board();
-  await expect(summary).toContainText("0 lines revealed");
+  await expect.poll(() => revealedLines(page)).toBe(0);
   await page.keyboard.press("KeyO", { delay: 180 });
   await expect.poll(buoys).toHaveLength(1);
   await canvas.screenshot({ path: info.outputPath("survey-buoy.png") });
@@ -60,9 +60,9 @@ test("a guest can recover a survey buoy and read a station by holding the light 
   await expect.poll(buoys).toHaveLength(1);
   await page.keyboard.press("KeyO", { delay: 180 });
   await expect.poll(buoys).toHaveLength(0);
-  await expect(summary).toContainText("0 lines revealed");
+  await expect.poll(() => revealedLines(page)).toBe(0);
   await page.keyboard.press("KeyE", { delay: 180 });
-  await expect(summary).toContainText(/[1-9]\d* lines revealed/, { timeout: 45_000 });
+  await expect.poll(() => revealedLines(page), { timeout: 45_000 }).toBeGreaterThan(0);
   const png = await canvas.screenshot({ path: info.outputPath("lit-source.png") });
   const ink = await page.evaluate(async encoded => {
     const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));

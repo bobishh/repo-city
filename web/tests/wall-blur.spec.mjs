@@ -1,3 +1,4 @@
+import { revealedLines } from "./reading-progress.mjs";
 import { test, expect } from "@playwright/test";
 
 test("unread source shows blurred syntax through glass before washing", async ({ page }, info) => {
@@ -53,6 +54,6 @@ test("unread source shows blurred syntax through glass before washing", async ({
     }, png.toString("base64"));
   };
   await expect.poll(pixels, { timeout: 45_000 }).toBeGreaterThan(700);
-  await expect(page.locator("#progress-summary")).toContainText("0 lines revealed");
+  await expect.poll(() => revealedLines(page)).toBe(0);
   expect(faults).toEqual([]);
 });

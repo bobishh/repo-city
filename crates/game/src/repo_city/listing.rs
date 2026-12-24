@@ -1282,14 +1282,6 @@ impl Listing {
             .is_some_and(|coverage| coverage.rows == rows && coverage.opened == rows)
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn revealed_count(&self) -> usize {
-        self.reveal_progress
-            .values()
-            .map(|coverage| coverage.opened)
-            .sum()
-    }
-
     pub(super) fn clear_progress(&mut self) {
         self.stop_water();
         self.observed = None;

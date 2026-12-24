@@ -1,3 +1,4 @@
+import { revealedLines } from "./reading-progress.mjs";
 import { test, expect } from "@playwright/test";
 
 const source = '/- 𝓟 ℕ ℤ ℚ ℝ ℂ ∀ ∃ ∈ ∉ ⊆ ⊂ ⟨⟩ ↦ → ↔ ≠ ≤ ≥ ⊢ ₀₁₂ αβλ 🪐 -/\nimport Mathlib\ntheorem city : 1 + 1 = 2 := by decide\n';
@@ -39,7 +40,7 @@ test("Lean source loads its grammar on demand without downloading unrelated lang
   expect(requests.some(url => /syntax-chunks\/source\.python-/.test(url))).toBe(false);
   expect(requests.some(url => url.includes("esm.sh"))).toBe(false);
   expect(faults).toEqual([]);
-  await expect(page.locator("#progress-summary")).toContainText(/[1-9]\d* lines revealed/, { timeout: 20_000 });
+  await expect.poll(() => revealedLines(page), { timeout: 20_000 }).toBeGreaterThan(0);
   await page.screenshot({ path: info.outputPath("lean-grammar.png") });
 });
 
