@@ -1,4 +1,5 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./runner/suite.mjs";
+import { Buffer } from "./runner/files.mjs";
 import { expectOpen, gpuClick } from "./gpu-tablet.mjs";
 
 test("reopening a comparison returns to the last viewed file and wall", async ({ page }) => {

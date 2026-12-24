@@ -5,10 +5,8 @@
 /invitation.json
 /.env*
 *.log
-/web/node_modules/
 /web/public/
 /web/dist/
-/web/.generated/
 /web/.wrangler/
 
 /sandbox/

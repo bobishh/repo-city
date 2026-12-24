@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./runner/suite.mjs";
 
 test("switching to Repo Reef keeps an exact comparison, and cancelling keeps the current world", async ({ page }) => {
   const head = "b".repeat(40), base = "a".repeat(40), mergeBase = "c".repeat(40);

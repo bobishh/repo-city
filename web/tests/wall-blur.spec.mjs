@@ -1,5 +1,6 @@
 import { revealedLines } from "./reading-progress.mjs";
-import { test, expect } from "@playwright/test";
+import { Buffer } from "./runner/files.mjs";
+import { test, expect } from "./runner/suite.mjs";
 
 test("unread source shows blurred syntax through glass before washing", async ({ page }, info) => {
   const sha = "b".repeat(40);

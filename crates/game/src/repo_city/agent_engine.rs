@@ -15,6 +15,8 @@ mod registry;
 pub(super) mod room_audio;
 mod rtc;
 pub(super) mod state;
+#[cfg(all(test, unix))]
+pub(crate) mod test_fixture;
 pub(super) use acp::executable as acp_executable;
 pub(super) use registry::{configuration_error, providers};
 

@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./runner/suite.mjs";
+import { Buffer } from "./runner/files.mjs";
 import { expectClosed, expectOpen, gpuClick, gpuFill, servicePanel } from "./gpu-tablet.mjs";
 
 test("saves a parsed import, opens its canvas, and follows it with VibePad closed", async ({ page }) => {

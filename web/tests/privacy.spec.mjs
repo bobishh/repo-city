@@ -1,8 +1,9 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./runner/suite.mjs";
+import { Buffer } from "./runner/files.mjs";
 
 // Given the browser build, opening a repository and a failed request
 // must use only the application and GitHub, without an event collector.
-test("repository loading sends no analytics, including on failure", async ({ page, baseURL, request }) => {
+test("repository loading sends no analytics, including on failure", async ({ page, baseURL }) => {
   const origin = new URL(baseURL).origin;
   const unexpected = [];
   const faults = [];
@@ -41,6 +42,6 @@ test("repository loading sends no analytics, including on failure", async ({ pag
   expect(unexpected).toEqual([]);
 
   for (const asset of ["analytics.mjs", "analytics-config.mjs"]) {
-    expect((await request.get(`/${asset}`)).status()).toBe(404);
+    expect(await page.evaluate(async name => (await fetch(`/${name}`)).status, asset)).toBe(404);
   }
 });

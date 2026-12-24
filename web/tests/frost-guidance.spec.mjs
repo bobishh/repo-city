@@ -1,5 +1,6 @@
 import { revealedLines } from "./reading-progress.mjs";
-import { test, expect } from "@playwright/test";
+import { Buffer } from "./runner/files.mjs";
+import { test, expect } from "./runner/suite.mjs";
 import { expectOpen, expectClosed, gpuClick } from "./gpu-tablet.mjs";
 
 const head = "b".repeat(40), base = "a".repeat(40);

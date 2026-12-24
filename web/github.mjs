@@ -29,7 +29,25 @@ async function readGitHub(request, path, publicObject = false) {
   return response;
 }
 
-async function readRawBlob(request, target, path, sha) {
+const MiB = 1024 * 1024;
+export function blobLimit(path) {
+  return !path || /\.(md|markdown|mdown|mkd|png|jpe?g|webp|gif|bmp|ico|tiff?|tga|p[bnpg]m|pam|qoi|dds|hdr|rgbe|svg|mp4|m4v|webm|mov|ogv)$/i.test(path)
+    ? 16 * MiB : MiB;
+}
+
+// Blobless inventories can omit sizes. Bound the decoded HTTP stream too.
+function bounded(response, max, tooLarge) {
+  let received = 0;
+  return new Response(response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      received += chunk.byteLength;
+      if (received > max) throw tooLarge;
+      controller.enqueue(chunk);
+    },
+  })));
+}
+
+async function readRawBlob(request, target, path, sha, limit, tooLarge) {
   const file = path.split("/").map(encodeURIComponent).join("/");
   const url = `https://raw.githubusercontent.com/${target.repository}/${target.sha}/${file}`;
   const response = await request(url, {
@@ -41,7 +59,10 @@ async function readRawBlob(request, target, path, sha) {
     if (response.status === 403 || response.status === 429) throw new Error(requestLimited);
     return;
   }
-  const buffer = await response.arrayBuffer().catch(() => null);
+  const buffer = await bounded(response, limit, tooLarge).arrayBuffer().catch(error => {
+    if (error === tooLarge) throw error;
+    return null;
+  });
   if (!buffer) return;
   const bytes = new Uint8Array(buffer);
   // Raw content may differ from the Git object (for example, Git LFS).
@@ -384,18 +405,29 @@ export async function loadGitHub(input, ref, base, request = fetch, {
     async blob(sha, path, useBase) {
       const file = typeof useBase === "boolean" ? (useBase ? before : after)[path] : null;
       const target = file?.id === sha ? fileTarget(path, useBase) : null;
+      const limit = blobLimit(path);
+      const tooLarge = new Error(`File exceeds the ${limit / MiB} MiB limit.`);
+      if (target && file.size > limit) throw tooLarge;
       if (target && file.mode !== "120000" && gitOid.test(target.sha) && gitOid.test(sha) &&
           globalThis.crypto?.subtle && await checkVisibility(target.repository).catch(() => false)) {
-        const bytes = await readRawBlob(request, target, path, sha);
+        const bytes = await readRawBlob(request, target, path, sha, limit, tooLarge);
         if (bytes) return bytes;
       }
       const repository = target?.repository ?? (forkBlobs?.has(sha) ? headRepository : name);
-      const blob = await readObject(`/git/blobs/${sha}`, repository);
+      const response = await readGitHub(request, `/repos/${repository}/git/blobs/${sha}`, isPublic(repository));
+      // Allow for base64 expansion, escaped line breaks and the metadata envelope.
+      const blob = await bounded(response, limit * 1.5 + 4096, tooLarge).json();
+      if (blob.size > limit) throw tooLarge;
       if (blob.encoding !== "base64" || typeof blob.content !== "string") {
         throw new Error("GitHub did not return the file contents.");
       }
-      if (Uint8Array.fromBase64) return Uint8Array.fromBase64(blob.content);
+      if (Uint8Array.fromBase64) {
+        const bytes = Uint8Array.fromBase64(blob.content);
+        if (bytes.length > limit) throw tooLarge;
+        return bytes;
+      }
       const decoded = atob(blob.content);
+      if (decoded.length > limit) throw tooLarge;
       const bytes = new Uint8Array(decoded.length);
       for (let index = 0; index < decoded.length; index++) bytes[index] = decoded.charCodeAt(index);
       return bytes;

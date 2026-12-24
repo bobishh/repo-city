@@ -1,5 +1,6 @@
 //! Persists content-bound reveal ranges and comparison review marks.
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 use super::*;
 
@@ -36,8 +37,36 @@ pub(super) struct Progress {
     total_diffs: usize,
     camera: view::Checkpoint,
     camera_world: Option<String>,
+    #[cfg(target_arch = "wasm32")]
+    carried_reveals: HashMap<(usize, bool), CarriedReveals>,
     #[cfg(not(target_arch = "wasm32"))]
     store: Option<std::sync::Mutex<sqlite::Store>>,
+}
+
+struct CarriedReveals {
+    blob: String,
+    lines: Vec<String>,
+}
+
+impl CarriedReveals {
+    fn apply(
+        self,
+        file: &repo_world::File,
+        index: usize,
+        before: bool,
+        source: &str,
+        listing: &mut listing::Listing,
+    ) -> bool {
+        if content::blob(file, before).is_none_or(|blob| blob.id != self.blob) {
+            return false;
+        }
+        let ranges = content::remap(self.lines.iter().map(String::as_str), source.lines());
+        let matched = !ranges.is_empty();
+        for (range, rows) in ranges {
+            listing.reveal(index, before, file, range, rows);
+        }
+        matched
+    }
 }
 
 impl Progress {
@@ -171,7 +200,12 @@ pub(super) fn restore(
     mut explorer: ResMut<Explorer>,
     mut listing: ResMut<listing::Listing>,
 ) {
-    if !repo.is_changed() || repo.0.files.is_empty() {
+    if !repo.is_changed() {
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    progress.carried_reveals.clear();
+    if repo.0.files.is_empty() {
         return;
     }
     progress.changes.clear();
@@ -183,33 +217,26 @@ pub(super) fn restore(
         .iter()
         .filter(|file| file.change != Change::Unchanged)
         .count();
-    let paths: std::collections::HashMap<_, _> = repo
+    let paths: HashMap<_, _> = repo
         .0
         .files
         .iter()
         .enumerate()
         .map(|(index, file)| (file.path.as_str(), index))
         .collect();
-    let mut sources = content::Sources::default();
+    let mut carried = HashMap::<(usize, bool), CarriedReveals>::new();
     for entry in progress.load(&repo.0) {
         let Ok(entry) = serde_json::from_str::<content::StoredMark>(&entry) else {
             continue;
         };
-        match &entry.mark {
-            Mark::Reveal { path, before, .. } => {
-                if let Some(&index) = paths.get(path.as_str()) {
-                    let file = &repo.0.files[index];
-                    for (range, rows) in entry.reveals(&repo.0, index, &mut sources) {
-                        listing.reveal(index, *before, file, range, rows);
-                        progress.visited.insert(index);
-                    }
-                }
-            }
+        let (path, before) = match &entry.mark {
+            Mark::Reveal { path, before, .. } => (path, *before),
             Mark::Reviewed(path) => {
                 if let Some(&index) = paths.get(path.as_str()) {
                     explorer.reviewed.insert(index);
                     progress.visited.insert(index);
                 }
+                continue;
             }
             Mark::ReadDocument(document) => {
                 if let Some(&index) = paths.get(document.path.as_str()) {
@@ -217,13 +244,10 @@ pub(super) fn restore(
                     if document.matches(file) {
                         listing.reveal_document(index, document.before, document.rows);
                         progress.visited.insert(index);
-                    } else {
-                        for (range, rows) in entry.reveals(&repo.0, index, &mut sources) {
-                            listing.reveal(index, document.before, file, range, rows);
-                            progress.visited.insert(index);
-                        }
+                        continue;
                     }
                 }
+                (&document.path, document.before)
             }
             Mark::Visited { path, diff } => {
                 if let Some(&index) = paths.get(path.as_str()) {
@@ -232,7 +256,53 @@ pub(super) fn restore(
                         progress.visited_diffs.insert(index);
                     }
                 }
+                continue;
             }
+        };
+        let Some(&index) = paths.get(path.as_str()) else {
+            continue;
+        };
+        let file = &repo.0.files[index];
+        match entry.reveal(file, repo.0.is_worktree()) {
+            Some(content::Reveal::Exact(range, rows)) => {
+                listing.reveal(index, before, file, range, rows);
+                progress.visited.insert(index);
+            }
+            Some(content::Reveal::Changed(lines)) => {
+                let Some(blob) = content::blob(file, before) else {
+                    continue;
+                };
+                carried
+                    .entry((index, before))
+                    .or_insert_with(|| CarriedReveals {
+                        blob: blob.id.clone(),
+                        lines: Vec::new(),
+                    })
+                    .lines
+                    .extend(lines);
+            }
+            None => {}
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        progress.carried_reveals = carried;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    for ((index, before), reveals) in carried {
+        let file = &repo.0.files[index];
+        let source = content::loaded_source(&explorer, file, before)
+            .map(std::borrow::Cow::Borrowed)
+            .or_else(|| {
+                repo.0
+                    .source(index, before)
+                    .ok()
+                    .map(std::borrow::Cow::Owned)
+            });
+        if let Some(source) = source
+            && reveals.apply(file, index, before, &source, &mut listing)
+        {
+            progress.visited.insert(index);
         }
     }
 }
@@ -250,6 +320,26 @@ pub(super) fn sync(
     nearest: Res<Nearest>,
     #[cfg(not(target_arch = "wasm32"))] mut document: Option<ResMut<markdown_preview::ReadQueue>>,
 ) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(file) = repo.0.files.get(explorer.selected)
+        && progress
+            .carried_reveals
+            .contains_key(&(explorer.selected, explorer.before))
+        && progress.scope == browser_scope()
+        && let Some(source) = content::loaded_source(&explorer, file, explorer.before)
+        && let Some(reveals) = progress
+            .carried_reveals
+            .remove(&(explorer.selected, explorer.before))
+        && reveals.apply(
+            file,
+            explorer.selected,
+            explorer.before,
+            source,
+            &mut listing,
+        )
+    {
+        progress.visited.insert(explorer.selected);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let read = document.as_deref_mut().and_then(|queue| queue.0.take());
     #[cfg(target_arch = "wasm32")]
@@ -287,7 +377,11 @@ pub(super) fn sync(
         }
     }
     if !progress.changes.is_empty() {
-        let changes = content::bind_changes(&repo.0, std::mem::take(&mut progress.changes));
+        let changes = content::bind_changes(
+            &repo.0,
+            Some(&explorer),
+            std::mem::take(&mut progress.changes),
+        );
         if let Err(error) = progress.write(&changes) {
             // Report disk failure without retrying I/O every frame.
             warn!("Could not save review progress: {error}");
@@ -365,6 +459,7 @@ mod tests {
         assert!(progress.load(&previous).is_empty());
         let saved = content::bind_changes(
             &previous,
+            None,
             vec![(
                 serde_json::to_string(&Mark::Reveal {
                     path: "code.rs".into(),

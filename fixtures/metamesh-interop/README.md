@@ -1,16 +1,14 @@
 # MetaMesh room transport fixture
 
-Run from the Repo City root with Rust 1.98 or newer, CMake, Node 22, Chromium, and a shell allowed to bind TCP and UDP loopback sockets.
+Run from the Repo City root with Rust 1.98 or newer, CMake, Chromium with typed-array Base64 support, and a shell allowed to bind TCP and UDP loopback sockets.
 
 ```sh
-npm ci --prefix web
-npm --prefix web exec playwright install chromium
-node fixtures/metamesh-interop/run.mjs ../mesh
+sh fixtures/metamesh-interop/run.sh ../mesh
 ```
 
-Use `REPO_CITY_MESH_CHROME_CHANNEL=chrome` to use installed Chrome in a fresh Playwright profile. Omit the checkout argument when MetaMesh is in `../mesh`. The checkout needs the Git object for `643273a6a851408d0d38ead99ecd6f8965dff035`. It may be dirty or checked out at another revision. Use the `--check` flag before the checkout argument to initialize the pinned WASM and run the native Opus and probe checks without opening sockets.
+Use `REPO_CITY_MESH_CHROME` to select a Chromium executable. The runner starts Chromium with a temporary profile. Omit the checkout argument when MetaMesh is in `../mesh`. The checkout needs the Git object for `643273a6a851408d0d38ead99ecd6f8965dff035`. It may be dirty or checked out at another revision. Use `--check` before the checkout argument to initialize the pinned WASM and run the native Opus and simulated probe checks without starting a MetaMesh relay.
 
-The runner archives source and checked-in browser WASM from [the pinned revision](mesh.rev) into a temporary directory. [The room frame limit](native-room-limit.patch) caps the native SDK reader at the room protocol budget. [The loopback patch](native-lab.patch) disables public discovery, binds native direct peers to loopback UDP only, and disables IP routes for relay peers. The room authority uses only the frame limit patch. Native Iroh and the lab relay use `1.2.0`. The pinned browser WASM uses Iroh `0.98.2`. The fixture adds the relay and Opus test dependencies to the SDK's native lock. The Playwright version comes from Repo City's web lockfile. The tests use synthetic accounts and room data.
+The runner archives source and checked-in browser WASM from [the pinned revision](mesh.rev) into a temporary directory. [The room frame limit](native-room-limit.patch) caps the native SDK reader at the room protocol budget. [The loopback patch](native-lab.patch) disables public discovery, binds native direct peers to loopback UDP only, and disables IP routes for relay peers. The room authority uses only the frame limit patch. Native Iroh and the lab relay use `1.2.0`. The pinned browser WASM uses Iroh `0.98.2`. The fixture adds the relay and Opus test dependencies to the SDK's native lock. The tests use synthetic accounts and room data.
 
 ## Route checks
 
@@ -24,7 +22,7 @@ Each pair must echo exact bytes with both peers acting as dialer. A mixed room o
 
 A separate scenario checks single-use invitations, endpoint-bound leases,
 signed snapshots, chat deduplication, pose delivery, session replacement, and
-revocation over the same MetaMesh relay. Playwright also exercises mixed rooms
+revocation over the same MetaMesh relay. Browser tests also exercise mixed rooms
 with the desktop client and browser authority in turn.
 
 ## Pose and audio probes

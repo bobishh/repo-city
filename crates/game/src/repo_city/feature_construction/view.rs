@@ -258,7 +258,10 @@ pub(crate) fn update(
             state.panel.draft = editor.editor().text().to_string();
         }
     }
-    let action = state.action.take().filter(|_| available);
+    let action = state
+        .action
+        .take()
+        .filter(|_| available && state.storage_error.is_none());
     if let Ok((mut scroll, node)) = bodies.get_mut(form.body) {
         let scale = if wheel.unit == MouseScrollUnit::Line {
             34.
@@ -558,9 +561,10 @@ fn draw(
     if redraw_controls {
         let feature = &state.feature;
         let tab = form.controls_tab;
+        let ready = available && state.storage_error.is_none();
         commands
             .entity(form.composer)
-            .insert(composer_node(available && show_composer(state)));
+            .insert(composer_node(ready && show_composer(state)));
         let status = if !available {
             "Open a solo live worktree to plan features."
         } else {
@@ -573,7 +577,7 @@ fn draw(
             .entity(form.controls)
             .despawn_children()
             .with_children(|controls| {
-                if !available {
+                if !ready {
                     return;
                 }
                 if feature.phase.active() {
@@ -823,7 +827,9 @@ fn activity_detail(parent: &mut ChildSpawnerCommands, text: &str) {
 }
 
 fn notice(state: &Construction) -> &str {
-    if !state.error.is_empty() {
+    if let Some(error) = state.storage_error.as_deref() {
+        error
+    } else if !state.error.is_empty() {
         &state.error
     } else if state.stopping {
         "Stopping agents…"

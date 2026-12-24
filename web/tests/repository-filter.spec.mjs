@@ -1,4 +1,5 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./runner/suite.mjs";
+import { Buffer } from "./runner/files.mjs";
 
 // A normal repository URL compares its latest commit with the parent. Its
 // changes filter must work in project overview as well as in a pull request.

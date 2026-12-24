@@ -1,5 +1,6 @@
-import { test, expect } from "@playwright/test";
-import { readFile } from "node:fs/promises";
+import { test, expect, config } from "./runner/suite.mjs";
+import { readFile, Buffer } from "./runner/files.mjs";
+import { startNativeFixture } from "./runner/native.mjs";
 import { expectOpen, gpuClick, readTablet, servicePanel } from "./gpu-tablet.mjs";
 
 async function modules(page) {
@@ -81,6 +82,55 @@ test("Rooms opens in VibePad and keeps an invitation until the city opens", asyn
   await expect.poll(async () => JSON.stringify((await readTablet(page))?.nodes)).toContain("Room message");
 });
 
+test("a room does not use an open city with matching commits from another repository or PR", async ({ page }) => {
+  const head = "b".repeat(40), base = "a".repeat(40), denied = [];
+  await page.addInitScript(() => localStorage.setItem("repo-city-guide-v1", "seen"));
+  await page.route("https://api.github.com/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.startsWith("/repos/fork/demo/") || path === "/repos/owner/demo/pulls/7") {
+      denied.push(path);
+      return route.fulfill({ status: 404, json: { message: "Not Found" } });
+    }
+    return route.fulfill({ json: path.includes("/commits/") ? { sha: head, parents: [{ sha: base }] }
+      : path.includes("/git/trees/") ? { tree: [{ path: "demo.rs", type: "blob", mode: "100644", sha: head, size: 2 }] }
+      : { encoding: "base64", content: "MQo=" } });
+  });
+  await page.route("**/app.mjs*", async route => {
+    const source = await readFile(new URL("../app.mjs", import.meta.url), "utf8");
+    await route.fulfill({ contentType: "text/javascript", body: `${source}\nwindow.fixtureParty = party;\n` });
+  });
+  await page.route("**/review-party-mesh.mjs", route => route.fulfill({
+    contentType: "text/javascript",
+    body: `
+      export async function invitationQr() {}
+      export async function openMeshRoom({ invitation }) {
+        const comparison = { owner: "owner", repo: "demo", head_sha: "${head}", base_sha: "${base}" };
+        if (invitation === "fork") comparison.owner = "fork";
+        if (invitation === "pr") comparison.pr_number = 7;
+        return {
+          manifest: { room: { id: invitation, host_id: "1", comparison }, member: { id: "1", login: "Host" } },
+          async close() {},
+          async openEvents(receive) {
+            receive({ type: "roster", members: [{ id: "1", login: "Host" }, { id: "2", login: "Peer" }] });
+            return { async send() {}, async close() {} };
+          },
+        };
+      }`,
+  }));
+  await page.goto("/?repo=owner%2Fdemo&ref=main");
+  await expect(page.locator("#start-screen")).toBeHidden({ timeout: 90_000 });
+  const join = invitation => page.evaluate(async value => {
+    const { status, reviewReady, error } = await window.fixtureParty.join(value);
+    return { status, reviewReady, error, peers: JSON.parse(repoCity.partyPeers()).map(member => member.login) };
+  }, invitation);
+  expect(await join("same")).toEqual({ status: "connected", reviewReady: true, error: "", peers: ["Peer"] });
+  for (const invitation of ["fork", "pr"]) {
+    expect(await join(invitation)).toEqual({ status: "connected", reviewReady: false, error: expect.stringMatching(/could not be loaded/i), peers: [] });
+  }
+  expect(denied).toEqual([`/repos/fork/demo/commits/${head}`, "/repos/owner/demo/pulls/7"]);
+  await expect(page.locator("#city-repository")).toHaveText("owner/demo");
+});
+
 test("a relay timeout retains its error while the MetaMesh node is still borrowed", async ({ page }) => {
   await modules(page);
   await page.route("**/mesh/meta_mesh.js", route => route.fulfill({
@@ -110,8 +160,8 @@ test("a relay timeout retains its error while the MetaMesh node is still borrowe
   });
   await page.waitForFunction(() => window.releaseRelay);
   await page.clock.fastForward(8001);
-  await expect.poll(() => page.evaluate(() => [window.relayError, window.relays, window.nodeClosed, window.nodeFreed]))
-    .toEqual(["MetaMesh room request timed out.", ["https://euc1-1.relay.n0.iroh.link/"], true, undefined]);
+  await expect.poll(() => page.evaluate(() => [window.relayError, window.relays, window.nodeClosed, window.nodeFreed === undefined]))
+    .toEqual(["MetaMesh room request timed out.", ["https://euc1-1.relay.n0.iroh.link/"], true, true]);
   await page.evaluate(() => { window.relayFinished = true; window.releaseRelay(); });
   await expect.poll(() => page.evaluate(() => window.nodeFreed)).toBe(true);
 });
@@ -204,13 +254,13 @@ async function partyPage(browser, origin) {
   const context = await browser.newContext();
   const page = await context.newPage();
   const url = new URL("/tests/fixtures/party-screen.html", origin);
-  url.searchParams.set("relay", process.env.REPO_CITY_TEST_MESH_RELAY);
+  url.searchParams.set("relay", config.relay);
   await page.goto(url.href);
   return { page, context };
 }
 
 test("hosted MetaMesh room works from static pages and a QR invitation is single use", async ({ browser, baseURL }) => {
-  test.skip(!process.env.REPO_CITY_TEST_MESH_RELAY, "Set a loopback MetaMesh relay for the browser room test.");
+  test.skip(!config.relay, "Set a loopback MetaMesh relay for the browser room test.");
   const host = await partyPage(browser, baseURL);
   const first = await partyPage(browser, baseURL);
   const second = await partyPage(browser, baseURL);
@@ -255,12 +305,9 @@ test("hosted MetaMesh room works from static pages and a QR invitation is single
 
 for (const browserHosts of [false, true]) {
   test(`${browserHosts ? "Browser" : "Desktop"} hosts a mixed room`, async ({ browser, baseURL }) => {
-    const binary = process.env.REPO_CITY_TEST_NATIVE_BINARY;
-    test.skip(!binary || !process.env.REPO_CITY_TEST_MESH_RELAY, "Set the Rust test binary and isolated MetaMesh relay.");
-    const { spawn } = await import("node:child_process");
-    const { createInterface } = await import("node:readline");
+    test.skip(!config.nativeFixture || !config.relay, "Set the Rust test binary and isolated MetaMesh relay.");
     const { page, context } = await partyPage(browser, baseURL);
-    let child, output;
+    let native;
     try {
       let invitation;
       if (browserHosts) {
@@ -269,24 +316,9 @@ for (const browserHosts of [false, true]) {
         await page.getByRole("button", { name: "Create invitation", exact: true }).click();
         invitation = await page.getByLabel("Share invitation").inputValue();
       }
-      child = spawn(binary, ["native_browser_room_fixture", "--ignored", "--nocapture"], {
-        env: { ...process.env, REPO_CITY_MESH_RELAY: process.env.REPO_CITY_TEST_MESH_RELAY,
-          ...(invitation ? { REPO_CITY_TEST_BROWSER_INVITE: invitation } : {}) },
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-      const failure = new Promise((_, reject) => {
-        let stderr = "";
-        child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
-        child.on("error", reject);
-        child.on("exit", code => { if (code !== 0) reject(Error(stderr || `Native test exited ${code}`)); });
-      });
-      void failure.catch(() => {});
-      output = createInterface({ input: child.stdout });
+      native = await startNativeFixture(invitation);
       if (!browserHosts) {
-        const link = await Promise.race([ (async () => {
-          for await (const line of output) if (line.startsWith("https://") && line.includes("#room=")) return line;
-          throw Error("No invitation from the desktop host.");
-        })(), failure ]);
+        const link = await Promise.race([native.invitation(), native.failure]);
         await page.getByLabel("Invitation link").fill(link);
         await page.getByRole("button", { name: "Join room", exact: true }).click();
         await expect(page.getByRole("status").first()).toHaveText("Connected", { timeout: 20_000 });
@@ -294,15 +326,9 @@ for (const browserHosts of [false, true]) {
       await expect(page.getByRole("region", { name: "Party members" })).toContainText("Participant 2");
       await page.getByRole("textbox", { name: "Room message" }).fill("Hello from the browser");
       await page.getByRole("button", { name: "Send message", exact: true }).click();
-      await Promise.race([expect(page.getByText("Hello from the desktop", { exact: true })).toBeVisible(), failure]);
+      await Promise.race([expect(page.getByText("Hello from the desktop", { exact: true })).toBeVisible(), native.failure]);
     } finally {
-      if (child) {
-        child.stdin.on("error", () => {});
-        child.stdin.end("done\n");
-        const kill = setTimeout(() => child.kill("SIGTERM"), 3000);
-        child.once("exit", () => clearTimeout(kill));
-      }
-      output?.close();
+      if (native) await native.stop();
       await context.close();
     }
   });

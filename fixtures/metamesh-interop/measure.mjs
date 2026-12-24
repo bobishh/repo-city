@@ -1,6 +1,4 @@
-import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
-import { setTimeout as sleep } from "node:timers/promises";
+import { assert, concat, randomBytes, sleep } from "./browser-checks.mjs";
 
 const DURATION_MS = 2_000;
 const BULK_BYTES = 32_768;
@@ -13,14 +11,14 @@ export function quantile(values, fraction) {
 }
 
 function packet(kind, sequence, payload) {
-  const header = Buffer.alloc(5);
-  header.writeUInt8(kind);
-  header.writeUInt32BE(sequence, 1);
-  return Buffer.concat([header, payload]);
+  const header = new Uint8Array(5);
+  header[0] = kind;
+  new DataView(header.buffer).setUint32(1, sequence);
+  return concat(header, payload);
 }
 
 export async function echo(link, data) {
-  const wire = data.toString("base64");
+  const wire = data.toBase64();
   assert.equal(await link.exchange(wire), wire, `Corrupt echo over ${link.label}`);
 }
 
@@ -80,9 +78,10 @@ export async function measure(link, opus, loaded) {
   const start = performance.now() + 20;
   const [pose, audio, traffic] = await Promise.all([
     realtime(link, start, 50, DURATION_MS / 50, seq => {
-      const pose = Buffer.alloc(24);
-      pose.writeFloatLE(seq / 10);
-      pose.writeFloatLE(-1, 20);
+      const pose = new Uint8Array(24);
+      const vector = new DataView(pose.buffer);
+      vector.setFloat32(0, seq / 10, true);
+      vector.setFloat32(20, -1, true);
       return packet(1, seq, pose);
     }),
     realtime(link, start, 20, opus.length, seq => packet(2, seq, opus[seq])),

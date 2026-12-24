@@ -549,7 +549,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "started by the mixed-client Playwright room test"]
+    #[ignore = "started by the mixed-client browser room test"]
     fn native_browser_room_fixture() {
         use std::{io::Write, time::Instant};
 

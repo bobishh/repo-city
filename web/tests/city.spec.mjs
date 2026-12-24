@@ -1,6 +1,6 @@
 import { revealedLines } from "./reading-progress.mjs";
-import { test, expect } from "@playwright/test";
-import { readFile, writeFile } from "node:fs/promises";
+import { test, expect } from "./runner/suite.mjs";
+import { readFile, writeFile, Buffer } from "./runner/files.mjs";
 import { readTablet, expectOpen, expectClosed, gpuClick, gpuFill, gpuSelect, gpuFocus } from "./gpu-tablet.mjs";
 
 const after = "b".repeat(40);
@@ -170,7 +170,7 @@ test("shows the guide once and keeps it available from the help button", async (
   await page.getByRole("button", { name: "Select repository" }).click();
   await page.getByRole("button", { name: "Open city" }).click();
   try {
-    await expect(page.locator("#status")).toContainText("Loading repository");
+    await expect(page.locator("#status")).toHaveText("Reading repository…");
     await expectClosed(page);
     await expect(help).toBeHidden();
   } finally {
@@ -506,7 +506,7 @@ test("opens a public repository and fetches source after the WASM city starts", 
 });
 
 async function emulatePointerLock(page) {
-  // Headless Chromium does not reliably expose OS pointer lock to Playwright.
+  // Headless Chromium does not reliably expose OS pointer lock to browser tests.
   await page.addInitScript(() => {
     let locked = null;
     Object.defineProperty(document, "pointerLockElement", { get: () => locked });
@@ -719,8 +719,9 @@ test("opens a merged pull request from the URL using its fork head and merge bas
   }
   await expect(page.getByRole("button", { name: "Changed files only" })).toHaveCount(0);
   const center = { x: 640, y: 400 };
-  await canvas.click({ position: center, delay: 150 });
   const capture = () => page.evaluate(() => document.pointerLockElement?.id);
+  // Keep the camera on the rendered wall. A flight click may approach a district.
+  await canvas.evaluate(element => element.requestPointerLock());
   await expect.poll(capture).toBe("repo-city");
   await canvas.evaluate(element => element.blur());
   await expect.poll(capture).toBe("repo-city");
@@ -735,7 +736,7 @@ test("opens a merged pull request from the URL using its fork head and merge bas
   await expectOpen(page, "Find a file");
   await page.keyboard.press("Escape", { delay: 150 });
   await expectClosed(page);
-  await canvas.click({ position: center, delay: 180 });
+  await canvas.evaluate(element => element.requestPointerLock());
   await expect.poll(capture).toBe("repo-city");
   await canvas.click({ position: center, button: "right", delay: 180 });
   await expect(canvas).toHaveAttribute("data-action-menu", /^(Fly to face|Find file)/);
@@ -868,6 +869,71 @@ test("finds account repositories and revisions in their own fields", async ({ pa
   await page.getByRole("button", { name: "Open city" }).click();
   expect((await blob).ok()).toBe(true);
   await expect(page.locator("form")).toBeHidden({ timeout: 90_000 });
+});
+
+async function openEditedFile(page) {
+  await emulatePointerLock(page);
+  await page.addInitScript(() => {
+    localStorage.setItem("repo-city-guide-v1", "seen");
+    localStorage.setItem("repo-city-reading-v1", JSON.stringify({ enabled: true }));
+  });
+  const lines = Array.from({ length: 30 }, (_, i) => `// row ${i}`);
+  const source = [...lines, "// new line", ""].join("\n");
+  const path = "src/demo.rs";
+  const scope = JSON.stringify(["owner/demo", after, before]);
+  const { promise, resolve } = Promise.withResolvers();
+  await page.route("https://api.github.com/**", async route => {
+    const url = route.request().url();
+    if (url.includes("/commits/")) return route.fulfill({ json: { sha: after, parents: [{ sha: before }] } });
+    if (url.includes("/git/trees/")) return route.fulfill({ json: {
+      tree: [{ path, type: "blob", mode: "100644", sha: after, size: source.length }],
+    } });
+    await promise;
+    return route.fulfill({ json: { encoding: "base64", content: Buffer.from(source).toString("base64") } });
+  });
+  await page.goto("/");
+  await page.evaluate(async ({ scope, mark }) => {
+    const { writeProgress } = await import("/progress.mjs");
+    await writeProgress(scope, [[mark, true]]);
+  }, { scope, mark: JSON.stringify({
+    reveal: { path, before: false, blob: before, start: 0, end: lines.length, rows: lines.length },
+    source: { blob: before, lines },
+  }) });
+  await page.goto("/?repo=owner%2Fdemo&ref=main");
+  await expect(page.locator("#start-screen")).toBeHidden({ timeout: 90_000 });
+  await page.waitForFunction(sha => window.repoCity.blobPending(sha), after);
+  const visited = page.getByRole("group", { name: "Files visited" }).locator(".city-value");
+  await expect(visited).toHaveText("0/1", { timeout: 30_000 });
+  resolve();
+  // No pointer capture or input yet. Only the deferred restore can award this visit.
+  await expect(visited).toHaveText("1/1", { timeout: 60_000 });
+  return scope;
+}
+
+test("restores a delayed GitHub blob and keeps the active comparison when the picker changes", async ({ page }) => {
+  const scope = await openEditedFile(page);
+  await page.getByRole("button", { name: "Repo City", exact: true }).click();
+  await page.locator("#change-repository").click();
+  await page.locator("#repository-query").fill("owner/other");
+  await page.locator("#select-repository").click();
+  await expect(page.locator("#selected-repository")).toHaveText("owner/other");
+  expect(await page.evaluate(() => repoCity.progressScope())).toBe(scope);
+  await page.getByRole("button", { name: "Close repository picker" }).click();
+  await expect(page.locator(".city-value")).toHaveText("1/1");
+});
+
+test("washing a changed file skips restored rows and opens only the new line", async ({ page }) => {
+  const scope = await openEditedFile(page);
+  await page.locator("canvas").click({ position: { x: 640, y: 400 }, delay: 150 });
+  await page.keyboard.press("KeyE", { delay: 180 });
+  await page.waitForTimeout(2000);
+  await page.mouse.click(640, 400, { delay: 100 });
+  // Auto-advance skips the restored rows. The first wash must cover only the new line.
+  await expect.poll(() => page.evaluate(async ({ scope, after }) => {
+    const { readProgress } = await import("/progress.mjs");
+    return (await readProgress(scope)).map(mark => JSON.parse(mark).reveal)
+      .filter(range => range?.blob === after).map(({ start, end }) => [start, end]);
+  }, { scope, after }), { timeout: 20_000 }).toEqual([[30, 31]]);
 });
 
 test("keeps review marks when the repository picker changes selection", async ({ page }, testInfo) => {

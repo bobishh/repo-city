@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { assert, test } from "./unit.mjs";
 import { selectRenderer as select } from "./browser-graphics.mjs";
 
 const selectRenderer = (query, browser, webgl) => select({

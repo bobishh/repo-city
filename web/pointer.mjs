@@ -1,4 +1,6 @@
 export function setupPointer(canvas, menu, enabled = () => true, onCapture = () => {}) {
+  const document = canvas.ownerDocument;
+  const window = document.defaultView;
   const locked = () => document.pointerLockElement === canvas;
   const modalOpen = () => menu.open || canvas.hasAttribute("data-diff-canvas") || Boolean(document.querySelector("dialog[open]"));
 

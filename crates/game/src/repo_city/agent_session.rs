@@ -12,7 +12,7 @@ use super::*;
 use bevy::{input_focus::InputFocus, text::EditableText};
 use serde::{Deserialize, Serialize};
 use std::{
-    io::Write,
+    io::{Read, Write},
     path::Path,
     sync::{
         Arc,
@@ -60,6 +60,19 @@ enum Action {
     FullAccess,
     FollowKey,
 }
+
+impl Action {
+    fn requires_checkout(self) -> bool {
+        !matches!(
+            self,
+            Self::Disconnect
+                | Self::SendKey
+                | Self::ApprovalMode
+                | Self::FullAccess
+                | Self::FollowKey
+        )
+    }
+}
 #[derive(Component, Default)]
 struct Prompt {
     initialized: bool,
@@ -92,6 +105,12 @@ struct ConnectionLabel;
 #[derive(Component)]
 struct VoiceLabel;
 
+struct CheckoutFailure {
+    root: PathBuf,
+    error: String,
+    retry_at: f64,
+}
+
 #[derive(Resource, Default)]
 pub(super) struct Session {
     models: models::Picker,
@@ -115,6 +134,7 @@ pub(super) struct Session {
     agy_terminal: bool,
     dirty: bool,
     saved_at: f64,
+    checkout_failure: Option<CheckoutFailure>,
     status: String,
     voice_error: Option<String>,
     version: u64,
@@ -271,6 +291,9 @@ impl Session {
     }
 
     pub(super) fn chat_board(&self) -> Vec<review_party::BoardMessage> {
+        if self.checkout_failure.is_some() {
+            return Vec::new();
+        }
         let mut entries: Vec<&agent_engine::state::Message> = Vec::new();
         for message in self
             .projection
@@ -307,7 +330,7 @@ impl Session {
     }
 
     pub(super) fn follows_agent(&self) -> bool {
-        self.follow_agent
+        self.checkout_failure.is_none() && self.follow_agent
     }
     pub(super) fn pause_following(&mut self) {
         self.follow_agent = false;
@@ -317,6 +340,9 @@ impl Session {
         self.status = error;
     }
     pub(super) fn file_activity(&self) -> Option<&agent_engine::state::FileActivity> {
+        if self.checkout_failure.is_some() {
+            return None;
+        }
         self.projection.activity.as_ref()
     }
     pub(super) fn provider(&self) -> agent_engine::Provider {
@@ -389,6 +415,12 @@ impl Session {
             return Err("Stop the active turn before changing agents.".into());
         }
         self.save()?;
+        let dialogue = self
+            .root
+            .as_deref()
+            .map(|root| load(root, provider))
+            .transpose()?
+            .unwrap_or_default();
         write_state(
             &provider_path().ok_or("Could not locate agent settings.")?,
             provider.id.as_bytes(),
@@ -397,10 +429,7 @@ impl Session {
         self.selected = provider;
         self.selection_error = None;
         self.projection = Projection {
-            dialogue: self
-                .root
-                .as_deref()
-                .map_or_else(Dialogue::default, |root| load(root, provider)),
+            dialogue,
             ..default()
         };
         self.restored_messages.clear();
@@ -467,6 +496,9 @@ impl Session {
     }
 
     fn connect(&mut self) -> Result<(), String> {
+        if let Some(error) = self.switch_error() {
+            return Err(error.into());
+        }
         if let Some(error) = &self.selection_error {
             return Err(error.clone());
         }
@@ -540,7 +572,8 @@ impl Session {
     }
 
     fn can_send(&self) -> bool {
-        !self.stopping
+        self.checkout_failure.is_none()
+            && !self.stopping
             && !self.agy_terminal
             && !(self.provider() == agent_engine::AGY && self.voice_active())
             && !self.models.selecting()
@@ -654,6 +687,59 @@ impl Session {
         store(root, self.selected, &self.projection.dialogue)?;
         self.dirty = false;
         Ok(())
+    }
+
+    fn switch_error(&self) -> Option<&str> {
+        self.checkout_failure
+            .as_ref()
+            .map(|failure| failure.error.as_str())
+    }
+
+    fn sync_checkout(&mut self, root: &Path, now: f64) -> bool {
+        if self.root.as_deref() == Some(root) {
+            if self.checkout_failure.take().is_some() {
+                self.version = self.version.wrapping_add(1);
+            }
+            return false;
+        }
+        if self
+            .checkout_failure
+            .as_ref()
+            .is_some_and(|failure| failure.root == root && now < failure.retry_at)
+        {
+            return false;
+        }
+        let result = self
+            .save()
+            .map_err(|error| format!("Could not save the previous conversation: {error}"))
+            .and_then(|()| load(root, self.selected));
+        match result {
+            Err(error) => {
+                if self.checkout_failure.is_none() {
+                    self.version = self.version.wrapping_add(1);
+                }
+                self.checkout_failure = Some(CheckoutFailure {
+                    root: root.into(),
+                    error,
+                    retry_at: now + 1.,
+                });
+                false
+            }
+            Ok(dialogue) => {
+                self.version = self.version.wrapping_add(1);
+                self.checkout_failure = None;
+                self.disconnect();
+                self.root = Some(root.into());
+                self.projection = Projection {
+                    dialogue,
+                    ..default()
+                };
+                self.prompt.clear();
+                self.restored_messages.clear();
+                self.action = None;
+                true
+            }
+        }
     }
 }
 
@@ -1101,16 +1187,8 @@ fn update(
         .as_deref()
         .and_then(review_party::Party::agent_worktree)
         .unwrap_or(&repo.0.root);
-    if session.root.as_ref() != Some(root) {
-        let _ = session.save();
-        session.disconnect();
-        session.root = Some(root.clone());
-        session.projection = Projection {
-            dialogue: load(root, session.selected),
-            ..default()
-        };
-        session.prompt.clear();
-        session.restored_messages.clear();
+    let now = time.elapsed_secs_f64();
+    if session.sync_checkout(root, now) {
         match controls::Settings::load() {
             Ok(settings) => {
                 session.interaction = settings;
@@ -1121,12 +1199,12 @@ fn update(
                 session.status = error;
             }
         }
-        session.version = session.version.wrapping_add(1);
         for (_, mut field, _) in &mut prompts {
             field.editor_mut().set_text("");
         }
     }
-    if session.provider() == agent_engine::AGY {
+    let checkout_ready = session.checkout_failure.is_none();
+    if checkout_ready && session.provider() == agent_engine::AGY {
         if let Some(outcome) = terminal.take_agy_exit(root) {
             session.agy_terminal = false;
             session.sync_agy_voice(terminal::AgyVoice::Off);
@@ -1250,7 +1328,7 @@ fn update(
                 session.client = None;
                 session.connected = false;
                 session.voice_waiting = false;
-                if session.projection.voice.as_deref() == Some(id.as_str()) {
+                if checkout_ready && session.projection.voice.as_deref() == Some(id.as_str()) {
                     match terminal.start_agy(
                         root.clone(),
                         conversation,
@@ -1276,7 +1354,9 @@ fn update(
                 }
             }
             Event::Approval(approval) => {
-                if let Err(error) = session.request_approval(approval) {
+                if !checkout_ready {
+                    session.approvals.push(approval);
+                } else if let Err(error) = session.request_approval(approval) {
                     session.notice(&error);
                     session.status = error;
                 }
@@ -1359,10 +1439,14 @@ fn update(
         window_focused && !canvas_typing,
         keyboard_allowed,
     );
-    if let Err(error) = session.approve_pending() {
+    if checkout_ready && let Err(error) = session.approve_pending() {
         session.status = error;
     }
-    if let Some(action) = session.action.take() {
+    if let Some(action) = session
+        .action
+        .take()
+        .filter(|action| checkout_ready || !action.requires_checkout())
+    {
         session.version = session.version.wrapping_add(1);
         let result = match action {
             Action::Follow => {
@@ -1429,8 +1513,8 @@ fn update(
             session.status = error;
         }
     }
-    if session.dirty && time.elapsed_secs_f64() - session.saved_at >= 1. {
-        session.saved_at = time.elapsed_secs_f64();
+    if checkout_ready && session.dirty && now - session.saved_at >= 1. {
+        session.saved_at = now;
         if let Err(error) = session.save() {
             session.status = format!("Conversation remains in memory: {error}");
         }
@@ -1440,10 +1524,16 @@ fn update(
             continue;
         }
         transcript.version = Some(session.version);
+        let empty = Projection::default();
+        let projection = if checkout_ready {
+            &session.projection
+        } else {
+            &empty
+        };
         commands.entity(entity).with_children(|parent| {
             draw_dialogue(
                 parent,
-                &session.projection,
+                projection,
                 &repo.0,
                 session.provider().label,
                 session.pending_send.as_deref(),
@@ -1484,8 +1574,8 @@ fn update(
         "F5 · Voice off"
     };
     let detail = session
-        .voice_error
-        .as_deref()
+        .switch_error()
+        .or(session.voice_error.as_deref())
         .unwrap_or_else(|| match session.status.as_str() {
             "" | "Connected" | "Disconnected" | "Ready" | "Working" => "",
             other => other,
@@ -1532,7 +1622,7 @@ fn update(
             | Action::FullAccess
             | Action::FollowKey => true,
             Action::Approve | Action::Reject => session.approval_pending(),
-        };
+        } && (checkout_ready || !action.requires_checkout());
         if enabled && disabled.is_some() {
             commands
                 .entity(entity)
@@ -1615,6 +1705,9 @@ fn presence(
     buildings: Query<(&Facade, &Transform)>,
     mut gizmos: Gizmos,
 ) {
+    if session.checkout_failure.is_some() {
+        return;
+    }
     for (facade, pose) in &buildings {
         if repo.0.files.get(facade.index).is_some_and(|file| {
             session
@@ -1672,9 +1765,12 @@ fn nonce() -> u128 {
         .map_or(0, |time| time.as_nanos())
 }
 
+const CONVERSATION_VERSION: u64 = 1;
+const MAX_CONVERSATION_BYTES: u64 = 4 * 1024 * 1024;
+
 #[derive(Serialize, Deserialize)]
 struct Stored {
-    version: u8,
+    version: u64,
     root: PathBuf,
     #[serde(default = "codex_provider_id")]
     provider: String,
@@ -1723,29 +1819,90 @@ fn path(root: &Path, provider: agent_engine::Provider) -> Option<PathBuf> {
             .join(filename),
     )
 }
-fn load(root: &Path, provider: agent_engine::Provider) -> Dialogue {
-    path(root, provider)
-        .filter(|path| std::fs::metadata(path).is_ok_and(|info| info.len() <= 4 * 1024 * 1024))
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
-        .filter(|stored| {
-            stored.version == 1
-                && stored.provider == provider.id
-                && stored.root == root
-                && stored.dialogue.messages.len() <= 160
-                && stored
-                    .dialogue
-                    .messages
-                    .iter()
-                    .all(|message| message.text.len() <= 64_000)
-        })
-        .map(|stored| stored.dialogue)
-        .unwrap_or_default()
+fn load(root: &Path, provider: agent_engine::Provider) -> Result<Dialogue, String> {
+    let path = path(root, provider).ok_or("Could not locate conversation storage.")?;
+    Ok(read_conversation(&path, root, provider)?.unwrap_or_default())
+}
+
+fn read_conversation(
+    path: &Path,
+    root: &Path,
+    provider: agent_engine::Provider,
+) -> Result<Option<Dialogue>, String> {
+    let Some(bytes) = read_state(path, Some(MAX_CONVERSATION_BYTES))
+        .map_err(|error| format!("Could not read the saved conversation: {error}"))?
+    else {
+        return Ok(None);
+    };
+    let stored: Stored = decode_state(&bytes, "conversation", CONVERSATION_VERSION, false)?;
+    if stored.provider != provider.id || stored.root != root {
+        return Err("The saved conversation belongs to another checkout or agent.".into());
+    }
+    if stored.dialogue.messages.len() > 160
+        || stored
+            .dialogue
+            .messages
+            .iter()
+            .any(|message| message.text.len() > 64_000)
+    {
+        return Err("The saved conversation exceeds its message limits.".into());
+    }
+    Ok(Some(stored.dialogue))
 }
 fn store(root: &Path, provider: agent_engine::Provider, dialogue: &Dialogue) -> Result<(), String> {
     let data = encode(root, provider, dialogue)?;
     let path = path(root, provider).ok_or("Could not locate conversation storage.")?;
     write_state(&path, &data)
+}
+
+pub(super) fn read_state(path: &Path, max_bytes: Option<u64>) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::{Error, ErrorKind};
+    match std::fs::symlink_metadata(path) {
+        Ok(info) if !info.is_file() => {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "Storage path is not a regular file.",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    if let Some(max_bytes) = max_bytes {
+        file.take(max_bytes + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "Saved file exceeds its size limit.",
+            ));
+        }
+    } else {
+        (&file).read_to_end(&mut bytes)?;
+    }
+    Ok(Some(bytes))
+}
+
+pub(super) fn decode_state<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    label: &str,
+    version: u64,
+    legacy: bool,
+) -> Result<T, String> {
+    let invalid = |error| format!("The saved {label} is invalid: {error}");
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(invalid)?;
+    match value.get("version") {
+        None if legacy => (),
+        Some(saved) if saved.as_u64() == Some(version) => (),
+        Some(saved) if saved.as_u64().is_some() => {
+            return Err(format!(
+                "The saved {label} uses unsupported version {saved}."
+            ));
+        }
+        _ => return Err(format!("The saved {label} has an invalid version.")),
+    }
+    serde_json::from_value(value).map_err(invalid)
 }
 
 pub(super) fn write_state(path: &Path, data: &[u8]) -> Result<(), String> {
@@ -1781,13 +1938,13 @@ fn encode(
     dialogue: &Dialogue,
 ) -> Result<Vec<u8>, String> {
     let data = serde_json::to_vec(&Stored {
-        version: 1,
+        version: CONVERSATION_VERSION,
         root: root.into(),
         provider: provider.id.into(),
         dialogue: dialogue.clone(),
     })
     .map_err(|error| error.to_string())?;
-    if data.len() > 4 * 1024 * 1024 {
+    if data.len() as u64 > MAX_CONVERSATION_BYTES {
         return Err("Local conversation exceeds 4 MiB. Recent messages remain in memory; the last saved history is unchanged.".into());
     }
     Ok(data)
@@ -1796,6 +1953,71 @@ fn encode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkout_switch_preserves_unsaved_dialogue_and_refuses_unreadable_history() {
+        let Ok(directory) = std::env::var("REPO_CITY_AGENT_SWITCH_TEST_DIR") else {
+            let directory = tempfile::tempdir().unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "agent_session::tests::checkout_switch_preserves_unsaved_dialogue_and_refuses_unreadable_history"])
+                .env("REPO_CITY_AGENT_SWITCH_TEST_DIR", directory.path())
+                .env("VIBE_CITY_CONFIG_DIR", directory.path())
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        };
+        let first = PathBuf::from(&directory).join("first");
+        let second = PathBuf::from(&directory).join("second");
+        let mut session = Session::default();
+        // Given an unsaved turn and an unavailable conversation directory.
+        assert!(session.sync_checkout(&first, 0.));
+        session.projection.dialogue.thread = Some("unsaved".into());
+        session.prompt = "draft".into();
+        session.dirty = true;
+        let destination = path(&second, agent_engine::CODEX).unwrap();
+        let storage = destination.parent().unwrap();
+        std::fs::write(storage, b"blocks directory creation").unwrap();
+        // When the checkout changes, the old dialogue and draft remain available on return.
+        assert!(!session.sync_checkout(&second, 0.));
+        assert_eq!(session.root.as_ref(), Some(&first));
+        assert!(session.switch_error().unwrap().contains("save"));
+        assert!(session.connect().is_err());
+        assert!(!session.sync_checkout(&first, 0.));
+        assert!(session.switch_error().is_none());
+        assert_eq!(
+            session.projection.dialogue.thread.as_deref(),
+            Some("unsaved")
+        );
+        assert_eq!(session.prompt, "draft");
+        assert!(session.dirty);
+        std::fs::remove_file(storage).unwrap();
+        std::fs::create_dir(storage).unwrap();
+        for (index, (data, reason)) in [
+            (b"{".as_slice(), "invalid"),
+            (b"{\"version\":2}".as_slice(), "version 2"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            std::fs::write(&destination, data).unwrap();
+            assert!(!session.sync_checkout(&second, index as f64 + 1.));
+            assert!(session.switch_error().unwrap().contains(reason));
+            assert_eq!(std::fs::read(&destination).unwrap(), data);
+        }
+        std::fs::remove_file(destination).unwrap();
+        assert!(session.sync_checkout(&second, 3.));
+        assert!(session.sync_checkout(&first, 3.));
+        assert_eq!(
+            session.projection.dialogue.thread.as_deref(),
+            Some("unsaved")
+        );
+    }
 
     #[test]
     fn antigravity_voice_handoff_does_not_report_a_provider_disconnect() {

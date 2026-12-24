@@ -1028,30 +1028,20 @@ fn repo_path(root: &Path, path: &str) -> Option<String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::{os::unix::fs::PermissionsExt, time::SystemTime};
+    use crate::agent_engine::test_fixture;
+    use std::time::SystemTime;
 
     #[test]
     fn configured_agent_launches_with_literal_args_and_owns_its_turns() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().canonicalize().unwrap();
         let fixture = directory.join("fixture with spaces");
-        std::fs::write(
-            &fixture,
-            concat!(
-                "#!/usr/bin/env python3\n",
-                include_str!(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../fixtures/configured-architect/agent.py"
-                ))
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o700)).unwrap();
+        test_fixture::install(&fixture);
         let config = json!([{
             "id":"fixture",
             "label":"Fixture",
             "executable":fixture,
-            "args":["fixture argument; literal"]
+            "args":["configured-architect", "fixture argument; literal"]
         }]);
         let provider = super::super::registry::fixture(&serde_json::to_vec(&config).unwrap())[0];
         let adapter = Adapter::start(
@@ -1148,28 +1138,13 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir(&root).unwrap();
-        let binary = root.join("agent");
         for config in [true, false] {
-            let script = r#"#!/usr/bin/env python3
-import json, sys
-config = CONFIG
-for line in sys.stdin:
-    request = json.loads(line)
-    assert request['method'] == ('session/set_config_option' if config else 'session/set_model')
-    params = request['params']
-    assert params['sessionId'] == 'session'
-    if config: assert params['configId'] == 'model'
-    selected = params['value' if config else 'modelId']
-    if selected == 'refused':
-        reply = {'error': {'message':'Model rejected'}}
-    else:
-        assert selected == 'next'
-        # Legacy ACP permits an empty successful acknowledgement.
-        reply = {'result': {'configOptions':[{'id':'model','type':'select','currentValue':selected,'options':[{'value':'next','name':'Next'}]}]} if config else {}}
-    print(json.dumps({'id':request['id'], **reply}), flush=True)
-"#.replace("CONFIG", if config { "True" } else { "False" });
-            std::fs::write(&binary, script).unwrap();
-            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let binary = root.join(if config {
+                "acp-model-config"
+            } else {
+                "acp-model-legacy"
+            });
+            test_fixture::install(&binary);
             let mut wire = Wire::open(&binary, super::super::MUSE, &root).unwrap();
             let mut models = super::super::models::AcpCatalog {
                 catalog: super::super::models::Catalog {
@@ -1216,23 +1191,8 @@ for line in sys.stdin:
                 .as_nanos()
         ));
         std::fs::create_dir(&root).unwrap();
-        let binary = root.join("agent");
-        std::fs::write(&binary, r#"#!/usr/bin/env python3
-import json, sys
-for line in sys.stdin:
-    request = json.loads(line)
-    assert request['method'] == 'session/set_config_option'
-    params = request['params']
-    assert params['sessionId'] == 'session'
-    assert params['configId'] == 'reasoning'
-    selected = params['value']
-    reply = {'result': {'configOptions': [
-        {'id': 'model', 'category': 'model', 'type': 'select', 'currentValue': 'default', 'options': [{'value': 'default', 'name': 'Default'}]},
-        {'id': 'reasoning', 'category': 'thought_level', 'type': 'select', 'currentValue': selected, 'options': [{'value': 'low', 'name': 'Low'}, {'value': 'high', 'name': 'High'}]},
-    ]}}
-    print(json.dumps({'id': request['id'], **reply}), flush=True)
-"#).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let binary = root.join("acp-effort");
+        test_fixture::install(&binary);
         let mut wire = Wire::open(&binary, super::super::MUSE, &root).unwrap();
         let mut models = super::super::models::AcpCatalog {
             catalog: super::super::models::Catalog {
@@ -1277,70 +1237,7 @@ for line in sys.stdin:
         let root = std::env::temp_dir().join(format!("city-acp-{}-{unique}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let cli = root.join("agent");
-        std::fs::write(&cli, r#"#!/usr/bin/env python3
-import json, pathlib, sys
-provider = pathlib.Path(sys.argv[0]).name
-expected = {"agy": ["acp", "--sandbox"], "grok": ["agent", "stdio"], "muse": ["acp"]}
-assert sys.argv[1:] == expected[provider], (provider, sys.argv[1:])
-def emit(**value):
-    print(json.dumps({"jsonrpc": "2.0", **value}), flush=True)
-init = json.loads(input())
-assert init["method"] == "initialize"
-emit(id=init["id"], result={"protocolVersion": 1, "authMethods": []})
-load = json.loads(input())
-assert load["method"] in ("session/load", "session/new")
-session = "saved" if load["method"] == "session/load" else "created"
-if session == "saved":
-    assert load["params"]["sessionId"] == session
-servers = load["params"]["mcpServers"]
-if provider == "muse":
-    assert len(servers) == 1 and servers[0]["name"] == "repo_city"
-    assert pathlib.Path(servers[0]["command"]).is_absolute()
-    assert servers[0]["args"][:2] == ["--notes-mcp", "--repo"]
-    assert pathlib.Path(servers[0]["args"][2]).resolve() == pathlib.Path.cwd()
-    assert servers[0]["env"] == []
-else:
-    assert servers == []
-def catalog(current):
-    if provider == "grok":
-        return {"models":{"currentModelId":current,"availableModels":[{"modelId":"default","name":"Default"},{"modelId":"requested","name":"Requested"}]}}
-    return {"configOptions":[{"id":"model","type":"select","category":"model","currentValue":current,"options":[{"value":"default","name":"Default"},{"value":"requested","name":"Requested"}]}]}
-emit(id=load["id"], result={"sessionId":session, **catalog("default")})
-selection = json.loads(input())
-assert selection["method"] == ("session/set_model" if provider == "grok" else "session/set_config_option")
-assert selection["params"]["sessionId"] == session
-assert selection["params"].get("modelId", selection["params"].get("value")) == "requested"
-emit(id=selection["id"], result=catalog("requested"))
-prompt = json.loads(input())
-assert prompt["method"] == "session/prompt"
-assert prompt["params"]["sessionId"] == session
-text = prompt["params"]["prompt"][0]["text"]
-assert text in ("camera\n\nRead the file", "camera\n\nStop after denied tool")
-denied = text.endswith("Stop after denied tool")
-emit(method="session/request_permission", id=99, params={"sessionId":session, "toolCall":{"title":"Read the file"}, "options":[{"optionId":"one","kind":"allow_once"},{"optionId":"all","kind":"allow_always"},{"optionId":"no","kind":"reject_once"}]})
-decision = json.loads(input())
-assert decision["id"] == 99 and decision["result"]["outcome"] == {"outcome":"selected","optionId":"no" if denied else "one"}
-if provider == "agy":
-    steer = json.loads(input())
-    assert steer["method"] == "session/prompt" and steer["params"]["sessionId"] == session
-    assert steer["params"]["prompt"][0]["text"] == "camera\n\nOnly report the finding"
-    emit(id=steer["id"], result={"stopReason":"end_turn"})
-if denied:
-    emit(method="session/update", params={"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Permission denied"}}})
-    cancel = json.loads(input())
-    assert cancel["method"] == "session/cancel" and cancel["params"]["sessionId"] == session
-    emit(id=prompt["id"], result={"stopReason":"cancelled"})
-else:
-    emit(method="session/update", params={"sessionId":session, "update":{"sessionUpdate":"tool_call", "locations":[{"path":"src/main.rs","line":7}]}})
-    emit(method="session/update", params={"sessionId":session, "update":{"sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"Answer"}}})
-    emit(id=prompt["id"], result={"stopReason":"end_turn"})
-if provider == "agy" and session == "saved":
-    close = json.loads(input())
-    assert close["method"] == "session/close" and close["params"]["sessionId"] == session
-    emit(id=close["id"], result={})
-sys.stdin.read()
-"#).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        test_fixture::install(&cli);
         for (provider, restore, deny) in [
             (super::super::AGY, false, false),
             (super::super::AGY, true, false),

@@ -210,7 +210,7 @@ pub(super) fn format(path: &str) -> Option<Format> {
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or("");
-    if ["md", "markdown", "mdown", "mkd"].contains(&extension) {
+    if repo_world::is_markdown(path) {
         return Some(Format::Markdown);
     }
     if extension == "svg" || image_format(path).is_some() {

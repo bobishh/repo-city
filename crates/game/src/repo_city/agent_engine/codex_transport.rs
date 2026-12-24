@@ -1675,12 +1675,12 @@ fn instructions() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::agent_engine::test_fixture;
 
     #[cfg(unix)]
     #[test]
     fn app_server_launch_uses_the_same_explicit_codex_override_as_ecky() {
-        use std::os::unix::fs::PermissionsExt;
-
         const TEST: &str = "agent_engine::codex_transport::tests::app_server_launch_uses_the_same_explicit_codex_override_as_ecky";
         const FIXTURE: &str = "REPO_CITY_CODEX_LAUNCH_FIXTURE";
         if let Some(root) = std::env::var_os(FIXTURE) {
@@ -1700,15 +1700,8 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("repo-city-launch-{}-{unique}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
-        let script = r#"#!/bin/sh
-[ "$*" = 'app-server --stdio' ] || exit 1
-read -r request
-printf '{"id":1,"result":{"launcher":"%s"}}\n' "${0##*/}"
-"#;
         for name in ["codex", "explicit-codex"] {
-            let binary = root.join(name);
-            std::fs::write(&binary, script).unwrap();
-            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+            test_fixture::install(&root.join(name));
         }
         let output = ProcessCommand::new(std::env::current_exe().unwrap())
             .args(["--exact", TEST])
@@ -1728,8 +1721,6 @@ printf '{"id":1,"result":{"launcher":"%s"}}\n' "${0##*/}"
     #[cfg(unix)]
     #[test]
     fn writer_conflict_preserves_and_delivers_the_prompt_to_a_separate_thread() {
-        use std::os::unix::fs::PermissionsExt;
-
         for phase in ["resume", "turn", "reject"] {
             let unique = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -1738,55 +1729,11 @@ printf '{"id":1,"result":{"launcher":"%s"}}\n' "${0##*/}"
             let folder = std::env::temp_dir()
                 .join(format!("repo-city-writer-{}-{unique}", std::process::id()));
             std::fs::create_dir(&folder).unwrap();
-            let binary = folder.join("codex");
-            let script = r#"#!/usr/bin/env python3
-import json, sys
-phase = "PHASE"
-calls = []
-for line in sys.stdin:
-    msg = json.loads(line)
-    method = msg.get("method")
-    if "id" not in msg:
-        continue
-    params = msg.get("params", {})
-    thread = params.get("threadId")
-    calls.append((method, thread))
-    error = None
-    result = {}
-    if method == "thread/resume":
-        assert thread == "source" and params["excludeTurns"]
-        if phase == "resume":
-            error = "thread source already has an active writer"
-        else:
-            result = {"thread": {"id": "source"}}
-    elif method == "thread/fork":
-        assert thread == "source" and params["excludeTurns"] and params["deferGoalContinuation"]
-        assert calls.count(("thread/fork", "source")) == 1
-        result = {"thread": {"id": "independent"}}
-    elif method == "turn/start":
-        assert params["input"][0]["text"] == "camera\n\nExplain the file"
-        if thread == "source":
-            assert phase != "resume"
-            assert calls.count(("turn/start", "source")) == 1
-            error = "thread source already has an active writer" if phase == "turn" else "test rejection"
-        else:
-            assert thread == "independent" and phase != "reject"
-            assert calls.count(("turn/start", "independent")) == 1
-            result = {"turn": {"id": "independent-turn"}}
-            if phase == "turn":
-                print(json.dumps({"method": "item/completed", "params": {
-                    "threadId": thread, "turnId": "independent-turn", "item": {
-                        "type": "commandExecution", "id": "large-command",
-                        "aggregatedOutput": "x" * (2 * 1024 * 1024)
-                    }
-                }}), flush=True)
-    else:
-        assert method in ("initialize", "thread/realtime/stop", "model/list"), method
-    print(json.dumps({"id": msg["id"], **({"error": {"message": error}} if error else {"result": result})}), flush=True)
-"#.replace("PHASE", phase);
-            std::fs::write(&binary, script).unwrap();
-            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let wire = Wire::open_with(&folder, ProcessCommand::new(&binary)).unwrap();
+            let binary = folder.join("codex-fixture");
+            test_fixture::install(&binary);
+            let mut command = ProcessCommand::new(&binary);
+            command.args(["codex-writer", phase]);
+            let wire = Wire::open_with(&folder, command).unwrap();
             let (commands, input) = mpsc::sync_channel(4);
             let (events, output) = mpsc::sync_channel(32);
             commands
@@ -1860,7 +1807,6 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[test]
     fn model_selection_reads_every_page_rejects_unknown_ids_and_sets_the_next_turn() {
-        use std::os::unix::fs::PermissionsExt;
         let folder = std::env::temp_dir().join(format!(
             "city-models-{}-{}",
             std::process::id(),
@@ -1870,35 +1816,11 @@ for line in sys.stdin:
                 .as_nanos()
         ));
         std::fs::create_dir(&folder).unwrap();
-        let binary = folder.join("codex");
-        std::fs::write(&binary, r#"#!/usr/bin/env python3
-import json, sys
-for line in sys.stdin:
-    request = json.loads(line)
-    if 'id' not in request:
-        continue
-    method, params = request['method'], request['params']
-    result = {}
-    if method == 'thread/start':
-        result = {'thread': {'id': 'thread'}, 'model': 'first'}
-    elif method == 'model/list':
-        assert params['limit'] == 100 and params['includeHidden'] is False
-        if params['cursor'] is None:
-            result = {'data': [{'model':'first','displayName':'First','supportedReasoningEfforts':[{'reasoningEffort':'low'}],'defaultReasoningEffort':'low'}, {'model':'hidden','hidden':True}], 'nextCursor':'page-two'}
-        else:
-            assert params['cursor'] == 'page-two'
-            result = {'data': [{'model':'first'}, {'model':'second','displayName':'Second','supportedReasoningEfforts':[{'reasoningEffort':'medium'},{'reasoningEffort':'high'}],'defaultReasoningEffort':'medium'}], 'nextCursor':None}
-    elif method == 'turn/start':
-        assert params['model'] == 'second'
-        assert params['effort'] == 'high'
-        assert params['input'][0]['text'].endswith('Accepted')
-        result = {'turn': {'id':'turn'}}
-    else:
-        assert method in ('initialize', 'thread/realtime/stop'), method
-    print(json.dumps({'id': request['id'], 'result':result}), flush=True)
-"#).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let wire = Wire::open_with(&folder, ProcessCommand::new(&binary)).unwrap();
+        let binary = folder.join("codex-fixture");
+        test_fixture::install(&binary);
+        let mut command = ProcessCommand::new(&binary);
+        command.arg("codex-models");
+        let wire = Wire::open_with(&folder, command).unwrap();
         let (commands, input) = mpsc::sync_channel(8);
         let (events, output) = mpsc::sync_channel(32);
         let stop = Arc::new(AtomicBool::new(false));
@@ -2242,34 +2164,13 @@ for line in sys.stdin:
     #[cfg(unix)]
     #[test]
     fn stop_targets_the_active_turn_and_reports_a_provider_rejection() {
-        use std::os::unix::fs::PermissionsExt;
-
         let directory = std::env::temp_dir().join(format!("repo-city-stop-{}", std::process::id()));
         std::fs::create_dir(&directory).unwrap();
-        let binary = directory.join("codex");
-        std::fs::write(
-            &binary,
-            r#"#!/usr/bin/env python3
-import json, sys
-for line in sys.stdin:
-    request = json.loads(line)
-    method = request.get('method')
-    if 'id' not in request:
-        continue
-    reply = {'id': request['id'], 'result': {}}
-    if method == 'thread/start':
-        reply['result'] = {'thread': {'id': 'thread'}}
-    elif method == 'turn/start':
-        reply['result'] = {'turn': {'id': 'active'}}
-    elif method == 'turn/interrupt':
-        assert request['params'] == {'threadId': 'thread', 'turnId': 'active'}
-        reply = {'id': request['id'], 'error': {'message': 'Stop refused by fixture'}}
-    print(json.dumps(reply), flush=True)
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let wire = Wire::open_with(&directory, ProcessCommand::new(&binary)).unwrap();
+        let binary = directory.join("codex-fixture");
+        test_fixture::install(&binary);
+        let mut command = ProcessCommand::new(&binary);
+        command.arg("codex-stop");
+        let wire = Wire::open_with(&directory, command).unwrap();
         let (commands, input) = mpsc::sync_channel(4);
         let (events, output) = mpsc::sync_channel(32);
         let stop = Arc::new(AtomicBool::new(false));

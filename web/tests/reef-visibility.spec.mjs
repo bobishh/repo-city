@@ -1,4 +1,5 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./runner/suite.mjs";
+import { Buffer } from "./runner/files.mjs";
 
 test("the first click on an off-center distant Reef silhouette approaches its file", async ({ page }) => {
   const revision = "a".repeat(40);
@@ -85,7 +86,7 @@ test("a large reef opens on the project chart and returns to a visible station",
   }
   await canvas.focus();
   await expect(canvas).toHaveAttribute("data-overview", "");
-  await expect(hint).toContainText(/Click a (district|folder)/);
+  await expect(hint).toBeHidden();
   await expect.poll(() => edges(), { timeout: 20_000 }).toBeGreaterThan(250);
   await canvas.screenshot({ path: info.outputPath("project-overview.png") });
 

@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { readFile, Buffer } from "./runner/files.mjs";
+import { expect, test } from "./runner/suite.mjs";
 
 test("the city document board loads the README and its image from the opened revision", async ({ page }) => {
   const revision = "a".repeat(40);

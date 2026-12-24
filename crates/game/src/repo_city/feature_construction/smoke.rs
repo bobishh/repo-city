@@ -588,7 +588,7 @@ fn run(world: &mut World) {
             return;
         }
         if configured.is_some() {
-            let saved = load(&root);
+            let saved = load(&root).expect("reload saved feature");
             if saved.revision_request.is_empty() {
                 return;
             }
@@ -770,6 +770,7 @@ mod tests {
         const TEST: &str = "feature_construction::smoke::tests::configured_architect_shares_the_draft_between_mcp_and_vibepad";
         let Some(directory) = std::env::var_os(CHILD) else {
             let directory = tempfile::tempdir().unwrap();
+            agent_engine::test_fixture::install(&directory.path().join("architect-fixture"));
             let output = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST, "--nocapture"])
                 .env(CHILD, directory.path())
@@ -795,23 +796,15 @@ mod tests {
                 .success()
         );
         fs::write(root.join("README.md"), "# Fixture\n").unwrap();
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/configured-architect/agent.py")
-            .canonicalize()
-            .unwrap();
+        let fixture = directory.join("architect-fixture");
         let config = directory.join("config");
         fs::create_dir(&config).unwrap();
-        let python = Command::new("python3")
-            .args(["-c", "import sys; print(sys.executable)"])
-            .output()
-            .unwrap();
-        assert!(python.status.success());
         fs::write(
             config.join("agent-providers.json"),
             json!([{
                 "id":"architect-fixture","label":"Fixture ACP",
-                "executable":String::from_utf8(python.stdout).unwrap().trim(),
-                "args":[fixture, "fixture argument; literal"]
+                "executable":fixture,
+                "args":["configured-architect", "fixture argument; literal"]
             }])
             .to_string(),
         )
@@ -855,7 +848,7 @@ mod tests {
         wait_for(&mut app, |state| {
             matches!(state.feature.phase, Phase::Review | Phase::Blocked)
         });
-        let first = load(&root);
+        let first = load(&root).expect("reload saved feature");
         assert_eq!(first.goal, GOAL);
         let unavailable = first.phase == Phase::Blocked;
         if unavailable {
@@ -915,7 +908,7 @@ mod tests {
         wait_for(&mut app, |state| {
             state.feature.phase == Phase::Blocked && state.feature.revision_request == REVISION
         });
-        let saved = load(&root);
+        let saved = load(&root).expect("reload saved feature");
         assert_eq!(saved.goal, first.goal);
         assert_eq!(saved.revision_request, REVISION);
         assert_eq!(saved.revision, first.revision);

@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./runner/suite.mjs";
+import { Buffer } from "./runner/files.mjs";
 
 test("opens a city with paired versioned engine files even when the previous engine is cached", async ({ page }) => {
   const revision = "a".repeat(40);

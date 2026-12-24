@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./runner/suite.mjs";
 import { gpuClick, expectOpen, expectClosed } from "./gpu-tablet.mjs";
 
 for (const extension of ["jpeg", "JPG", "webp"]) test(`P renders ${extension} pixels in the GPU tablet`, async ({ page }, info) => {

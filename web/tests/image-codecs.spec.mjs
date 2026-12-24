@@ -1,5 +1,5 @@
-import { test, expect } from "@playwright/test";
-import { readFile } from "node:fs/promises";
+import { test, expect } from "./runner/suite.mjs";
+import { readFile, Buffer } from "./runner/files.mjs";
 import { gpuClick, expectOpen, expectClosed } from "./gpu-tablet.mjs";
 
 for (const extension of ["jpeg", "JPG", "webp", "gif", "bmp", "ico", "tiff", "TGA", "pnm", "qoi", "dds", "hdr", "SVG"]) test(`P renders ${extension} pixels in the GPU tablet`, async ({ page }, info) => {

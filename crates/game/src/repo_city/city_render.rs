@@ -6,13 +6,17 @@ use bevy::winit::{UpdateMode, WinitSettings};
 use super::*;
 
 const IDLE_INTERVAL: Duration = Duration::from_millis(85);
-const BACKGROUND_INTERVAL: Duration = Duration::from_millis(200);
 const SETTLE: f64 = 0.4;
+
+fn background_mode(busy: bool) -> UpdateMode {
+    // Window events still wake the app immediately.
+    UpdateMode::reactive_low_power(Duration::from_millis(if busy { 200 } else { 500 }))
+}
 
 pub(super) fn install(app: &mut App) {
     app.insert_resource(WinitSettings {
         focused_mode: UpdateMode::reactive(IDLE_INTERVAL),
-        unfocused_mode: UpdateMode::reactive_low_power(BACKGROUND_INTERVAL),
+        unfocused_mode: background_mode(true),
     })
     .add_systems(Startup, |mut commands: Commands| {
         commands.spawn((
@@ -63,6 +67,10 @@ impl Activity {
     }
 }
 
+fn keyboard_activity(keys: &ButtonInput<KeyCode>) -> bool {
+    keys.get_just_pressed().next().is_some()
+}
+
 fn pace(
     mut settings: ResMut<WinitSettings>,
     mut activity: Local<Activity>,
@@ -76,6 +84,10 @@ fn pace(
     listing: Res<listing::Listing>,
     filter: Res<file_facade::ChangesOnly>,
     debris: Query<(), With<physics::Lifetime>>,
+    agent: Res<agent_session::Session>,
+    party: Res<review_party::Party>,
+    terminal: Res<terminal::Terminal>,
+    construction: Option<Res<feature_construction::Construction>>,
 ) {
     let eye = eye.single().ok().copied();
     let tablet = tablet
@@ -96,7 +108,7 @@ fn pace(
     };
     let active = animating
         || tablet_moved
-        || input.0.get_pressed().next().is_some()
+        || keyboard_activity(&input.0)
         || input.1.get_pressed().next().is_some()
         || motion.delta != Vec2::ZERO
         || repo.is_changed();
@@ -104,11 +116,32 @@ fn pace(
     if settings.focused_mode != mode {
         settings.focused_mode = mode;
     }
+    let background = background_mode(
+        mode == UpdateMode::Continuous
+            || repo.0.files.is_empty()
+            || party.chat_room().is_some()
+            || terminal.active
+            || agent.work_in_progress()
+            || agent.voice_active()
+            || construction.is_some_and(|state| state.running()),
+    );
+    if settings.unfocused_mode != background {
+        settings.unfocused_mode = background;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_modifier_does_not_keep_the_renderer_running() {
+        let mut keys = ButtonInput::default();
+        keys.press(KeyCode::ShiftLeft);
+        assert!(keys.get_just_pressed().next().is_some());
+        keys.clear();
+        assert!(!keyboard_activity(&keys));
+    }
 
     #[test]
     fn input_wakes_the_city_and_idle_activity_expires() {

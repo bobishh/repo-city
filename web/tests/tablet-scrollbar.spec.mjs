@@ -1,4 +1,5 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./runner/suite.mjs";
+import { Buffer } from "./runner/files.mjs";
 import { gpuClick, readTablet, servicePanel } from "./gpu-tablet.mjs";
 
 async function openHelp(page) {

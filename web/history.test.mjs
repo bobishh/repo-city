@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { assert, test } from "./unit.mjs";
 import { loadCommitHistory, loadCommitDetails, loadGitHub } from "./github.mjs";
 const older = "a".repeat(40), newer = "b".repeat(40);
 test("history pages and commit details stay within the selected repository", async () => {

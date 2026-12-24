@@ -42,6 +42,6 @@ headers=$(curl --fail --silent --show-error --max-time 15 --head https://repo-ci
 deployed=$(awk 'tolower($1) == "x-repo-city-revision:" { sub(/\r$/, "", $2); print $2 }' <<< "$headers")
 [[ "$deployed" == "$revision" ]] || fail "Production reports ${deployed:-no revision}, expected $revision."
 
-rust-release install-app "$source_dir/dist/Repo City.app" \
+"$CARGO_TARGET_DIR/install-macos" "$source_dir/dist/Repo City.app" \
     "$project/dist/Repo City.app" "/Applications/Repo City.app"
 printf 'Released %s\n' "$revision"

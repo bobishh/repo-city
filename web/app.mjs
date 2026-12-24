@@ -1,4 +1,4 @@
-import { loadGitHub, parsePullRequest } from "./github.mjs";
+import { blobLimit, loadGitHub, parsePullRequest } from "./github.mjs";
 import { createSyntaxCache } from "./syntax.mjs";
 import { createConnectionSyntax } from "./connection-syntax.mjs";
 import { createCityAudio } from "./audio.mjs";
@@ -65,11 +65,13 @@ let boardChat, boardSketch, boardRoom;
 const party = createReviewParty({
   async loadComparison(comparison) {
     const name = `${comparison.owner}/${comparison.repo}`;
-    const current = active?.repository.review;
-    if (current?.repository.toLowerCase() === name.toLowerCase() && current.revision === comparison.head_sha && current.baseline === comparison.base_sha) return;
-    await openRepository(comparison.pr_number ? `https://github.com/${name}/pull/${comparison.pr_number}` : name,
+    const matches = current => current?.repository.toLowerCase() === name.toLowerCase() &&
+      String(current.pull ?? "") === String(comparison.pr_number ?? "") &&
+      current.revision === comparison.head_sha && (current.baseline ?? null) === (comparison.base_sha ?? null);
+    if (!submit.disabled && matches(active?.repository.review)) return;
+    const opened = await openRepository(comparison.pr_number ? `https://github.com/${name}/pull/${comparison.pr_number}` : name,
       comparison.head_sha, comparison.base_sha, true, comparison);
-    if (active?.repository.review.revision !== comparison.head_sha || (active?.repository.review.baseline ?? null) !== comparison.base_sha) {
+    if (!opened || !matches(active?.repository.review)) {
       throw new Error("The pinned room comparison could not be loaded.");
     }
   },
@@ -138,11 +140,12 @@ const sourceBlobConcurrency = 4;
 
 function loadBlob(snapshot, sha, path, before) {
   const { repository, blobs } = snapshot;
-  let entry = blobs.get(sha);
+  const key = sha + ":" + blobLimit(path);
+  let entry = blobs.get(key);
   if (entry) {
-    blobs.delete(sha);
+    blobs.delete(key);
   } else {
-    entry = { error: loadingSource, pending: true, promise: repository.blob(sha, path, before) };
+    entry = { sha, error: loadingSource, pending: true, promise: repository.blob(sha, path, before) };
     snapshot.pendingBlobs++;
     entry.promise.then(
       bytes => { entry.bytes = bytes; },
@@ -150,8 +153,8 @@ function loadBlob(snapshot, sha, path, before) {
     ).finally(() => {
       entry.pending = false;
       snapshot.pendingBlobs--;
-      blobs.delete(sha);
-      blobs.set(sha, entry);
+      blobs.delete(key);
+      blobs.set(key, entry);
       // Keep the four most recent results and every request still in flight.
       if (blobs.size - snapshot.pendingBlobs > 4) {
         for (const [key, item] of blobs) {
@@ -161,7 +164,7 @@ function loadBlob(snapshot, sha, path, before) {
       if (snapshot === active) sourceVersion++;
     });
   }
-  blobs.set(sha, entry);
+  blobs.set(key, entry);
   return entry;
 }
 let repositoryVersion = 0;
@@ -363,10 +366,10 @@ function queryFor(repo, ref, base) {
 }
 
 async function openRepository(repo, ref, base, exactBase = false, pinnedComparison) {
-  if (submit.disabled) return;
+  if (submit.disabled) return false;
   if (party.state().room?.comparison && !pinnedComparison) {
     status.textContent = "Leave the party before opening a different comparison.";
-    return;
+    return false;
   }
   const pull = parsePullRequest(repo);
   const nextWorld = worldSelect.value;
@@ -379,7 +382,7 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
       query.set("exact", "1");
     }
     location.search = query.toString();
-    return;
+    return false;
   }
   if (exactBase) query.set("exact", "1");
   submit.disabled = true;
@@ -491,7 +494,10 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
         },
         partyUpdate(value) { party.update(JSON.parse(value)); },
         partyActive: () => Boolean(party.state().room),
-        partyPeers: () => JSON.stringify(party.state().members.filter(member => member.id !== party.state().member?.id)),
+        partyPeers() {
+          const { room, reviewReady, members, member } = party.state();
+          return JSON.stringify(room?.comparison && !reviewReady ? [] : members.filter(peer => peer.id !== member?.id));
+        },
         takePartyBoard() {
           const { chat, sketch, room } = party.state();
           if (chat === boardChat && sketch === boardSketch && room?.id === boardRoom) return "";
@@ -617,12 +623,12 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
         },
         blob(sha, path, before) {
           const concurrency = canvas.hasAttribute("data-diff-canvas") ? canvasBlobConcurrency : sourceBlobConcurrency;
-          if (!active.blobs.has(sha) && active.pendingBlobs >= concurrency) throw loadingSource;
+          if (active.pendingBlobs >= concurrency && !active.blobs.has(sha + ":" + blobLimit(path))) throw loadingSource;
           const entry = loadBlob(active, sha, path, before);
           if (entry.bytes) return entry.bytes;
           throw entry.error;
         },
-        blobPending: sha => active.blobs.get(sha)?.pending ?? false,
+        blobPending: sha => Array.from(active.blobs.values()).some(entry => entry.sha === sha && entry.pending),
       };
       canvas.hidden = false;
       if (world !== defaultWorld) canvas.setAttribute("aria-label", worldName);
@@ -659,11 +665,13 @@ async function openRepository(repo, ref, base, exactBase = false, pinnedComparis
     else if (firstOpen && world === defaultWorld) offerFirstTour();
     audio.refresh();
     focusCanvas();
+    return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (retryWebGL) showWebGLRetry(message);
     else status.textContent = message;
     if (!running) canvas.hidden = true;
+    return false;
   } finally {
     clearTimeout(startupTimer);
     submit.disabled = false;

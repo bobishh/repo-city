@@ -40,27 +40,15 @@ cat > "$candidate/Contents/Info.plist" <<'PLIST'
   <key>NSMicrophoneUsageDescription</key><string>Use the microphone for a review room or coding agent after you enable voice.</string>
 </dict></plist>
 PLIST
+if [[ -n "${REPO_CITY_SMOKE_OUTPUT:-}" ]]; then
+    bundle="$project_dir/dist/RepoCitySmoke.app"
+    info="$candidate/Contents/Info.plist"
+    plutil -replace CFBundleName -string RepoCitySmoke "$info"
+    plutil -replace CFBundleDisplayName -string RepoCitySmoke "$info"
+    plutil -replace CFBundleIdentifier -string dev.meta-uber-engineer.repo-city-smoke "$info"
+    printf '%s' "$REPO_CITY_SMOKE_OUTPUT" > "$candidate/Contents/Resources/smoke-output.txt"
+fi
 codesign --force --sign - "$candidate"
-codesign --verify --strict "$candidate"
-# Swap directories so a running copy can keep its signed executable mapped.
-python3 - "$candidate" "$bundle" <<'PY'
-import ctypes
-import errno
-import os
-import sys
-
-candidate, bundle = map(os.fsencode, sys.argv[1:])
-rename = ctypes.CDLL(None, use_errno=True).renamex_np
-rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
-rename_swap, rename_exclusive = 2, 4
-while rename(candidate, bundle, rename_swap) != 0:
-    error = ctypes.get_errno()
-    if error != errno.ENOENT:
-        raise OSError(error, os.strerror(error))
-    if rename(candidate, bundle, rename_exclusive) == 0:
-        break
-    error = ctypes.get_errno()
-    if error != errno.EEXIST:
-        raise OSError(error, os.strerror(error))
-PY
+rustc --edition 2024 scripts/install-macos.rs -o "$target_dir/install-macos"
+"$target_dir/install-macos" "$candidate" "$bundle"
 printf '%s\n' "$bundle"

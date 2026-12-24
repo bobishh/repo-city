@@ -81,6 +81,10 @@ impl Target {
         self.pull.is_some()
     }
 
+    pub fn parts(&self) -> (&str, &str, Option<u64>) {
+        (&self.owner, &self.name, self.pull)
+    }
+
     pub fn repository(&self) -> Self {
         Self {
             pull: None,
@@ -1079,6 +1083,26 @@ fn review_comment(note: &Note, body: String) -> Value {
     payload
 }
 
+fn confirmed_retry(existing: &Value, payload: &Value, login: &str) -> Result<String, String> {
+    let same = existing["user"]["login"] == login
+        && existing["in_reply_to_id"].is_null()
+        && [
+            "body",
+            "commit_id",
+            "path",
+            "side",
+            "line",
+            "start_line",
+            "start_side",
+        ]
+        .iter()
+        .all(|&key| existing[key] == payload[key]);
+    if same && let Some(url) = existing["html_url"].as_str() {
+        return Ok(url.to_owned());
+    }
+    Err("GitHub already has a different comment for this draft.".into())
+}
+
 pub(super) fn publish(
     target: Target,
     notes: Vec<Note>,
@@ -1093,9 +1117,9 @@ pub(super) fn publish(
             return Err("The pull request changed. Reopen it and select the current lines.".into());
         }
         let comments = format!("{endpoint}/comments");
-        let mut existing = Vec::<Comment>::new();
+        let mut existing = Vec::new();
         for page in 1..=12 {
-            let batch: Vec<Comment> = api(
+            let batch: Vec<Value> = api(
                 &format!("{comments}?per_page=100&page={page}"),
                 Some(&token),
                 None,
@@ -1109,24 +1133,33 @@ pub(super) fn publish(
                 return Err("Check for the notes on GitHub before retrying. There are too many comments to check safely.".into());
             }
         }
+        let mut account: Option<Value> = None;
         Ok(notes
             .into_iter()
             .map(|mut note| {
                 let marker = format!("<!-- repo-city:native:{} -->", note.id);
-                note.published = if let Some(comment) = existing
-                    .iter()
-                    .find(|comment| comment.body.ends_with(&marker))
-                {
-                    Some(comment.html_url.clone())
-                } else {
-                    let text = note.comment().trim();
-                    if text.is_empty() {
-                        return Err(format!(
-                            "{}:{} has no comment text.",
-                            note.anchor.path, note.anchor.start
-                        ));
+                let text = note.comment().trim();
+                if text.is_empty() {
+                    return Err(format!(
+                        "{}:{} has no comment text.",
+                        note.anchor.path, note.anchor.start
+                    ));
+                }
+                let payload = review_comment(&note, format!("{text}\n\n{marker}"));
+                note.published = if let Some(comment) = existing.iter().find(|comment| {
+                    comment["body"]
+                        .as_str()
+                        .is_some_and(|body| body.ends_with(&marker))
+                }) {
+                    if account.is_none() {
+                        account = Some(api("user", Some(&token), None)?);
                     }
-                    let payload = review_comment(&note, format!("{text}\n\n{marker}"));
+                    let login = account
+                        .as_ref()
+                        .and_then(|user| user["login"].as_str())
+                        .ok_or("Could not confirm your GitHub account.")?;
+                    Some(confirmed_retry(comment, &payload, login)?)
+                } else {
                     let comment: Comment = api(&comments, Some(&token), Some(&payload))?;
                     Some(comment.html_url)
                 };
@@ -1321,10 +1354,18 @@ mod tests {
         assert_eq!(payload["start_line"], 4);
         assert_eq!(payload["line"], 7);
         assert_eq!(payload["start_side"], "LEFT");
+        let mut remote = payload.clone();
+        remote["user"] = json!({"login": "author"});
+        remote["html_url"] = json!("https://github.com/owner/project/pull/42#discussion_r12");
+        assert!(confirmed_retry(&remote, &payload, "author").is_ok());
+        assert!(confirmed_retry(&remote, &payload, "other").is_err());
+        let edited = review_comment(&note, "Corrected".into());
+        assert!(confirmed_retry(&remote, &edited, "author").is_err());
         note.anchor.before = false;
         note.anchor.start = 7;
         let payload = review_comment(&note, "Comment".into());
         assert_eq!(payload["side"], "RIGHT");
+        assert!(confirmed_retry(&remote, &payload, "author").is_err());
         assert!(payload.get("start_side").is_none());
     }
 }

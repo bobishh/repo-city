@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<button id="start">Start city</button>
+<button id="picker">Open repository picker</button>
+<script type="module">
+  import { createCityAudio } from '/audio.mjs';
+  if (new URL(location.href).searchParams.has('unsupported')) {
+    window.AudioContext = undefined;
+    window.webkitAudioContext = undefined;
+  }
+  window.pickerOpen = false;
+  window.audio = createCityAudio({ active: () => !window.pickerOpen, onOutput(context, node) {
+    window.analyser = context.createAnalyser();
+    analyser.fftSize = 1024;
+    node.connect(analyser);
+  }});
+  document.querySelector('#picker').onclick = () => {
+    window.pickerOpen = !window.pickerOpen;
+    audio.refresh();
+  };
+  window.signal = () => {
+    if (!window.analyser) return 0;
+    const samples = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(samples);
+    return Math.sqrt(samples.reduce((total, sample) => total + sample * sample, 0) / samples.length);
+  };
+</script>

@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
+import { assert, test } from "./unit.mjs";
 import { createCityAudio, spokenWords, chooseLocalVoice } from "./audio.mjs";
 import { CitySynth } from "./audio-worklet.mjs";
 import { RadioSynth } from "./radio.mjs";
@@ -86,8 +85,13 @@ test("radio evolves every musical layer across successive forms", () => {
 });
 
 function browser(storage = new Map()) {
-  const document = new EventTarget();
-  document.visibilityState = "visible";
+  const listeners = new Map();
+  const document = {
+    visibilityState: "visible",
+    addEventListener: (name, handler) => listeners.set(name, handler),
+    removeEventListener: name => listeners.delete(name),
+    gesture: () => listeners.get("pointerdown")({ isTrusted: true }),
+  };
   const host = new EventTarget();
   return Object.assign(host, { document, performance, localStorage: {
     getItem: key => storage.get(key) ?? null,
@@ -179,9 +183,7 @@ test("leaving a readable block finishes its phrase; mute still cancels it immedi
   };
   const audio = createCityAudio({ browser: host });
   audio.updateSettings({ speech: true });
-  const gesture = new Event("pointerdown");
-  Object.defineProperty(gesture, "isTrusted", { value: true });
-  host.document.dispatchEvent(gesture);
+  host.document.gesture();
   const first = { id: "first", text: "read this code and finish the current phrase", seconds: 10 };
   const second = { id: "second", text: "then read a different block of source code", seconds: 10 };
   audio.activity({ focus: first });
@@ -217,7 +219,7 @@ test("leaving a readable block finishes its phrase; mute still cancels it immedi
   host.speechSynthesis = { speaking: false, pending: false, getVoices: () => [male], speak(value) { spoken.push(value); this.speaking = true; }, cancel() {} };
   const audio = createCityAudio({ browser: host });
   audio.updateSettings({ speech: true });
-  const gesture = new Event("pointerdown"); Object.defineProperty(gesture, "isTrusted", { value: true }); host.document.dispatchEvent(gesture);
+  host.document.gesture();
   const focus = { id: "block", text: "first_word thenSecond final", seconds: 1 };
   audio.activity({ focus });
   assert.equal(spoken[0].text, "first word then Second final");

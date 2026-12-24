@@ -1,4 +1,5 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./runner/suite.mjs";
+import { Buffer } from "./runner/files.mjs";
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -15,7 +16,7 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("wall turns stay clear and the Diff action opens the canvas", async ({ page }, info) => {
+test("wall turns stay clear and the Diff action returns to the diff wall", async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 1200 });
   const head = "b".repeat(40), base = "a".repeat(40);
   const path = "src/7.rs";
@@ -66,7 +67,8 @@ test("wall turns stay clear and the Diff action opens the canvas", async ({ page
   await page.keyboard.press("ArrowDown", { delay: 150 });
   await expect(canvas).toHaveAttribute("data-action-menu", /^Diff/);
   await page.keyboard.press("Enter", { delay: 150 });
-  await expect(canvas).toHaveAttribute("data-diff-canvas", /src\/7\.rs/);
+  await expect(canvas).not.toHaveAttribute("data-action-menu");
+  await expect.poll(async () => (await sideOffset(1)) ?? Infinity).toBeLessThan(20);
 });
 
 test("a plain click near the roof of a Ruby file returns to its code", async ({ page }, info) => {
@@ -76,7 +78,8 @@ test("a plain click near the roof of a Ruby file returns to its code", async ({ 
   const key = "repo-city-last-view-v1:" + JSON.stringify(["owner/roof", revision, null]);
   const roof = 14 * (Math.floor(source.length / 40) * 27 / 1536 + 0.055);
   await page.addInitScript(({ key, path, roof }) => {
-    localStorage.setItem(key, JSON.stringify({ path, offset: [0, roof - 1, 15], rotation: [0, 0, 0, 1] }));
+    const halfPitch = 0.12;
+    localStorage.setItem(key, JSON.stringify({ path, offset: [0, roof - 1, 15], rotation: [-Math.sin(halfPitch), 0, 0, Math.cos(halfPitch)] }));
   }, { key, path, roof });
   await page.route("**/github/session", route => route.fulfill({ json: { enabled: false } }));
   await page.route("https://api.github.com/**", route => {
@@ -91,15 +94,17 @@ test("a plain click near the roof of a Ruby file returns to its code", async ({ 
   const canvas = page.locator("canvas");
   const center = { x: 640, y: 400 };
   await canvas.focus();
+  await page.mouse.move(center.x, center.y);
   await canvas.evaluate(element => element.requestPointerLock());
-  await page.keyboard.press("Space", { delay: 550 });
-  await page.keyboard.press("KeyW", { delay: 1150 });
-  await page.keyboard.press("ArrowDown", { delay: 1250 });
+  await expect(canvas).toHaveAttribute("data-pointer-locked", "");
+  await page.keyboard.press("Space", { delay: 280 });
   await canvas.click({ position: center, button: "right", delay: 150 });
   await expect(canvas).toHaveAttribute("data-action-menu", /^Fly to face/);
   await canvas.click({ position: center, button: "right", delay: 150 });
   await expect(canvas).not.toHaveAttribute("data-action-menu");
   await page.evaluate(key => localStorage.removeItem(key), key);
+  // The trigger rearms on an idle frame after leaving the context menu.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
   await canvas.click({ position: center, delay: 150 });
   const saved = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), key);

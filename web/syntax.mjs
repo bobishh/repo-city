@@ -1,4 +1,4 @@
-import { catalog } from "./.generated/syntax-catalog.mjs";
+import { catalog } from "./syntax/catalog.mjs";
 
 export function languageForPath(path, source = "") {
   const name = path.split(/[\\/]/).at(-1).toLowerCase();

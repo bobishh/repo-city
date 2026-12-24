@@ -1370,6 +1370,9 @@ mod tests {
             .init_resource::<AccumulatedMouseMotion>()
             .init_resource::<listing::Listing>()
             .init_resource::<file_facade::ChangesOnly>()
+            .init_resource::<agent_session::Session>()
+            .init_resource::<review_party::Party>()
+            .init_resource::<terminal::Terminal>()
             .init_resource::<Canvas>()
             .add_systems(Update, world_camera);
         city_render::install(&mut app);
@@ -1423,6 +1426,17 @@ mod tests {
             app.world().resource::<WinitSettings>().focused_mode,
             UpdateMode::Reactive { .. }
         ));
+        let background = |app: &App| app.world().resource::<WinitSettings>().unfocused_mode;
+        assert_eq!(
+            background(&app),
+            UpdateMode::reactive_low_power(std::time::Duration::from_millis(500))
+        );
+        app.world_mut().resource_mut::<terminal::Terminal>().active = true;
+        app.update();
+        assert_eq!(
+            background(&app),
+            UpdateMode::reactive_low_power(std::time::Duration::from_millis(200))
+        );
         app.insert_resource(Canvas::default());
         app.update();
         assert!(active(&app, city));

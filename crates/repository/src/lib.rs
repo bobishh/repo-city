@@ -82,9 +82,23 @@ pub struct Repository {
 }
 /// Compressed binary preview data.
 pub const ASSET_BYTES_LIMIT: usize = 16 * 1024 * 1024;
+const SOURCE_BYTES_LIMIT: usize = 1024 * 1024;
+const ASSET_TOO_LARGE: &str = "Asset exceeds the 16 MiB preview limit.";
+const SOURCE_TOO_LARGE: &str = "Source exceeds the 1 MiB limit.";
+
+pub fn is_markdown(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["md", "markdown", "mdown", "mkd"]
+                .iter()
+                .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+        })
+}
 
 #[cfg(not(target_arch = "wasm32"))]
-fn asset_blob(root: &Path, id: &str) -> Result<Vec<u8>, String> {
+fn read_blob(root: &Path, id: &str, limit: usize, too_large: &str) -> Result<Vec<u8>, String> {
     use std::{io::Read, process::Stdio};
     if !matches!(id.len(), 40 | 64) || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("Invalid asset blob ID.".into());
@@ -103,15 +117,14 @@ fn asset_blob(root: &Path, id: &str) -> Result<Vec<u8>, String> {
         .stdout
         .take()
         .ok_or("Asset reader is unavailable.")?
-        .take((ASSET_BYTES_LIMIT + 1) as u64)
+        .take((limit + 1) as u64)
         .read_to_end(&mut bytes);
-    if read.is_err() || bytes.len() > ASSET_BYTES_LIMIT {
+    if read.is_err() || bytes.len() > limit {
         let _ = command.kill();
         let _ = command.wait();
-        return Err(read.err().map_or_else(
-            || "Asset exceeds the 16 MiB preview limit.".into(),
-            |error| error.to_string(),
-        ));
+        return Err(read
+            .err()
+            .map_or_else(|| too_large.into(), |error| error.to_string()));
     }
     let output = command
         .wait_with_output()
@@ -316,7 +329,13 @@ impl Repository {
         let after = tree(&root, &revision)?;
         let before = baseline
             .as_ref()
-            .map(|r| tree(&root, r))
+            .map(|r| {
+                if *r == revision {
+                    Ok(after.clone())
+                } else {
+                    tree(&root, r)
+                }
+            })
             .transpose()?
             .unwrap_or_default();
         Self::from_trees(root, revision, baseline, before, after)
@@ -425,18 +444,12 @@ impl Repository {
         if blob.mode == "120000" {
             return Err("Symbolic link: source is not followed".into());
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let bytes = if blob.id.starts_with("worktree:") {
-            worktree::snapshot_bytes(&self.root, &f.path, blob)?
+        let (limit, error) = if is_markdown(&f.path) {
+            (ASSET_BYTES_LIMIT, ASSET_TOO_LARGE)
         } else {
-            git(&self.root, &["cat-file", "blob", &blob.id])?
+            (SOURCE_BYTES_LIMIT, SOURCE_TOO_LARGE)
         };
-        #[cfg(target_arch = "wasm32")]
-        let bytes = browser_blob(&blob.id, &f.path, before).map_err(|error| {
-            error
-                .as_string()
-                .unwrap_or_else(|| "Source unavailable".into())
-        })?;
+        let bytes = self.bytes(&f.path, blob, before, limit, error)?;
         if bytes.contains(&0) {
             return Err("Binary asset: metadata only".into());
         }
@@ -451,28 +464,40 @@ impl Repository {
         if blob.mode == "120000" {
             return Err("Symbolic link: asset is not followed.".into());
         }
-        if blob.size > ASSET_BYTES_LIMIT {
-            return Err("Asset exceeds the 16 MiB preview limit.".into());
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        let bytes = if blob.id.starts_with("worktree:") {
-            worktree::snapshot_bytes(&self.root, &file.path, blob)?
-        } else {
-            asset_blob(&self.root, &blob.id)?
-        };
-        #[cfg(target_arch = "wasm32")]
-        let bytes = browser_blob(&blob.id, &file.path, before).map_err(|error| {
-            error
-                .as_string()
-                .unwrap_or_else(|| "Asset unavailable.".into())
-        })?;
-        if bytes.len() > ASSET_BYTES_LIMIT {
-            return Err("Asset exceeds the 16 MiB preview limit.".into());
-        }
+        let bytes = self.bytes(&file.path, blob, before, ASSET_BYTES_LIMIT, ASSET_TOO_LARGE)?;
         // Blobless web inventories use zero when the size is unavailable.
         let size_known = !cfg!(target_arch = "wasm32") || blob.size != 0;
         if size_known && bytes.len() != blob.size {
             return Err("Asset size does not match the selected snapshot.".into());
+        }
+        Ok(bytes)
+    }
+
+    fn bytes(
+        &self,
+        path: &str,
+        blob: &Blob,
+        _before: bool,
+        limit: usize,
+        too_large: &str,
+    ) -> Result<Vec<u8>, String> {
+        if blob.size > limit {
+            return Err(too_large.into());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let bytes = if blob.id.starts_with("worktree:") {
+            worktree::snapshot_bytes(&self.root, path, blob)?
+        } else {
+            read_blob(&self.root, &blob.id, limit, too_large)?
+        };
+        #[cfg(target_arch = "wasm32")]
+        let bytes = browser_blob(&blob.id, path, _before).map_err(|error| {
+            error
+                .as_string()
+                .unwrap_or_else(|| "Asset unavailable.".into())
+        })?;
+        if bytes.len() > limit {
+            return Err(too_large.into());
         }
         Ok(bytes)
     }

@@ -95,20 +95,38 @@ export async function writeReviewComment(input, login, call) {
       replacement.length > replacementLimit)) {
     return fail(400, "A suggestion needs replacement code and lines on the current side of the diff.");
   }
+  const side = before ? "LEFT" : "RIGHT";
+  const body = commentText(text, id, preset, replacement);
+  const conflict = () => fail(409, "An existing GitHub comment could not be matched to this draft. Your draft is still saved.");
+  let existing;
   // A previous response may have been lost after GitHub stored the comment.
   for (let page = 1; page <= 12; page++) {
     const response = await call(`/comments?sort=created&direction=desc&per_page=100&page=${page}`);
     if (!response.ok) return accessError(response);
     const comments = await response.json();
-    const existing = comments.find(item => item.user?.login === login && readCommentText(item.body).id === id);
-    if (existing) return { status: 200, value: { comment: existing } };
+    existing = comments.find(item => item.user?.login === login && readCommentText(item.body).id === id);
+    if (existing) {
+      const line = existing.original_line ?? existing.line;
+      const startLine = existing.original_start_line ?? existing.start_line ?? line;
+      const sameAnchor = fileLevel ? existing.subject_type === "file"
+        : (existing.subject_type ?? "line") === "line" && existing.side === side &&
+          line === end && startLine === start && (start === end || existing.start_side === side);
+      if (existing.body !== body || (existing.original_commit_id ?? existing.commit_id) !== revision || !sameAnchor) return conflict();
+      if (existing.path === path) return { status: 200, value: { comment: existing } };
+      if (!before) return conflict();
+      // GitHub stores the current filename even for left-side comments on a rename.
+      break;
+    }
     if (!response.headers.get("Link")?.includes('rel="next"')) break;
     if (page === 12) return fail(409, "Too many comments to check safely. Check GitHub before retrying.");
   }
   const pull = await call("");
   if (!pull.ok) return accessError(pull);
   const snapshot = await pull.json();
-  if (snapshot.head?.sha !== revision) return fail(409, "The pull request changed. Open the current revision and reselect the lines.");
+  if (snapshot.head?.sha !== revision) {
+    if (existing) return conflict();
+    return fail(409, "The pull request changed. Open the current revision and reselect the lines.");
+  }
   let file;
   for (let page = 1; page <= 30; page++) {
     const response = await call(`/files?per_page=100&page=${page}`);
@@ -116,13 +134,12 @@ export async function writeReviewComment(input, login, call) {
     file = (await response.json()).find(item => item.filename === path || (before && item.previous_filename === path));
     if (file || !response.headers.get("Link")?.includes('rel="next"')) break;
   }
+  if (existing) return file && file.filename === existing.path ? { status: 200, value: { comment: existing } } : conflict();
   if (!file) return fail(422, "That file is not in the current GitHub diff. Keep your draft or reselect a changed file.");
   if (!fileLevel && !containsRange(file.patch, before, start, end)) {
     if (suggestion) return fail(422, "Select lines within one GitHub diff hunk. Your suggestion is still saved.");
     return fail(422, "That range is outside a single GitHub diff hunk. Keep it private, reselect the lines, or publish at file level.", { fileLevel: true });
   }
-  const side = before ? "LEFT" : "RIGHT";
-  const body = commentText(text, id, preset, replacement);
   let response;
   try {
     response = await call("/comments", {

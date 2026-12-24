@@ -1,5 +1,6 @@
 import { revealedLines } from "./reading-progress.mjs";
-import { test, expect } from "@playwright/test";
+import { Buffer } from "./runner/files.mjs";
+import { test, expect } from "./runner/suite.mjs";
 
 const source = '/- 𝓟 ℕ ℤ ℚ ℝ ℂ ∀ ∃ ∈ ∉ ⊆ ⊂ ⟨⟩ ↦ → ↔ ≠ ≤ ≥ ⊢ ₀₁₂ αβλ 🪐 -/\nimport Mathlib\ntheorem city : 1 + 1 = 2 := by decide\n';
 
@@ -8,7 +9,7 @@ async function openLean(page, unavailable = false) {
     localStorage.setItem("repo-city-guide-v1", "seen");
     localStorage.setItem("repo-city-reading-v1", JSON.stringify({ enabled: true, mode: "immediate", block_lines: 6, block_kind: "fixed", auto_advance: false, min_seconds: null, max_seconds: null }));
   });
-  if (unavailable) await page.route("**/syntax-chunks/source.lean4-*.mjs", route => route.abort());
+  if (unavailable) await page.blockRequests("*/syntax-chunks/source.lean4-*.mjs");
   await page.route("**/github/session", route => route.fulfill({ json: { enabled: false } }));
   await page.route("https://api.github.com/**", route => {
     const path = new URL(route.request().url()).pathname;

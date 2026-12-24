@@ -114,6 +114,7 @@ struct Explorer {
     before: bool,
     source: String,
     original: String,
+    source_blob: Option<(String, bool, String)>,
     anatomy: Option<FileAnatomy>,
     function: Option<usize>,
     page: usize,
@@ -144,6 +145,7 @@ impl Explorer {
             before: false,
             source: String::new(),
             original: String::new(),
+            source_blob: None,
             anatomy: None,
             function: None,
             page: 0,
@@ -183,6 +185,14 @@ impl Explorer {
             Ok((source, anatomy)) => {
                 self.source = source.clone();
                 self.original = source;
+                let file = &repo.files[self.selected];
+                self.source_blob = (if self.before {
+                    &file.before
+                } else {
+                    &file.after
+                })
+                .as_ref()
+                .map(|blob| (file.path.clone(), self.before, blob.id.clone()));
                 self.anatomy = Some(anatomy);
                 self.notice = if repo.is_worktree() && !self.before {
                     "Source loaded from the worktree."
@@ -194,6 +204,7 @@ impl Explorer {
             Err(e) => {
                 self.source = String::new();
                 self.original = String::new();
+                self.source_blob = None;
                 self.anatomy = None;
                 self.notice = e;
             }
@@ -230,33 +241,41 @@ impl Explorer {
 
     fn refresh(&mut self, repo: &Repository) {
         let file = &repo.files[self.selected];
-        self.set_highlighted(syntax::highlight(&file.path, &self.source));
-        let old = if file.before.is_none() {
-            Ok(String::new())
+        let opposite = if self.before {
+            &file.after
         } else {
-            repo.source(self.selected, true)
+            &file.before
         };
-        let new = if !self.before {
-            if file.after.is_some() && self.anatomy.is_none() {
-                repo.source(self.selected, false)
+        let other = if opposite.is_none() {
+            Some(String::new())
+        } else if file.change == Change::Unchanged {
+            // A local edit changes source, never the snapshot used for comparison.
+            None
+        } else {
+            repo.source(self.selected, !self.before).ok()
+        };
+        let comparison =
+            if self.anatomy.is_some() && (file.change == Change::Unchanged || other.is_some()) {
+                let other = other.as_deref().unwrap_or(&self.original);
+                let (old, new) = if self.before {
+                    (self.source.as_str(), other)
+                } else {
+                    (other, self.source.as_str())
+                };
+                Comparison::new(&file.path, old, new)
+                    .map_err(|error| {
+                        self.notice = format!("Diff unavailable: {error}");
+                    })
+                    .ok()
             } else {
-                Ok(self.source.clone())
-            }
-        } else if file.after.is_none() {
-            Ok(String::new())
-        } else {
-            repo.source(self.selected, false)
+                None
+            };
+        let lines = match &comparison {
+            Some(diff) if self.before => diff.before.clone(),
+            Some(diff) => diff.after.clone(),
+            None => syntax::highlight(&file.path, &self.source),
         };
-        let comparison = match (old, new) {
-            (Ok(old), Ok(new)) => match Comparison::new(&file.path, &old, &new) {
-                Ok(c) => Some(c),
-                Err(e) => {
-                    self.notice = format!("Diff unavailable: {e}");
-                    None
-                }
-            },
-            _ => None,
-        };
+        self.set_highlighted(lines);
         self.set_comparison(comparison);
     }
     fn detach_selection(&mut self, repo: &Repository) {
@@ -424,7 +443,7 @@ pub fn run() {
     };
     if args.iter().any(|a| a == "--help") {
         println!(
-            "repo-city [--repo PATH [--rev HEAD | --live] [--base REF] | --github URL [--rev REF] [--base REF]] [--file PATH] [--world-set ID|FILE | --world-picker] [--smoke-dir PATH]\nWASD fly · E flies to the aimed face · Space/Ctrl altitude · Shift boost · Click captures the cursor · Esc releases it\nClick close to start or stop washing source · Home frames the file · G diff · B blame\nC reviews changes · T follows a supplied stack · W/S or scroll fly between review stops · Q returns to the diff wall\nG ghost/pair · [ ] hunks · Enter source wall · Q before/after · Scroll/PgUp/PgDn read\nF6 exports the draft to this project's sandbox"
+            "repo-city [--repo PATH [--rev HEAD | --live] [--base REF] | --github URL [--rev REF] [--base REF]] [--file PATH] [--world-set ID|FILE | --world-picker] [--smoke-dir PATH]\nWASD fly · E flies to the aimed face · Space/Ctrl altitude · Shift boost · Click captures the cursor · Esc releases it\nClick close to start or stop washing source · Home frames the file · G diff · B blame\nC reviews changes · T follows a supplied stack · W/S or scroll fly between review stops · Q returns to the diff wall\nG ghost/pair · [ ] hunks · Enter source wall · Q before/after · Scroll/PgUp/PgDn read\nF6 saves a new draft copy in Repo City's Exports folder"
         );
         return;
     }
@@ -628,6 +647,7 @@ fn install_city(app: &mut App, args: &[String]) {
         })
         .init_resource::<city_navigation::Navigation>()
         .init_resource::<city_stream::Stream>()
+        .add_observer(city_stream::hide_on_map)
         .insert_resource(trace)
         .init_resource::<Nearest>()
         .init_resource::<city_menu::Menu>()
@@ -1040,20 +1060,18 @@ fn browser_refresh(
         let file = &repo.0.files[explorer.selected];
         let highlighted = syntax::highlight(&file.path, &explorer.source);
         explorer.set_highlighted(highlighted);
-        let dirty = explorer.dirty;
-        let displayed = (dirty && !explorer.before).then(|| explorer.source.clone());
         let selected = explorer.selected;
+        let shown = explorer.before;
+        let identical = file.change == Change::Unchanged && !explorer.dirty;
+        let explorer = &mut *explorer;
         if let Some(diff) = explorer.comparison.as_mut() {
             for (before, rows) in [(true, &mut diff.before), (false, &mut diff.after)] {
                 if rows.is_empty() {
                     continue;
                 }
-                let source = if !before && dirty {
-                    displayed.clone().ok_or_else(|| "Missing draft".to_owned())
-                } else {
-                    repo.0.source(selected, before)
-                };
-                if let Ok(source) = source {
+                if shown == before || identical {
+                    rows.clone_from(&explorer.highlighted);
+                } else if let Ok(source) = repo.0.source(selected, before) {
                     let styled = syntax::highlight(&file.path, &source);
                     if styled.len() == rows.len() {
                         *rows = styled;
@@ -1120,6 +1138,13 @@ fn sync_file_signs(
     mut commands: Commands,
     repo: Res<Repo>,
     eye: Query<&Transform, PlayerCamera>,
+    stream: Res<city_stream::Stream>,
+    filter: Res<file_facade::ChangesOnly>,
+    #[cfg(not(target_arch = "wasm32"))] growing: Query<
+        (),
+        (With<FileSign>, With<live_worktree::Growing>),
+    >,
+    mut previous: Local<Option<(Vec3, usize, f32)>>,
     signs: Query<
         (
             Entity,
@@ -1137,6 +1162,19 @@ fn sync_file_signs(
     let Ok(eye) = eye.single() else {
         return;
     };
+    let state = (
+        eye.translation,
+        stream.spawn_version,
+        filter.animation_progress(),
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    let moving = !growing.is_empty();
+    #[cfg(target_arch = "wasm32")]
+    let moving = false;
+    if !moving && !repo.is_changed() && *previous == Some(state) {
+        return;
+    }
+    *previous = (!moving).then_some(state);
     for (entity, building, pose, loaded) in &signs {
         // Keep already visible labels a little longer to avoid rerasterizing at the boundary.
         let reach: f32 = if loaded { 144. } else { 120. };
@@ -2634,23 +2672,66 @@ fn interaction(
     #[cfg(not(target_arch = "wasm32"))]
     if keys.just_pressed(KeyCode::F6) && explorer.dirty {
         let file = &repo.0.files[explorer.selected].path;
-        if std::path::Path::new(file)
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)))
-        {
-            let destination = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../sandbox")
-                .join(&repo.0.revision[..8])
-                .join(file);
-            let result = std::fs::create_dir_all(destination.parent().unwrap())
-                .and_then(|_| std::fs::write(&destination, &explorer.source));
-            explorer.notice = match result {
-                Ok(()) => format!("Draft saved: {}", destination.display()),
-                Err(e) => format!("Save failed: {e}"),
-            };
-        }
+        let result = repository_picker::settings_file()
+            .ok_or_else(|| std::io::Error::other("No application data directory"))
+            .and_then(|path| {
+                export_draft(
+                    &path.with_file_name("Exports"),
+                    &repo.0,
+                    file,
+                    &explorer.source,
+                )
+            });
+        explorer.notice = match result {
+            Ok(path) => format!("Draft saved: {}", path.display()),
+            Err(error) => format!("Save failed: {error}"),
+        };
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn export_draft(
+    directory: &std::path::Path,
+    repo: &Repository,
+    file: &str,
+    text: &str,
+) -> std::io::Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    use std::path::{Component, Path};
+    let path = Path::new(file);
+    if !directory.is_absolute()
+        || directory.starts_with(&repo.root)
+        || path.as_os_str().is_empty()
+        || !path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(std::io::Error::other("Invalid draft destination"));
+    }
+    std::fs::create_dir_all(directory)?;
+    let directory = directory.canonicalize()?;
+    if directory.starts_with(&repo.root) {
+        return Err(std::io::Error::other(
+            "Cannot export inside the inspected repository",
+        ));
+    }
+    let identity = Sha256::new()
+        .chain_update(repo.root.as_os_str().as_encoded_bytes())
+        .chain_update([0])
+        .chain_update(&repo.revision)
+        .finalize();
+    let prefix = format!("{identity:x}");
+    // Each export owns a fresh directory, even for repeated saves of the same snapshot.
+    let copy = tempfile::Builder::new()
+        .prefix(&prefix[..16])
+        .tempdir_in(directory)?;
+    let destination = copy.path().join(path);
+    std::fs::create_dir_all(destination.parent().unwrap())?;
+    std::fs::write(&destination, text)?;
+    let _ = copy.keep();
+    Ok(destination)
+}
+
 fn visible_lines(explorer: &Explorer) -> Vec<(usize, String)> {
     let range = explorer
         .function
@@ -3829,6 +3910,57 @@ fn smoke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn repeated_exports_never_overwrite_a_project_or_an_earlier_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = repository_picker::empty();
+        repo.root = dir.path().join("project-a");
+        repo.revision = "worktree:abcdef".into();
+        let exports = dir.path().canonicalize().unwrap().join("Exports");
+        let save =
+            |repo: &Repository, text| export_draft(&exports, repo, "src/main.rs", text).unwrap();
+        let first = save(&repo, "one");
+        let second = save(&repo, "two");
+        repo.root = dir.path().join("project-b");
+        let third = save(&repo, "three");
+        for (path, expected) in [(&first, "one"), (&second, "two"), (&third, "three")] {
+            assert!(path.starts_with(&exports) && path.ends_with("src/main.rs"));
+            assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+        }
+        assert!(export_draft(&exports, &repo, "../escape", "").is_err());
+        assert!(export_draft(&repo.root, &repo, "src/main.rs", "").is_err());
+        assert!(!repo.root.exists());
+    }
+
+    #[test]
+    fn identical_snapshots_still_compare_an_unsaved_edit_to_the_original() {
+        let mut repo = repository_picker::empty();
+        let blob = repo_world::Blob {
+            id: "a".repeat(40),
+            mode: "100644".into(),
+            size: 4,
+        };
+        repo.files.push(repo_world::File {
+            path: "main.rs".into(),
+            before: Some(blob.clone()),
+            after: Some(blob.clone()),
+            change: Change::Unchanged,
+            position: [0., 0.],
+        });
+        let mut explorer = Explorer::new(0);
+        explorer.original = "one\n".into();
+        explorer.source = "two\n".into();
+        explorer.source_blob = Some(("main.rs".into(), false, blob.id));
+        explorer.anatomy = Some(repo_world::anatomy::analyze("main.rs", &explorer.original));
+        explorer.dirty = true;
+        explorer.refresh(&repo);
+        let diff = explorer.comparison.unwrap();
+        assert_eq!(diff.before[0].text, "one");
+        assert_eq!(diff.after[0].text, "two");
+        assert_eq!(diff.hunks.len(), 1);
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

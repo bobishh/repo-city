@@ -124,15 +124,27 @@ fn changes(before: &str, after: &str) -> Result<Vec<(Range<usize>, Range<usize>)
 
 impl Comparison {
     pub fn new(path: &str, before: &str, after: &str) -> Result<Self, String> {
+        let unchanged = before == after;
+        let left = syntax::highlight(path, before);
+        let right = if unchanged {
+            left.clone()
+        } else {
+            syntax::highlight(path, after)
+        };
         let mut result = Self {
-            before: syntax::highlight(path, before),
-            after: syntax::highlight(path, after),
+            before: left,
+            after: right,
             rows: Vec::new(),
             hunks: Vec::new(),
             final_newline_changed: before.ends_with('\n') != after.ends_with('\n'),
         };
         let (mut b, mut a) = (0, 0);
-        for (old, new) in changes(before, after)? {
+        let ranges = if unchanged {
+            Vec::new()
+        } else {
+            changes(before, after)?
+        };
+        for (old, new) in ranges {
             if old.end > result.before.len()
                 || new.end > result.after.len()
                 || old.start < b
@@ -235,6 +247,14 @@ mod tests {
             }
         }
         c
+    }
+    #[test]
+    fn identical_text_needs_only_context_rows() {
+        for text in ["", "no newline", "one\ntwo\n"] {
+            let diff = check(text, text);
+            assert!(diff.hunks.is_empty());
+            assert!(diff.rows.iter().all(|row| !row.changed));
+        }
     }
     #[test]
     fn insert_delete_replace_and_empty_snapshots_align() {

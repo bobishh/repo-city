@@ -1,5 +1,6 @@
 import { revealedLines } from "./reading-progress.mjs";
-import { test, expect } from "@playwright/test";
+import { Buffer } from "./runner/files.mjs";
+import { test, expect } from "./runner/suite.mjs";
 
 test("a guest can recover a survey buoy and read a station by holding the light on it", async ({ page }, info) => {
   const sha = "b".repeat(40);

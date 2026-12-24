@@ -1,4 +1,5 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./runner/suite.mjs";
+import { Buffer } from "./runner/files.mjs";
 import { expectClosed, expectOpen, gpuClick, servicePanel } from "./gpu-tablet.mjs";
 
 test("keeps the world selector behind the preview flag", async ({ page }) => {
@@ -247,6 +248,9 @@ test("opens a repository in Repo Polis and unrolls a file at the requested line"
   await press("KeyM");
   await expect(canvas).toHaveAttribute("data-library-map", "Folder · src");
   await press("Escape");
+  // The scroll's accessible name stays visible while the map consumes input.
+  await expect(canvas).not.toHaveAttribute("data-library-map");
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   await expect(canvas).toHaveAccessibleName("Repo Polis, src/scroll.rs, lines 1800–1821");
   await press("KeyS");
   await expect(canvas).toHaveAccessibleName("Repo Polis");

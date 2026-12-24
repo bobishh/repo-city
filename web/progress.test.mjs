@@ -1,5 +1,4 @@
-import test from "node:test";
-import assert from "node:assert/strict";
+import { assert, test } from "./unit.mjs";
 import { carryVisits, writeProgress } from "./progress.mjs";
 
 test("carries file and diff visits across new heads only when their content still matches", () => {

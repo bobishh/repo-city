@@ -1,9 +1,11 @@
-import { test, expect } from "@playwright/test";
-import { gpuClick, gpuFill, expectOpen, expectClosed } from "./gpu-tablet.mjs";
+import { test, expect } from "./runner/suite.mjs";
+import { Buffer } from "./runner/files.mjs";
+import { gpuClick, gpuPaste, useClipboardFixture, expectOpen, expectClosed } from "./gpu-tablet.mjs";
 
 const head = "b".repeat(40), base = "a".repeat(40);
 for (const pull of [false, true]) test(`pasted trace opens a route without write access (${pull ? "PR" : "repository"})`, async ({ page }, info) => {
   await page.addInitScript(() => localStorage.setItem("repo-city-guide-v1", "seen"));
+  await useClipboardFixture(page);
   const source = "def run\n  puts :example\nend\n".repeat(20);
   const secondBlob = "c".repeat(40);
   let secondRequested = false;
@@ -26,17 +28,20 @@ for (const pull of [false, true]) test(`pasted trace opens a route without write
   await page.locator("canvas").focus();
   await page.keyboard.press("Tab", { delay: 120 });
   const pad = page.locator("#review-dialog");
+  await expectOpen(page, "Changed files");
   await gpuClick(page, pad.getByRole("button", { includeHidden: true, name: "Connections", exact: true }));
+  await expect(pad).toContainText("Import extraction is unavailable for this language.");
+  await expectOpen(page, "Connections");
   await gpuClick(page, pad.getByRole("button", { includeHidden: true, name: "Import trace…", exact: true }));
   await expectOpen(page, "Paste a trace");
   const input = pad.getByRole("textbox", { includeHidden: true, name: "Stack trace" });
-  await gpuFill(page, input, "vendor/not-here.rb:20");
+  await gpuPaste(page, input, "vendor/not-here.rb:20");
   await gpuClick(page, pad.getByRole("button", { includeHidden: true, name: "Build route", exact: true }));
   await expect(pad).toContainText("No matching frames");
   await expect(input).toHaveValue("vendor/not-here.rb:20");
   await expect(pad.getByRole("button", { includeHidden: true, name: "Follow trace", exact: true })).toBeDisabled();
   const trace = "RuntimeError: example\nlib/first.rb:2:in `run'\n/project/lib/second.rb:17:in `call'\nvendor/not-here.rb:20\n";
-  await gpuFill(page, input, trace);
+  await gpuPaste(page, input, trace);
   await gpuClick(page, pad.getByRole("button", { includeHidden: true, name: "Build route", exact: true }));
   await expect(pad).toContainText("2 frames");
   await expect(pad).toContainText("lib/first.rb:2");
@@ -48,7 +53,7 @@ for (const pull of [false, true]) test(`pasted trace opens a route without write
   await page.waitForTimeout(3500);
   expect(secondRequested).toBe(true);
   await page.keyboard.press("KeyW", { delay: 150 });
-  await page.waitForTimeout(3500);
+  await expect(page.locator("#city-file")).toHaveText("second.rb");
   await page.screenshot({ path: info.outputPath("trace-second-frame.png") });
   await page.keyboard.press("Escape", { delay: 150 });
   await page.keyboard.press("Home", { delay: 150 });

@@ -1,5 +1,6 @@
-import { test, expect } from "@playwright/test";
-import { gpuClick, expectOpen, expectClosed, readTablet } from "./gpu-tablet.mjs";
+import { test, expect } from "./runner/suite.mjs";
+import { Buffer } from "./runner/files.mjs";
+import { gpuClick, gpuFocus, useClipboardFixture, expectOpen, expectClosed, readTablet } from "./gpu-tablet.mjs";
 
 const head = "b".repeat(40);
 const path = "lib/example.rb";
@@ -84,6 +85,7 @@ test("P highlights source in the read-only GPU preview and keeps the original sp
 // Given a read-only GitHub snapshot, when source is edited in the GPU tablet,
 // private autosave restores edits after closing and reloading without a GitHub write.
 test("VibePad edits and restores a private source draft with undo and Unicode paste", async ({ page }, info) => {
+  await useClipboardFixture(page);
   await fixture(page);
   let pad = await preview(page);
   await gpuClick(page, pad.getByRole("button", { includeHidden: true, name: "Edit", exact: true }));
@@ -92,7 +94,6 @@ test("VibePad edits and restores a private source draft with undo and Unicode pa
   await gpuClick(page, editor);
   await expect.poll(() => editor.getAttribute("data-editor-value")).not.toContain("unseen_tail");
   await page.keyboard.press("ControlOrMeta+End");
-  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.evaluate(() => navigator.clipboard.writeText("# λ → Привет\n"));
   await page.keyboard.press("ControlOrMeta+v", { delay: 120 });
   await expect.poll(() => editor.getAttribute("data-editor-value")).toContain("# λ → Привет");
@@ -117,13 +118,20 @@ test("VibePad edits and restores a private source draft with undo and Unicode pa
 
 test("wall search opens the matching chunk directly for editing", async ({ page }) => {
   await fixture(page);
-  const pad = await preview(page);
-  await page.keyboard.press("Tab", { delay: 160 });
+  await page.goto("/?repo=owner%2Feditor");
+  await expect(page.locator("#start-screen")).toBeHidden({ timeout: 90_000 });
+  const canvas = page.locator("canvas");
+  const pad = page.locator("#review-dialog");
+  await canvas.focus();
+  await page.keyboard.press("ControlOrMeta+p", { delay: 120 });
+  await expectOpen(page, "Find a file");
+  await gpuClick(page, pad.getByRole("button", { includeHidden: true, name: path, exact: true }));
   await expectClosed(page);
-  await page.locator("canvas").focus();
-  await page.locator("canvas").evaluate(canvas => canvas.requestPointerLock());
+  await expect(page.locator("#city-progress .city-value")).toHaveText("1/1", { timeout: 15_000 });
+  await canvas.click({ position: { x: 640, y: 400 }, button: "right", delay: 150 });
+  await expect(canvas).toHaveAttribute("data-action-menu");
   await page.keyboard.press("Slash", { delay: 120 });
-  await expect(page.locator("canvas")).toHaveAttribute("data-pointer-ui", "");
+  await expect(canvas).toHaveAttribute("data-pointer-ui", "");
   await expectClosed(page);
   await page.keyboard.type("unseen_tail", { delay: 40 });
   await page.keyboard.press("Enter", { delay: 160 });
@@ -140,20 +148,27 @@ test("Find opens another chunk immediately and keeps the earlier draft", async (
   await gpuClick(page, pad.getByRole("button", { includeHidden: true, name: "Edit", exact: true }));
   const editor = pad.locator("[data-code-editor]");
   await gpuClick(page, editor);
-  await page.keyboard.press("ControlOrMeta+End");
+  const find = async query => {
+    await gpuFocus(page, editor);
+    await page.keyboard.press("ControlOrMeta+f", { delay: 120 });
+    // The GPU Find field has no DOM element. Wait for it to take focus from the editor.
+    await expect.poll(async () => (await readTablet(page))?.layout?.focused).toBeNull();
+    await page.keyboard.press("ControlOrMeta+a", { delay: 120 });
+    await page.keyboard.type(query, { delay: 40 });
+    await page.keyboard.press("Enter", { delay: 120 });
+  };
+  // Preview opens the aimed chunk, which may be between the two functions.
+  await find("def example");
+  await expect.poll(() => editor.getAttribute("data-editor-value")).toContain("def example");
+  const firstRange = await editor.getAttribute("data-editor-range");
+  await page.keyboard.press("ControlOrMeta+End", { delay: 120 });
   await page.keyboard.type("# first chunk edit", { delay: 25 });
-  await page.keyboard.press("ControlOrMeta+f");
-  await page.keyboard.type("unseen_tail", { delay: 40 });
-  await page.keyboard.press("Enter", { delay: 120 });
+  await expect.poll(() => editor.getAttribute("data-editor-value")).toContain("# first chunk edit");
+  await find("unseen_tail");
   await expect.poll(() => editor.getAttribute("data-editor-value")).toContain("unseen_tail");
   await expect.poll(() => editor.getAttribute("data-editor-value")).not.toContain("def example");
-  await page.keyboard.press("ControlOrMeta+f");
-  // Find is a native GPU field; wait for focus to leave the editor before
-  // sending selection keys to that newly focused control.
-  await expect.poll(async () => (await readTablet(page))?.layout?.focused).toBeNull();
-  await page.keyboard.press("ControlOrMeta+a", { delay: 120 });
-  await page.keyboard.type("def example", { delay: 40 });
-  await page.keyboard.press("Enter", { delay: 120 });
+  await find("def example");
+  await expect(editor).toHaveAttribute("data-editor-range", firstRange);
   await expect.poll(() => editor.getAttribute("data-editor-value")).toContain("# first chunk edit");
   await expect.poll(() => editor.getAttribute("data-editor-value")).not.toContain("unseen_tail");
 });

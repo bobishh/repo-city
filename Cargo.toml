@@ -1,6 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/repository", "crates/explorer", "crates/room-web"]
+members = [
+    "crates/repository", "crates/explorer", "crates/room-web",
+    "crates/web-server", "crates/web-tools", "crates/browser-tests",
+    "fixtures/agent-fixture",
+]
 
 [workspace.package]
 edition = "2024"

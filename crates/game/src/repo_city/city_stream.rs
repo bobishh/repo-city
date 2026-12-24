@@ -25,6 +25,25 @@ pub(super) enum Item {
 #[derive(Component)]
 pub(super) struct StreetDetail;
 
+fn project_map(repo: &Repo, navigation: &city_navigation::Navigation) -> bool {
+    repo.0.files.len() > EAGER_FILES
+        && navigation.overview_level() == Some(city_navigation::Overview::Project)
+}
+
+// Streaming continues while the map is open. Only visit the newly spawned wall.
+pub(super) fn hide_on_map(
+    added: On<Add<StreetDetail>>,
+    repo: Res<Repo>,
+    navigation: Res<city_navigation::Navigation>,
+    mut parts: Query<&mut Visibility>,
+) {
+    if project_map(&repo, &navigation)
+        && let Ok(mut part) = parts.get_mut(added.entity)
+    {
+        part.set_if_neq(Visibility::Hidden);
+    }
+}
+
 #[derive(Component)]
 pub(super) struct DistrictPart(pub usize);
 
@@ -36,6 +55,7 @@ pub(super) struct Stream {
     retiring: Vec<Item>,
     checked: usize,
     eye_cell: Option<IVec2>,
+    pub(super) spawn_version: usize,
 }
 
 fn cell(point: Vec2) -> IVec2 {
@@ -210,6 +230,9 @@ impl Stream {
                 spawned.push(item);
             }
         }
+        if !spawned.is_empty() {
+            self.spawn_version = self.spawn_version.wrapping_add(1);
+        }
         (evicted, spawned)
     }
 }
@@ -328,6 +351,7 @@ mod tests {
             .collect();
         let last = repo.files.last().unwrap().position[0];
         let mut app = App::new();
+        app.add_observer(hide_on_map);
         app.insert_resource(Repo(repo))
             .insert_resource(WorldSet::load(None).unwrap())
             .init_resource::<city_navigation::Navigation>()
@@ -601,9 +625,8 @@ pub(super) fn draw_distant_city(
     mut was_map: Local<bool>,
 ) {
     let enabled = repo.0.files.len() > EAGER_FILES;
-    let map = enabled && navigation.overview_level() == Some(city_navigation::Overview::Project);
-    // The stream can add walls while the map is open. Leave rims and road endpoints in place.
-    if map || *was_map {
+    let map = project_map(&repo, &navigation);
+    if map != *was_map {
         let visibility = if map {
             Visibility::Hidden
         } else {
@@ -630,6 +653,9 @@ pub(super) fn draw_distant_city(
             && let Some(mut existing) = materials.get_mut(&material.0)
         {
             existing.base_color = tint;
+        }
+        if !move_buildings && !recolor {
+            return;
         }
         for (_, chunk, handle, _) in &maps {
             let recolor = recolor && tasks.affects(chunk.files.clone());

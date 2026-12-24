@@ -1,4 +1,5 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./runner/suite.mjs";
+import { Buffer } from "./runner/files.mjs";
 import { gpuSelect } from "./gpu-tablet.mjs";
 
 const state = page => page.evaluate(() => globalThis.repoCity?.readTablet());
@@ -91,7 +92,7 @@ test("VibePad renders and accepts input after resizing the canvas while it is cl
 
   await page.setViewportSize({ width: 900, height: 650 });
   const canvas = page.locator("canvas");
-  // Winit can retain the previous CSS size after Playwright resizes the viewport.
+  // Winit can retain the previous CSS size after Chromium resizes the viewport.
   await canvas.evaluate(element => {
     element.style.setProperty("width", "900px", "important");
     element.style.setProperty("height", "650px", "important");

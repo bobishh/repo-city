@@ -215,7 +215,12 @@ impl native_panel::Actions<Action> for Party {
 }
 
 pub(super) fn register(app: &mut App) {
-    app.add_systems(Update, update.before(project));
+    app.add_systems(
+        Update,
+        update
+            .after(repository_picker::open_repository)
+            .before(project),
+    );
 }
 
 pub(in super::super) fn room_controls_button(parent: &mut ChildSpawnerCommands) -> Entity {
@@ -519,11 +524,7 @@ fn comparison(repo: &Repository, target: &native_github::Target) -> Result<Value
                 .into(),
         );
     }
-    let url = target.url();
-    let parts: Vec<_> = url
-        .trim_start_matches("https://github.com/")
-        .split('/')
-        .collect();
+    let (owner, name, pull) = target.parts();
     let sha = |value: &str| {
         matches!(value.len(), 40 | 64) && value.bytes().all(|c| c.is_ascii_hexdigit())
     };
@@ -533,16 +534,49 @@ fn comparison(repo: &Repository, target: &native_github::Target) -> Result<Value
         );
     }
     Ok(
-        json!({"owner":parts[0],"repo":parts[1],"head_sha":repo.revision,"base_sha":repo.baseline,"layout_version":2,
-        "pr_number":parts.get(3).and_then(|value| value.parse::<u64>().ok())}),
+        json!({"owner":owner,"repo":name,"head_sha":repo.revision,"base_sha":repo.baseline,"layout_version":2,
+        "pr_number":pull}),
     )
 }
 
-fn pinned(repo: &Repository, room: &Value) -> bool {
-    room["comparison"].is_null()
-        || (!repo.is_worktree()
-            && room["comparison"]["head_sha"].as_str() == Some(repo.revision.as_str())
-            && room["comparison"]["base_sha"].as_str() == repo.baseline.as_deref())
+fn pinned_pull(comparison: &Value) -> Option<Option<u64>> {
+    let Some(value) = comparison
+        .as_object()?
+        .get("pr_number")
+        .filter(|value| !value.is_null())
+    else {
+        return Some(None);
+    };
+    value
+        .as_u64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .filter(|number| *number > 0)
+        .map(Some)
+}
+
+fn pinned(repo: &Repository, target: Option<&native_github::Target>, room: &Value) -> bool {
+    let comparison = &room["comparison"];
+    if comparison.is_null() {
+        return true;
+    }
+    if repo.is_worktree()
+        || comparison["head_sha"].as_str() != Some(repo.revision.as_str())
+        || comparison["base_sha"].as_str() != repo.baseline.as_deref()
+    {
+        return false;
+    }
+    let (Some(target), Some(owner), Some(name), Some(pull)) = (
+        target,
+        comparison["owner"].as_str(),
+        comparison["repo"].as_str(),
+        pinned_pull(comparison),
+    ) else {
+        return false;
+    };
+    let (active_owner, active_name, active_pull) = target.parts();
+    active_owner.eq_ignore_ascii_case(owner)
+        && active_name.eq_ignore_ascii_case(name)
+        && active_pull == pull
 }
 
 fn read_focus(value: &Value) -> Option<Focus> {
@@ -743,13 +777,21 @@ pub(super) fn update(
                             .native
                             .room
                             .as_ref()
-                            .filter(|room| !pinned(&repo.0, room))
+                            .filter(|room| !pinned(&repo.0, picker.github.as_ref(), room))
                         {
-                            party.native.status = match picker.open_party(&room["comparison"]) {
+                            let mut comparison = room["comparison"].clone();
+                            let opened = if let Some(pull) = pinned_pull(&comparison) {
+                                // Browser invitations may encode the pull request number as a string.
+                                comparison["pr_number"] = json!(pull);
+                                picker.open_party(&comparison)
+                            } else {
+                                Err("Invalid room pull request.".into())
+                            };
+                            party.native.opening = opened.is_ok();
+                            party.native.status = match opened {
                                 Ok(()) => "Loading the room's pinned comparison…".into(),
                                 Err(error) => error,
                             };
-                            party.native.opening = true;
                         }
                     }
                     Task::Invite => {
@@ -791,7 +833,7 @@ pub(super) fn update(
             .native
             .room
             .as_ref()
-            .is_some_and(|room| pinned(&repo.0, room))
+            .is_some_and(|room| pinned(&repo.0, picker.github.as_ref(), room))
         {
             party.native.opening = false;
             party.native.status = "Connected to the pinned comparison.".into();
@@ -802,16 +844,17 @@ pub(super) fn update(
             redraw = true;
         }
     }
-    let review_ready = party
-        .native
-        .room
-        .as_ref()
-        .is_some_and(|room| room["comparison"].is_object() && pinned(&repo.0, room));
     let common_scene = party
         .native
         .room
         .as_ref()
-        .is_some_and(|room| pinned(&repo.0, room));
+        .is_some_and(|room| pinned(&repo.0, picker.github.as_ref(), room));
+    let review_ready = common_scene
+        && party
+            .native
+            .room
+            .as_ref()
+            .is_some_and(|room| room["comparison"].is_object());
     let value = |index: usize| {
         party
             .native
@@ -1423,4 +1466,36 @@ fn invitation_image(link: &str, images: &mut Assets<Image>) -> Option<Handle<Ima
     );
     image.sampler = ImageSampler::nearest();
     Some(images.add(image))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_room_requires_the_same_github_repository_pull_request_and_revisions() {
+        let mut repo = repository_picker::empty();
+        repo.revision = "a".repeat(40);
+        repo.baseline = Some("b".repeat(40));
+        let mut room = json!({"comparison": {
+            "owner": "Owner", "repo": "City", "pr_number": 7,
+            "head_sha": repo.revision, "base_sha": repo.baseline
+        }});
+        let matches = |input: &str, room: &Value| {
+            let target = native_github::Target::parse(input).unwrap();
+            pinned(&repo, Some(&target), room)
+        };
+        assert!(matches("owner/city/pull/7", &room));
+        assert!(!matches("fork/city/pull/7", &room));
+        assert!(!matches("owner/city/pull/8", &room));
+        assert!(!matches("owner/city", &room));
+        assert!(!pinned(&repo, None, &room));
+
+        room["comparison"]["pr_number"] = json!("7");
+        assert!(matches("owner/city/pull/7", &room));
+        assert_eq!(pinned_pull(&room["comparison"]), Some(Some(7)));
+        room["comparison"]["base_sha"] = json!("c".repeat(40));
+        assert!(!matches("owner/city/pull/7", &room));
+        assert!(pinned(&repo, None, &json!({})));
+    }
 }

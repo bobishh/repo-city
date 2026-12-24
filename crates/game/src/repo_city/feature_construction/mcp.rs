@@ -59,7 +59,7 @@ pub(in crate::feature_construction) fn clear(
     if expected_goal.trim().is_empty() || expected_goal.chars().count() > 2000 {
         return Err("Supply the exact saved feature goal of 1 to 2000 characters.".into());
     }
-    if let Some(feature) = saved(Path::new(scope)) {
+    if let Some(feature) = saved_feature(Path::new(scope))? {
         check_identity(&feature, expected_goal, expected_revision)?;
     }
     queue(
@@ -98,7 +98,7 @@ fn queue(scope: &str, operation: Operation) -> Result<Value, String> {
         .as_str()
         .filter(|_| comparison["worktree"] == true)
         .ok_or("Open a live worktree in Repo City first.")?;
-    if saved(Path::new(scope)).is_some_and(|feature| feature.phase.active()) {
+    if saved_feature(Path::new(scope))?.is_some_and(|feature| feature.phase.active()) {
         return Err("Wait for the current agent run or stop it first.".into());
     }
     let packet = pending(scope, process)?;
@@ -137,15 +137,13 @@ fn queue(scope: &str, operation: Operation) -> Result<Value, String> {
     Ok(queued(&request))
 }
 
-fn saved(root: &Path) -> Option<Feature> {
-    let path = settings(root)?;
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-}
-
 pub(in crate::feature_construction) fn status(scope: &str) -> Value {
     let focus = focus_context::read(scope);
     let live = focus["snapshot"]["comparison"]["worktree"] == true;
-    let feature = saved(Path::new(scope));
+    let feature = match saved_feature(Path::new(scope)) {
+        Ok(feature) => feature,
+        Err(error) => return json!({"live":live,"feature":null,"error":error}),
+    };
     json!({"live":live,"feature":feature.as_ref().filter(|feature| !feature.goal.is_empty()).map(|feature| {
         json!({"goal":feature.goal, "phase":feature.phase.label(), "revision":feature.revision,
             "status":feature.status, "remaining_approval":feature.phase == Phase::Review})

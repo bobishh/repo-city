@@ -1,4 +1,5 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./runner/suite.mjs";
+import { Buffer } from "./runner/files.mjs";
 
 const head = "b".repeat(40), base = "a".repeat(40);
 for (const history of [true, false]) test(`long Elm code keeps canonical lines while scrolling blame and diff (${history ? "history loaded" : "history unavailable"})`, async ({ page }, info) => {

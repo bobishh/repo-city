@@ -1,4 +1,5 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./runner/suite.mjs";
+import { Buffer } from "./runner/files.mjs";
 import { expectOpen, readTablet } from "./gpu-tablet.mjs";
 
 test("mobile city and VibePad fit between Safari safe-area edges in both orientations", async ({ browser, baseURL }, info) => {

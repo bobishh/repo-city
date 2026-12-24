@@ -1,4 +1,4 @@
-import { expect } from "@playwright/test";
+import { expect } from "./runner/suite.mjs";
 
 export const readTablet = page => page.evaluate(() => globalThis.repoCity?.readTablet());
 export const servicePanel = page => page.locator("#review-dialog");
@@ -64,4 +64,22 @@ export async function gpuSelect(page, control, option) {
 export async function gpuFocus(page, control) {
   const id = await control.getAttribute("data-tablet-control");
   await expect.poll(async () => (await readTablet(page))?.layout.focused).toBe(id);
+}
+
+export function useClipboardFixture(page) {
+  return page.addInitScript(() => {
+    let value = "";
+    Object.defineProperty(navigator, "clipboard", { value: {
+      async readText() { return value; },
+      async writeText(text) { value = text; },
+    } });
+  });
+}
+
+export async function gpuPaste(page, control, text) {
+  await gpuFocus(page, control);
+  await page.evaluate(text => navigator.clipboard.writeText(text), text);
+  await page.keyboard.press("ControlOrMeta+a", { delay: 120 });
+  await page.keyboard.press("ControlOrMeta+v", { delay: 120 });
+  await expect(control).toHaveValue(text);
 }

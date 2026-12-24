@@ -378,9 +378,9 @@ unchanged file contents and diffs.
 
 ## Compare files on a canvas
 
-Press **Tab** and choose **Files → Open canvas**, or use **G** or the **Diff**
-action on a file to open the same canvas at that file. The tablet screen expands
-to fill the window. Changed files show additions and deletions with up to two lines of
+Press **Tab** and choose **Files → Open canvas** to expand the tablet screen
+to fill the window. In Code City, **G** and the **Diff** action on a file
+take you to its diff wall. Changed files on the canvas show additions and deletions with up to two lines of
 nearby context. Click a collapsed range to read the surrounding source.
 Unchanged files show their source.
 Drag a file header or empty space to pan. **WASD** and the arrow keys also pan.

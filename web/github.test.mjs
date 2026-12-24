@@ -1,6 +1,5 @@
-import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { test } from "node:test";
+import { assert, test } from "./unit.mjs";
+import { toBase64 } from "./tests/runner/files.mjs";
 import { loadGitHub, loadPullRequests, parseRepository, searchCommits } from "./github.mjs";
 
 test("GitHub URLs are normalized to owner and repository", () => {
@@ -108,7 +107,6 @@ test("public source uses the exact revision and verified raw bytes when GitHub's
   const head = "a".repeat(40), base = "b".repeat(40);
   const path = "src/Hello #1.java";
   const versions = { [head]: "class Current {}\n", [base]: "class Before {}\n" };
-  const id = source => createHash("sha1").update(`blob ${Buffer.byteLength(source)}\0`).update(source).digest("hex");
   const raw = [];
   let rest = 0;
   const repository = await loadGitHub("owner/public", "", "", async (input, options) => {
@@ -122,13 +120,13 @@ test("public source uses the exact revision and verified raw bytes when GitHub's
     if (url.pathname === "/repos/owner/public") return Response.json({ default_branch: "main", private: false });
     if (url.pathname.endsWith("/commits/main")) return Response.json({ sha: head, parents: [{ sha: base }] });
     if (url.pathname.includes("/git/trees/")) return Response.json({ tree: [{
-      type: "blob", path, sha: id(versions[url.pathname.split("/").at(-1)]), mode: "100644",
+      type: "blob", path, sha: await gitBlobId(versions[url.pathname.split("/").at(-1)]), mode: "100644",
     }] });
     rest++;
     return new Response(null, { status: 429 });
   });
   for (const [revision, before] of [[head, false], [base, true]]) {
-    assert.equal(new TextDecoder().decode(await repository.blob(id(versions[revision]), path, before)), versions[revision]);
+    assert.equal(new TextDecoder().decode(await repository.blob(await gitBlobId(versions[revision]), path, before)), versions[revision]);
   }
   assert.deepEqual(raw, [`/owner/public/${head}/src/Hello%20%231.java`, `/owner/public/${base}/src/Hello%20%231.java`]);
   assert.equal(rest, 0);
@@ -136,7 +134,7 @@ test("public source uses the exact revision and verified raw bytes when GitHub's
 
 test("wrong raw bytes fall back to the blob API, and a raw rate limit stops", async () => {
   const revision = "a".repeat(40), path = "src/example.js", source = "let value = 2;\n";
-  const sha = createHash("sha1").update(`blob ${Buffer.byteLength(source)}\0`).update(source).digest("hex");
+  const sha = await gitBlobId(source);
   let status = 200, rest = 0;
   const repository = await loadGitHub("owner/public", "", "", async input => {
     const url = new URL(input);
@@ -145,7 +143,7 @@ test("wrong raw bytes fall back to the blob API, and a raw rate limit stops", as
     if (url.pathname.endsWith("/commits/main")) return Response.json({ sha: revision, parents: [] });
     if (url.pathname.includes("/git/trees/")) return Response.json({ tree: [{ type: "blob", path, sha, mode: "100644" }] });
     rest++;
-    return Response.json({ encoding: "base64", content: Buffer.from(source).toString("base64") });
+    return Response.json({ encoding: "base64", content: toBase64(source) });
   });
   assert.equal(new TextDecoder().decode(await repository.blob(sha, path, false)), source);
   assert.equal(rest, 1);
@@ -167,7 +165,7 @@ test("private revision source stays on the GitHub API", async () => {
     }
     if (url.pathname.includes("/commits/")) return Response.json({ sha: revision, parents: [] });
     if (url.pathname.includes("/git/trees/")) return Response.json({ tree: [{ type: "blob", path, sha, mode: "100644" }] });
-    return Response.json({ encoding: "base64", content: Buffer.from("class Secret {}").toString("base64") });
+    return Response.json({ encoding: "base64", content: toBase64("class Secret {}") });
   });
   const bytes = await Promise.all([repository.blob(sha, path, false), repository.blob(sha, path, false)]);
   assert.equal(visibility, 1);
@@ -181,7 +179,7 @@ test("fetches and decodes a GitHub blob larger than one MiB", async () => {
     if (url.includes("/git/trees/")) return Response.json({ tree: [
       { path: "CHANGELOG.md", sha: "blob", type: "blob", mode: "100644", size: source.length },
     ] });
-    return Response.json({ encoding: "base64", size: source.length, content: Buffer.from(source).toString("base64") });
+    return Response.json({ encoding: "base64", size: source.length, content: toBase64(source) });
   });
   assert.equal(new TextDecoder().decode(await repo.blob("blob")), source);
 });
@@ -316,4 +314,57 @@ test("commit search uses literal keywords and returns matches from the requested
     ] });
   });
   assert.deepEqual(items, [{ ref: sha, label: "aaaaaaa · Tune the motor" }]);
+});
+
+test("ordinary source stops at one MiB even without inventory sizes", async () => {
+  for (const known of [true, false]) {
+    let reads = 0;
+    const size = 1024 * 1024 + 1;
+    const repo = await loadGitHub("owner/project", "main", "", async url => {
+      if (url.includes("/commits/")) return Response.json({ sha: "head", parents: [] });
+      if (url.includes("/git/trees/")) return Response.json({ tree: [
+        { path: "large.rs", sha: "blob", type: "blob", mode: "100644", size: known ? size : 0 },
+      ] });
+      reads++;
+      return Response.json({ encoding: "base64", size, content: "eHl6" });
+    });
+    await assert.rejects(repo.blob("blob", "large.rs", false), /1 MiB/);
+    assert.equal(reads, known ? 0 : 1);
+  }
+});
+
+async function gitBlobId(source) {
+  const encoder = new TextEncoder();
+  const header = "blob " + encoder.encode(source).length + "\0";
+  const bytes = await crypto.subtle.digest("SHA-1", encoder.encode(header + source));
+  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+test("the viewer selects the shared route only for a known public repository or fork", async () => {
+  const sha = "a".repeat(40);
+  const seen = [];
+  const blobSha = "b".repeat(40);
+  const forkBlobSha = "c".repeat(40);
+  const request = async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith("/pulls/8")) return Response.json({
+      head: { sha, repo: { full_name: "fork/project", private: false, visibility: "public" } },
+      base: { sha: blobSha, repo: { full_name: "owner/project", private: true } },
+    });
+    if (path.includes("/compare/")) return Response.json({ merge_base_commit: { sha: blobSha } });
+    seen.push([path, Boolean(options.publicObject)]);
+    if (path.includes("/git/trees/")) return Response.json({
+      tree: [{ path: "file.rs", type: "blob", mode: "100644", sha: path.includes("/fork/") ? forkBlobSha : blobSha, size: 2 }],
+    });
+    return Response.json({ encoding: "base64", content: "YQo=", size: 2 });
+  };
+  const repository = await loadGitHub("https://github.com/owner/project/pull/8", null, null, request);
+  await repository.blob(forkBlobSha);
+  await repository.blob(blobSha);
+  assert.deepEqual(seen, [
+    [`/repos/owner/project/git/trees/${blobSha}`, false],
+    [`/repos/fork/project/git/trees/${sha}`, true],
+    [`/repos/fork/project/git/blobs/${forkBlobSha}`, true],
+    [`/repos/owner/project/git/blobs/${blobSha}`, false],
+  ]);
 });

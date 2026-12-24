@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./runner/suite.mjs";
 
 test.use({ isMobile: true, hasTouch: true });
 
@@ -76,8 +76,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }
   });
 }
 
-test("one tap arms boost for two-thumb steering and releasing the move stick stops it", async ({ page, browserName, context }) => {
-  test.skip(browserName !== "chromium", "Simultaneous touch input uses CDP");
+test("one tap arms boost for two-thumb steering and releasing the move stick stops it", async ({ page, context }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openDive(page);
   const boost = page.getByRole("button", { name: "Boost thrusters" });

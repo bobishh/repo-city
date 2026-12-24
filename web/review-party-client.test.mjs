@@ -1,5 +1,4 @@
-import test from "node:test";
-import assert from "node:assert/strict";
+import { assert, test } from "./unit.mjs";
 import { createReviewParty } from "./review-party-client.mjs";
 
 const comparison = { owner: "a", repo: "b", head_sha: "a".repeat(40), base_sha: "b".repeat(40), layout_version: 1 };
@@ -167,6 +166,81 @@ test("Given local capture, push-to-talk gates only party track and focus loss st
   assert.equal(partyTrack.stopped, true);
   assert.equal(client.state().voice, false);
   assert.equal(client.state().status, "connected");
+  client.dispose();
+});
+
+for (const transition of ["disable", "suspend", "reconnect", "leave", "dispose"]) {
+  test(`Given pending microphone permission, ${transition} stops a late stream and allows no duplicate request`, async () => {
+    let complete, reconnect, requests = 0;
+    const track = { stopped: false, stop() { this.stopped = true; } };
+    const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+    const { client, sockets } = fixture({
+      MediaStream: class { getTracks() { return []; } },
+      getUserMedia() { requests++; return new Promise(resolve => { complete = resolve; }); },
+      setTimeout(callback) { reconnect = callback; },
+    });
+    await client.create(comparison);
+    const enabling = client.enableVoice();
+    const duplicate = client.enableVoice();
+    assert.equal(requests, 1);
+    if (transition === "disable") client.disableVoice();
+    if (transition === "suspend") client.suspend();
+    if (transition === "leave") await client.leave();
+    if (transition === "dispose") client.dispose();
+    if (transition === "reconnect") {
+      sockets[0].onclose({ code: 1006 });
+      await client.enableVoice();
+      reconnect();
+    }
+    const canceled = client.enableVoice();
+    assert.equal(requests, 1);
+    complete(stream);
+    await Promise.all([enabling, duplicate, canceled]);
+    assert.equal(track.stopped, true);
+    assert.equal(client.state().voice, false);
+    assert.ok(!sockets[0].sent.some(value => value.type === "voice" && value.enabled));
+    client.dispose();
+  });
+}
+
+test("Given a canceled permission request, later denial stays silent and voice can be enabled again", async () => {
+  let reject;
+  const track = { clone: () => ({ stop() {} }), stop() {} };
+  const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+  const { client } = fixture({
+    MediaStream: class { getTracks() { return []; } },
+    getUserMedia() {
+      if (reject) return Promise.resolve(stream);
+      return new Promise((_resolve, fail) => { reject = fail; });
+    },
+  });
+  await client.create(comparison);
+  const pending = client.enableVoice();
+  client.suspend();
+  reject(new Error("Permission denied"));
+  await pending;
+  assert.equal(client.state().error, "");
+  await client.enableVoice();
+  assert.equal(client.state().voice, true);
+  client.dispose();
+});
+
+test("Given an unavailable pinned comparison, reconnect keeps the comparison error and navigation disabled", async () => {
+  let reconnect;
+  const { client, sockets, jumps } = fixture({
+    async loadComparison() { throw new Error("Pinned comparison unavailable."); },
+    setTimeout(callback) { reconnect = callback; },
+  });
+  await client.join("https://example.test/#room=pinned");
+  sockets[0].onclose({ code: 1006 });
+  reconnect();
+  client.followCue({ path: "src/lib.rs", line: 1 });
+  client.update({ pose: { position: [1, 2, 3], forward: [0, 0, -1] } }, 1000);
+  assert.equal(client.state().status, "connected");
+  assert.equal(client.state().reviewReady, false);
+  assert.equal(client.state().error, "Pinned comparison unavailable.");
+  assert.deepEqual(jumps, []);
+  assert.ok(!sockets[0].sent.some(value => value.type === "pose"));
   client.dispose();
 });
 

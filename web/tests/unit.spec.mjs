@@ -1,0 +1,10 @@
+import "../audio.test.mjs";
+import "../github.test.mjs";
+import "../history.test.mjs";
+import "../pointer.test.mjs";
+import "../pr-review.test.mjs";
+import "../progress.test.mjs";
+import "../renderer.test.mjs";
+import "../review-party-client.test.mjs";
+import "../syntax.test.mjs";
+import "../webgpu-shader.test.mjs";

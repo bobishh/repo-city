@@ -1,6 +1,6 @@
 //! Saved read credit belongs to exact bytes, not a worktree's stable revision label.
 use super::*;
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap, ops::Range};
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct StoredMark {
@@ -17,24 +17,8 @@ struct ReadSource {
     lines: Vec<String>,
 }
 
-#[derive(Default)]
-pub(super) struct Sources(HashMap<(usize, bool), Option<Vec<String>>>);
-
-impl Sources {
-    fn lines(&mut self, repo: &Repository, index: usize, before: bool) -> Option<&[String]> {
-        self.0
-            .entry((index, before))
-            .or_insert_with(|| {
-                repo.source(index, before)
-                    .ok()
-                    .map(|source| source.lines().map(str::to_owned).collect())
-            })
-            .as_deref()
-    }
-}
-
 impl Mark {
-    fn interval(&self) -> Option<(&str, bool, std::ops::Range<usize>, usize)> {
+    fn interval(&self) -> Option<(&str, bool, Range<usize>, usize)> {
         match self {
             Self::Reveal {
                 path,
@@ -63,7 +47,7 @@ impl Mark {
     }
 }
 
-fn blob(file: &repo_world::File, before: bool) -> Option<&repo_world::Blob> {
+pub(super) fn blob(file: &repo_world::File, before: bool) -> Option<&repo_world::Blob> {
     if before {
         file.before.as_ref()
     } else {
@@ -71,91 +55,128 @@ fn blob(file: &repo_world::File, before: bool) -> Option<&repo_world::Blob> {
     }
 }
 
+pub(super) fn loaded_source<'a>(
+    explorer: &'a Explorer,
+    file: &repo_world::File,
+    before: bool,
+) -> Option<&'a str> {
+    let (path, side, id) = explorer.source_blob.as_ref()?;
+    (path == &file.path && *side == before && id == &blob(file, before)?.id)
+        .then_some(&explorer.original)
+}
+
+type SourceLines<'a> = HashMap<(usize, bool), Option<Vec<Cow<'a, str>>>>;
+
+pub(super) enum Reveal {
+    Exact(Range<usize>, usize),
+    Changed(Vec<String>),
+}
+
 impl StoredMark {
-    fn bind(mark: Mark, repo: &Repository, sources: &mut Sources) -> Self {
+    fn bind<'a>(
+        mark: Mark,
+        repo: &Repository,
+        explorer: Option<&'a Explorer>,
+        sources: &mut SourceLines<'a>,
+    ) -> Self {
         let source = mark.interval().and_then(|(path, before, range, rows)| {
-            let (index, file) = repo
-                .files
-                .iter()
-                .enumerate()
-                .find(|(_, file)| file.path == path)?;
+            let (index, file) = explorer
+                .and_then(|view| Some((view.selected, repo.files.get(view.selected)?)))
+                .filter(|(_, file)| file.path == path)
+                .or_else(|| {
+                    repo.files
+                        .iter()
+                        .enumerate()
+                        .find(|(_, file)| file.path == path)
+                })?;
             let blob = blob(file, before)?;
             if mark.read_blob()? != blob.id {
                 return None;
             }
-            let lines = sources.lines(repo, index, before)?;
+            let lines = sources
+                .entry((index, before))
+                .or_insert_with(|| {
+                    if let Some(source) =
+                        explorer.and_then(|view| loaded_source(view, file, before))
+                    {
+                        return Some(source.lines().map(Cow::Borrowed).collect());
+                    }
+                    repo.source(index, before).ok().map(|source| {
+                        source
+                            .lines()
+                            .map(|line| Cow::Owned(line.to_owned()))
+                            .collect()
+                    })
+                })
+                .as_ref()?;
             if range.is_empty() || rows != lines.len() {
                 return None;
             }
             Some(ReadSource {
                 blob: blob.id.clone(),
-                lines: lines.get(range)?.to_vec(),
+                lines: lines
+                    .get(range)?
+                    .iter()
+                    .map(|line| line.to_string())
+                    .collect(),
             })
         });
         Self { mark, source }
     }
 
-    pub(super) fn reveals(
-        &self,
-        repo: &Repository,
-        index: usize,
-        sources: &mut Sources,
-    ) -> Vec<(std::ops::Range<usize>, usize)> {
-        let Some((path, before, range, rows)) = self.mark.interval() else {
-            return Vec::new();
-        };
-        let Some(file) = repo.files.get(index).filter(|file| file.path == path) else {
-            return Vec::new();
-        };
-        let Some(blob) = blob(file, before) else {
-            return Vec::new();
-        };
-        if range.is_empty() || range.end > rows || rows > 1024 * 1024 {
-            return Vec::new();
+    pub(super) fn reveal(self, file: &repo_world::File, worktree: bool) -> Option<Reveal> {
+        let (path, before, range, rows) = self.mark.interval()?;
+        let blob = blob(file, before)?;
+        if file.path != path || range.is_empty() || range.end > rows || rows > 1024 * 1024 {
+            return None;
         }
-        let Some(source) = &self.source else {
+        let Some(source) = self.source else {
             // Old immutable comparisons remain safe. A live label cannot prove old bytes.
-            return if !repo.is_worktree() {
-                vec![(range, rows)]
-            } else {
-                Vec::new()
-            };
+            return (!worktree && self.mark.read_blob().is_none_or(|id| id == blob.id))
+                .then_some(Reveal::Exact(range, rows));
         };
-        if source.lines.len() != range.len() {
-            return Vec::new();
+        if source.lines.len() != range.len()
+            || self.mark.read_blob().is_some_and(|id| id != source.blob)
+        {
+            return None;
         }
         if source.blob == blob.id {
-            return vec![(range, rows)];
+            return Some(Reveal::Exact(range, rows));
         }
-        let Some(lines) = sources.lines(repo, index, before) else {
-            return Vec::new();
-        };
-        unique_matches(&source.lines, lines)
-            .into_iter()
-            .map(|row| (row..row + 1, lines.len()))
-            .collect()
+        Some(Reveal::Changed(source.lines))
     }
 }
 
-fn unique_matches(previous: &[String], current: &[String]) -> Vec<usize> {
+pub(super) fn remap<'a, 'b>(
+    previous: impl Iterator<Item = &'a str>,
+    current: impl Iterator<Item = &'b str>,
+) -> Vec<(Range<usize>, usize)> {
     let mut positions = HashMap::new();
-    for (row, line) in current.iter().enumerate() {
+    let mut rows = 0;
+    for line in current {
         positions
-            .entry(line.as_str())
+            .entry(line)
             .and_modify(|position| *position = None)
-            .or_insert(Some(row));
+            .or_insert(Some(rows));
+        rows += 1;
     }
     let mut matches = previous
-        .iter()
-        .filter_map(|line| positions.get(line.as_str()).copied().flatten())
+        .filter_map(|line| positions.get(line).copied().flatten())
         .collect::<Vec<_>>();
     matches.sort_unstable();
     matches.dedup();
     matches
+        .into_iter()
+        .map(|row| (row..row + 1, rows))
+        .collect()
 }
 
-pub(super) fn bind_changes(repo: &Repository, changes: Vec<(String, bool)>) -> Vec<(String, bool)> {
-    let mut sources = Sources::default();
+pub(super) fn bind_changes(
+    repo: &Repository,
+    explorer: Option<&Explorer>,
+    changes: Vec<(String, bool)>,
+) -> Vec<(String, bool)> {
+    let mut sources = SourceLines::default();
     changes
         .into_iter()
         .filter_map(|(json, checked)| {
@@ -173,7 +194,7 @@ pub(super) fn bind_changes(repo: &Repository, changes: Vec<(String, bool)>) -> V
                     checked,
                 ));
             }
-            let stored = StoredMark::bind(mark, repo, &mut sources);
+            let stored = StoredMark::bind(mark, repo, explorer, &mut sources);
             // Queued credit cannot move to bytes that were not present when it was earned.
             if stored.mark.interval().is_some() && stored.source.is_none() {
                 return None;
@@ -211,6 +232,14 @@ pub(super) fn can_carry(json: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn reveals(saved: StoredMark, repo: &Repository, source: &str) -> Vec<(Range<usize>, usize)> {
+        match saved.reveal(&repo.files[0], repo.is_worktree()) {
+            Some(Reveal::Exact(range, rows)) => vec![(range, rows)],
+            Some(Reveal::Changed(lines)) => remap(lines.iter().map(String::as_str), source.lines()),
+            None => Vec::new(),
+        }
+    }
+
     #[test]
     fn a_queued_document_cannot_certify_a_newer_blob_with_the_same_line_count() {
         let repo = Repository {
@@ -230,8 +259,10 @@ mod tests {
             }],
             districts: Vec::new(),
         };
-        let mut sources = Sources::default();
-        sources.0.insert((0, false), Some(vec!["new".into()]));
+        let mut sources = SourceLines::default();
+        let mut explorer = Explorer::new(0);
+        explorer.source_blob = Some(("guide.md".into(), false, "new".into()));
+        explorer.original = "new".into();
         let queued = Mark::ReadDocument(markdown_preview::ReadDocument {
             path: "guide.md".into(),
             blob: "already-read-old-blob".into(),
@@ -239,7 +270,7 @@ mod tests {
             rows: 1,
         });
         assert!(
-            StoredMark::bind(queued, &repo, &mut sources)
+            StoredMark::bind(queued, &repo, Some(&explorer), &mut sources)
                 .source
                 .is_none()
         );
@@ -253,7 +284,7 @@ mod tests {
                 rows: 1,
             };
             assert!(
-                StoredMark::bind(queued, &repo, &mut sources)
+                StoredMark::bind(queued, &repo, Some(&explorer), &mut sources)
                     .source
                     .is_none()
             );
@@ -266,11 +297,8 @@ mod tests {
             end: 1,
             rows: 1,
         };
-        assert!(
-            StoredMark::bind(current, &repo, &mut sources)
-                .source
-                .is_some()
-        );
+        let stored = StoredMark::bind(current, &repo, Some(&explorer), &mut sources);
+        assert_eq!(stored.source.unwrap().lines, ["new"]);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -310,20 +338,21 @@ mod tests {
             end: 2,
             rows: 3,
         };
-        let changes = bind_changes(&repo, vec![(serde_json::to_string(&mark).unwrap(), true)]);
-        let saved: StoredMark = serde_json::from_str(&changes[0].0).unwrap();
+        let changes = bind_changes(
+            &repo,
+            None,
+            vec![(serde_json::to_string(&mark).unwrap(), true)],
+        );
+        let saved = || serde_json::from_str::<StoredMark>(&changes[0].0).unwrap();
         assert_eq!(
-            saved.source.as_ref().unwrap().lines,
+            saved().source.as_ref().unwrap().lines,
             ["fn read_before() {}", "fn rewritten() {}"]
         );
-        assert_eq!(
-            saved.reveals(&repo, 0, &mut Sources::default()),
-            [(0..2, 3)]
-        );
+        assert_eq!(reveals(saved(), &repo, ""), [(0..2, 3)]);
         std::fs::write(root.join("code.rs"), updated).unwrap();
         repo.files[0].after = Some(blob(updated));
         assert_eq!(
-            saved.reveals(&repo, 0, &mut Sources::default()),
+            reveals(saved(), &repo, &repo.source(0, false).unwrap()),
             [(1..2, 4)]
         );
         std::fs::remove_file(root.join("code.rs")).unwrap();
@@ -332,24 +361,43 @@ mod tests {
 
     #[test]
     fn unchanged_unique_lines_survive_insertions_but_rewrites_and_duplicates_do_not() {
-        let lines = |items: &[&str]| {
-            items
-                .iter()
-                .map(|line| (*line).to_owned())
-                .collect::<Vec<_>>()
-        };
         assert_eq!(
-            unique_matches(
-                &lines(&["fn original() {", "    do_work();", "}"]),
-                &lines(&[
+            remap(
+                ["fn original() {", "    do_work();", "}"].into_iter(),
+                [
                     "// inserted",
                     "fn original() {",
                     "    changed_work();",
                     "}",
                     "}"
-                ]),
+                ]
+                .into_iter(),
             ),
-            [1]
+            [(1..2, 5)]
+        );
+    }
+
+    #[test]
+    fn carried_intervals_share_an_index_and_merge_only_unique_unchanged_rows() {
+        let current = [
+            "inserted",
+            "read A",
+            "duplicate",
+            "rewritten",
+            "read B",
+            "duplicate",
+            "read C",
+        ];
+        let intervals = [
+            vec!["read A".into(), "duplicate".into(), "old middle".into()],
+            vec!["read B".into(), "read A".into(), "read C".into()],
+        ];
+        assert_eq!(
+            remap(
+                intervals.iter().flatten().map(String::as_str),
+                current.into_iter()
+            ),
+            [(1..2, 7), (4..5, 7), (6..7, 7)]
         );
     }
 
@@ -403,23 +451,21 @@ mod tests {
                 lines: vec!["new".into()],
             }),
         };
-        let mut sources = Sources::default();
-        assert_eq!(stored.reveals(&repo, 0, &mut sources), [(0..1, 1)]);
-        sources.0.insert((0, false), Some(vec!["rewritten".into()]));
+        let copy = |stored: &StoredMark| {
+            serde_json::from_str(&serde_json::to_string(stored).unwrap()).unwrap()
+        };
+        assert_eq!(reveals(copy(&stored), &repo, ""), [(0..1, 1)]);
         stored.source.as_mut().unwrap().blob = "previous".into();
-        assert!(stored.reveals(&repo, 0, &mut sources).is_empty());
-        sources
-            .0
-            .insert((0, false), Some(vec!["inserted".into(), "new".into()]));
-        assert_eq!(stored.reveals(&repo, 0, &mut sources), [(1..2, 2)]);
+        assert!(reveals(copy(&stored), &repo, "rewritten").is_empty());
+        assert_eq!(reveals(copy(&stored), &repo, "inserted\nnew"), [(1..2, 2)]);
         stored.mark = Mark::ReadDocument(markdown_preview::ReadDocument {
             path: "code.rs".into(),
             blob: "previous".into(),
             before: false,
             rows: 1,
         });
-        assert_eq!(stored.reveals(&repo, 0, &mut sources), [(1..2, 2)]);
+        assert_eq!(reveals(copy(&stored), &repo, "inserted\nnew"), [(1..2, 2)]);
         stored.source.as_mut().unwrap().lines.clear();
-        assert!(stored.reveals(&repo, 0, &mut sources).is_empty());
+        assert!(reveals(stored, &repo, "inserted\nnew").is_empty());
     }
 }

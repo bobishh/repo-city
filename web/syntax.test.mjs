@@ -1,23 +1,18 @@
-import assert from "node:assert/strict";
-import { test } from "node:test";
-import { readFile } from "node:fs/promises";
-import { gunzipSync } from "node:zlib";
-import { all } from "@wooorm/starry-night";
-import { catalog } from "./.generated/syntax-catalog.mjs";
+import { assert, test } from "./unit.mjs";
+import { catalog } from "./syntax/catalog.mjs";
+import { loaders } from "./syntax/loaders.mjs";
 import { tokenize } from "./syntax-worker.mjs";
 
 test("the desktop pack matches the complete web grammar catalog", async () => {
-  const [metadata, bytes] = await Promise.all([
-    readFile(new URL("../config/textmate-catalog.json", import.meta.url), "utf8"),
-    readFile(new URL("../config/textmate-grammars.bin", import.meta.url)),
-  ]);
-  const { entries, ...desktop } = JSON.parse(metadata);
+  const { entries, ...desktop } = await (await fetch("/config/textmate-catalog.json")).json();
+  const bytes = await (await fetch("/config/textmate-grammars.bin")).blob();
   assert.deepEqual(desktop, catalog);
-  assert.equal(Object.keys(entries).length, all.length);
-  for (const grammar of all) {
-    const { offset, length, dependencies } = entries[grammar.scopeName];
+  assert.equal(Object.keys(entries).length, catalog.count);
+  for (const [name, { offset, length, dependencies }] of Object.entries(entries)) {
+    const { default: grammar } = await import(loaders[name]);
     assert.deepEqual(dependencies, grammar.dependencies ?? []);
-    assert.deepEqual(JSON.parse(gunzipSync(bytes.subarray(offset, offset + length))), grammar);
+    const stream = bytes.slice(offset, offset + length).stream().pipeThrough(new DecompressionStream("gzip"));
+    assert.deepEqual(await new Response(stream).json(), grammar);
   }
 });
 
@@ -31,7 +26,7 @@ test("Lean and languages outside the old allowlist load real grammars with valid
   ]) {
     const spans = await tokenize(language, source);
     assert.ok(spans.length > 0, `${language} should be highlighted`);
-    const bytes = Buffer.from(source);
+    const bytes = new TextEncoder().encode(source);
     for (let i = 0; i < spans.length; i += 3) {
       assert.ok(spans[i] < spans[i + 1] && spans[i + 1] <= bytes.length);
       new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(spans[i], spans[i + 1]));
@@ -42,10 +37,10 @@ test("Lean and languages outside the old allowlist load real grammars with valid
 test("Rust colors real tokens across lines and measures ranges in UTF-8", async () => {
   const source = '/* 😀\nλ */\nfn main() { let s = "λ🛸"; let n = 12; }';
   const spans = await tokenize("rust", source);
-  const bytes = Buffer.from(source);
+  const bytes = new TextEncoder().encode(source);
   const tokens = [];
   for (let i = 0; i < spans.length; i += 3) {
-    tokens.push([bytes.subarray(spans[i], spans[i + 1]).toString(), spans[i + 2]]);
+    tokens.push([new TextDecoder().decode(bytes.subarray(spans[i], spans[i + 1])), spans[i + 2]]);
   }
   assert.ok(tokens.some(([text, kind]) => text.includes("λ */") && kind === 3));
   assert.ok(tokens.some(([text, kind]) => text === "fn" && kind === 1));
@@ -76,7 +71,7 @@ test("new source formats load their grammars on demand and preserve Unicode byte
   ]) {
     const spans = await tokenize(language, source);
     assert.ok(spans.length > 0, `${language} should load a real grammar`);
-    const bytes = Buffer.from(source);
+    const bytes = new TextEncoder().encode(source);
     const text = [];
     for (let i = 0; i < spans.length; i += 3) {
       assert.ok(spans[i] < spans[i + 1] && spans[i + 1] <= bytes.length, `${language}: valid byte range`);

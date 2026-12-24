@@ -404,7 +404,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn nested_callbacks_keep_one_outer_reading_and_editor_block_on_every_wrapped_row() {
-        // Regression: the outer Playwright callback owns lines 4–50; hovering
+        // Regression: the outer test callback owns lines 4–50; hovering
         // addInitScript at line 5 must not replace it with the inner 5–11 block.
         let source = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),

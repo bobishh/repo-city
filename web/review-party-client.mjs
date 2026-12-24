@@ -9,12 +9,12 @@ export function createReviewParty(options = {}) {
   const agentMuted = new Set(), agentVolume = new Map();
   let room, member, credentials, generation = 0;
   let transport, meshEvents, reviewReady = false;
-  let status = "solo", error = "", members = [], cues = [], chat = [], sketch = null, collaboration = null, sequence = 0;
-  let microphone, outgoing, speaking = false, liveFocus = false, agentInput = false, shareWithAgents = false;
+  let status = "solo", error = "", comparisonError = "", members = [], cues = [], chat = [], sketch = null, collaboration = null, sequence = 0;
+  let microphone, outgoing, captureRequest, leaving = false, speaking = false, liveFocus = false, agentInput = false, shareWithAgents = false;
   let roomMicrophoneMuted = false;
   let currentFocus = null, lastFocus = "", lastPose = 0, agentAdapter = options.agentAdapter;
   const connectedAgent = () => Boolean(agentAdapter?.connected());
-  const state = () => ({ room, member, members, cues, chat, sketch, collaboration, status, error, reviewReady, voice: Boolean(microphone), speaking,
+  const state = () => ({ room, member, members, cues, chat, sketch, collaboration, status, error: error || comparisonError, reviewReady, voice: Boolean(microphone), speaking,
     roomMicrophoneMuted, liveFocus, agentInput, shareWithAgents, agentConnected: connectedAgent(), muted: [...muted],
     agentMuted: [...agentMuted], agentVolume: Object.fromEntries(agentVolume) });
   const changed = () => { for (const listener of listeners) listener(state()); };
@@ -69,6 +69,7 @@ export function createReviewParty(options = {}) {
     audio.volume = (agentVolume.get(id) ?? 100) / 100;
   }
   function disableVoice() {
+    if (captureRequest) captureRequest.canceled = true;
     for (const stream of [microphone, outgoing]) for (const track of stream?.getTracks() ?? []) track.stop();
     microphone = outgoing = undefined; speaking = false;
     for (const id of [...peers.keys()]) dropPeer(id);
@@ -185,6 +186,8 @@ export function createReviewParty(options = {}) {
     disableVoice();
     void Promise.resolve(events?.close()).catch(() => {}).then(() => previous?.close()).catch(() => {});
     reviewReady = false;
+    comparisonError = "";
+    leaving = false;
     room = member = credentials = undefined;
     roomMicrophoneMuted = false;
     muted.clear(); agentMuted.clear(); agentVolume.clear();
@@ -202,10 +205,11 @@ export function createReviewParty(options = {}) {
       const { manifest: admission } = connection;
       if (admission.room.comparison) {
         try {
-          await options.loadComparison?.(admission.room.comparison);
+          if (!options.loadComparison) throw new Error("The pinned room comparison could not be loaded.");
+          await options.loadComparison(admission.room.comparison);
           if (epoch === generation) reviewReady = true;
         } catch (problem) {
-          if (epoch === generation) error = problem.message;
+          if (epoch === generation) comparisonError = problem.message;
         }
       }
       if (epoch !== generation) return state();
@@ -230,7 +234,11 @@ export function createReviewParty(options = {}) {
     }
   }
   async function leave() {
-    try { await meshEvents?.send({ type: "leave" }); } finally { disconnect(); }
+    const epoch = generation;
+    leaving = true;
+    disableVoice();
+    try { await meshEvents?.send({ type: "leave" }); }
+    finally { if (epoch === generation) disconnect(); }
   }
   function navigate(anchor) {
     if (!anchor || !reviewReady) return;
@@ -263,7 +271,7 @@ export function createReviewParty(options = {}) {
       if (!room || status !== "connected") return;
       currentFocus = reviewReady && focus ? { ...focus, side: focus.before ? "before" : "after" } : null;
       if (liveFocus && JSON.stringify(currentFocus) !== lastFocus) { lastFocus = JSON.stringify(currentFocus); send({ type: "focus", focus: currentFocus }); }
-      if (pose && now - lastPose >= 65) {
+      if (pose && (!room.comparison || reviewReady) && now - lastPose >= 65) {
         lastPose = now;
         const packet = { type: "pose", ...pose, seq: ++sequence };
         send(packet);
@@ -271,14 +279,18 @@ export function createReviewParty(options = {}) {
       if (agentInput && !connectedAgent()) updateAgentRoutes();
     },
     async enableVoice() {
-      if (!room || microphone) return;
+      if (!room || status !== "connected" || leaving || microphone || captureRequest) return;
+      const request = { canceled: false };
+      captureRequest = request;
       try {
-        const epoch = generation, stream = await capture({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
-        if (epoch !== generation || !room) { stream.getTracks().forEach(track => track.stop()); return; }
+        const stream = await capture({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+        if (request.canceled) { stream.getTracks().forEach(track => track.stop()); return; }
         microphone = stream;
         outgoing = new Stream(stream.getAudioTracks().map(track => { const copy = track.clone(); copy.enabled = false; return copy; }));
         error = ""; voiceState(); syncPeers(); changed();
-      } catch (problem) { mediaError(problem); throw problem; }
+      } catch (problem) {
+        if (!request.canceled) { mediaError(problem); throw problem; }
+      } finally { captureRequest = undefined; }
     },
     disableVoice, talk,
     setRoomMicrophoneMuted(enabled) {

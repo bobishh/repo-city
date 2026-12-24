@@ -1,5 +1,4 @@
-import assert from "node:assert/strict";
-import test from "node:test";
+import { assert, test } from "./unit.mjs";
 import { createCityShaderModule } from "./webgpu-shader.mjs";
 
 const texture = "_1bevy_pbr_render__1pbr_bindings__2base_color_texture";

@@ -1,6 +1,6 @@
-import { createStarryNight } from "@wooorm/starry-night";
-import { catalog } from "./.generated/syntax-catalog.mjs";
-import { loaders } from "./.generated/syntax-loaders.mjs";
+import { createStarryNight } from "./syntax/starry.js";
+import { catalog } from "./syntax/catalog.mjs";
+import { loaders } from "./syntax/loaders.mjs";
 
 const encoder = new TextEncoder();
 const loading = new Map();
@@ -11,7 +11,7 @@ async function highlighter(scope) {
     async function collect(scope) {
       if (seen.has(scope) || !Object.hasOwn(loaders, scope)) return;
       seen.add(scope);
-      const { default: grammar } = await loaders[scope]();
+      const { default: grammar } = await import(loaders[scope]);
       grammars.push(grammar);
       await Promise.all((grammar.dependencies ?? []).map(collect));
     }

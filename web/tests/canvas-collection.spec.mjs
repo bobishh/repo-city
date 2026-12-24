@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./runner/suite.mjs";
+import { Buffer } from "./runner/files.mjs";
 import { expectClosed, expectOpen, gpuClick, servicePanel } from "./gpu-tablet.mjs";
 
 async function canvasClick(page, label) {

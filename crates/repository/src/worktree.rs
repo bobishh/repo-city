@@ -558,6 +558,24 @@ mod tests {
     }
 
     #[test]
+    fn oversized_source_is_rejected_before_opening_the_worktree_file() {
+        let fixture = AssetFixture::new("oversized-source");
+        let path = fixture.0.join("large.rs");
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(1024 * 1024 + 1)
+            .unwrap();
+        let repo = Repository::open_worktree(&fixture.0).unwrap();
+        let index = repo
+            .files
+            .iter()
+            .position(|file| file.path == "large.rs")
+            .unwrap();
+        fs::remove_file(path).unwrap();
+        assert!(repo.source(index, false).unwrap_err().contains("1 MiB"));
+    }
+
+    #[test]
     fn reads_a_large_document_from_git_and_its_changed_worktree_snapshot() {
         let fixture = AssetFixture::new("large-document");
         let path = "CHANGELOG.md";
@@ -600,17 +618,12 @@ mod tests {
     }
 
     #[test]
-    fn large_binary_preview_uses_metadata_snapshot_and_still_rejects_binary_as_text() {
+    fn large_binary_preview_uses_metadata_snapshot_and_skips_source_loading() {
         let fixture = AssetFixture::new("large");
         let bytes = vec![0; EAGER_HASH_BYTES + 17];
         fs::write(fixture.0.join("image.png"), &bytes).unwrap();
         let worktree = Repository::open_worktree(&fixture.0).unwrap();
-        assert!(
-            worktree
-                .source(0, false)
-                .unwrap_err()
-                .contains("Binary asset")
-        );
+        assert!(worktree.source(0, false).unwrap_err().contains("1 MiB"));
         assert_eq!(worktree.asset_bytes(0, false).unwrap(), bytes);
         fs::write(fixture.0.join("image.png"), vec![43; EAGER_HASH_BYTES + 18]).unwrap();
         assert!(

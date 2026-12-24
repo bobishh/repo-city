@@ -1,9 +1,4 @@
 **
-!Dockerfile.web
-!scripts/serve-web.mjs
-!scripts/github-inventory.mjs
-!web/github-auth.mjs
-!web/github-public.mjs
-!web/pr-review.mjs
+!target/release/repo-city-web-server
 !web/dist/
 !web/dist/**

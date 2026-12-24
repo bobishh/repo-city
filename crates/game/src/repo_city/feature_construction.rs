@@ -30,6 +30,7 @@ pub(super) struct Construction {
     show_planning_activity: bool,
     history: String,
     planning_history: String,
+    storage_error: Option<String>,
     error: String,
     version: u64,
     file_version: u64,
@@ -81,6 +82,10 @@ pub(super) struct SiteActivity {
 }
 
 impl Construction {
+    pub(super) fn running(&self) -> bool {
+        self.run.is_some() || self.planning_run.is_some()
+    }
+
     pub(super) fn file_tasks(
         &self,
         repo: &Repository,
@@ -93,15 +98,10 @@ impl Construction {
     }
 
     fn clear_at(&mut self, path: &Path, goal: &str, revision: u32) -> Result<(), String> {
+        self.require_storage()?;
         mcp::check_identity(&self.feature, goal, revision)?;
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                let saved: Feature = serde_json::from_slice(&bytes)
-                    .map_err(|error| format!("Could not read the saved feature: {error}"))?;
-                mcp::check_identity(&saved, goal, revision)?;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("Could not read the saved feature: {error}")),
+        if let Some(saved) = read_feature(path)? {
+            mcp::check_identity(&saved, goal, revision)?;
         }
         match std::fs::remove_file(path) {
             Ok(()) => {}
@@ -289,7 +289,16 @@ impl Construction {
         self.approvals.clear();
         self.stopping = false;
         self.checkout = root;
-        self.feature = self.checkout.as_deref().map(load).unwrap_or_default();
+        match self.checkout.as_deref().map(load).transpose() {
+            Ok(feature) => {
+                self.feature = feature.unwrap_or_default();
+                self.storage_error = None;
+            }
+            Err(error) => {
+                self.feature = Feature::default();
+                self.storage_error = Some(error);
+            }
+        }
         match roles::Config::load() {
             Ok(config) => {
                 self.roles = config;
@@ -323,6 +332,7 @@ impl Construction {
     }
 
     fn persist(&self) -> Result<(), String> {
+        self.require_storage()?;
         let path = self
             .checkout
             .as_deref()
@@ -332,12 +342,20 @@ impl Construction {
         agent_session::write_state(&path, &bytes)
     }
 
+    fn require_storage(&self) -> Result<(), String> {
+        match &self.storage_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+
     fn ask_architect(
         &mut self,
         repo: &Repository,
         agent: &agent_session::Session,
         input: &str,
     ) -> Result<(), String> {
+        self.require_storage()?;
         if self.feature.phase.active() {
             return Err("Wait for the current agent run or stop it first.".into());
         }
@@ -399,6 +417,7 @@ impl Construction {
     }
 
     fn start(&mut self, repo: &Repository, agent: &agent_session::Session) -> Result<(), String> {
+        self.require_storage()?;
         if !self.role_error.is_empty() {
             return Err(self.role_error.clone());
         }
@@ -571,19 +590,29 @@ fn settings(root: &Path) -> Option<PathBuf> {
     )
 }
 
-fn load(root: &Path) -> Feature {
-    let data = settings(root).and_then(|path| std::fs::read(path).ok());
-    let mut feature = data
-        .as_deref()
-        .and_then(|data| serde_json::from_slice::<Feature>(data).ok())
-        .unwrap_or_default();
+const FEATURE_VERSION: u64 = 1;
+
+fn read_feature(path: &Path) -> Result<Option<Feature>, String> {
+    agent_session::read_state(path, None)
+        .map_err(|error| format!("Could not read the saved feature: {error}"))?
+        .map(|bytes| agent_session::decode_state(&bytes, "feature", FEATURE_VERSION, true))
+        .transpose()
+}
+
+fn saved_feature(root: &Path) -> Result<Option<Feature>, String> {
+    let path = settings(root).ok_or("Feature storage is unavailable.")?;
+    read_feature(&path)
+}
+
+fn load(root: &Path) -> Result<Feature, String> {
+    let mut feature = saved_feature(root)?.unwrap_or_default();
     if feature.phase.active() {
         feature.phase = Phase::Blocked;
         feature.status =
             "The previous local session closed. Review its saved checklist and restart when ready."
                 .into();
     }
-    feature
+    Ok(feature)
 }
 
 pub(super) use smoke::register as register_smoke;
@@ -608,6 +637,40 @@ pub(super) use view::{spawn, update};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feature_storage_distinguishes_missing_invalid_and_unsupported_state() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("feature.json");
+        // Given an absent feature file, opening the checkout can start with a blank plan.
+        assert!(read_feature(&path).unwrap().is_none());
+        // A directory or invalid file at the same path must never be treated as empty.
+        std::fs::create_dir(&path).unwrap();
+        assert!(
+            read_feature(&path)
+                .err()
+                .unwrap()
+                .contains("Could not read")
+        );
+        std::fs::remove_dir(&path).unwrap();
+        for (data, reason) in [("{", "invalid"), ("{\"version\":2}", "version 2")] {
+            std::fs::write(&path, data).unwrap();
+            let error = read_feature(&path).err().unwrap();
+            assert!(error.contains(reason), "{error}");
+            let state = Construction {
+                storage_error: Some(error.clone()),
+                ..default()
+            };
+            assert_eq!(state.persist().unwrap_err(), error);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), data);
+        }
+        let feature = Feature {
+            goal: "Saved feature goal".into(),
+            ..default()
+        };
+        std::fs::write(&path, serde_json::to_vec(&feature).unwrap()).unwrap();
+        assert_eq!(read_feature(&path).unwrap().unwrap().goal, feature.goal);
+    }
 
     #[test]
     fn clearing_a_reviewed_feature_removes_storage_and_the_visible_board() {
